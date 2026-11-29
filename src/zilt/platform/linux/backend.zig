@@ -1816,6 +1816,13 @@ fn Backend(comptime config: Config) type {
                         self.addUserScriptTo(scripts, ucm, "window.__ZILT_HIDPI_ONLY__ = true;");
                     }
                 }
+                // v0.6.4：IPC 基准专用模式（dev-bench.sh 消费）——只跑 bench 探针，
+                // 结果走 __zilt.linuxSmoke 退出码 + [bench] 日志行（bench-gate.mjs 解析）
+                if (std.c.getenv("ZILT_BENCH")) |bv| {
+                    if (std.mem.eql(u8, std.mem.span(bv), "1")) {
+                        self.addUserScriptTo(scripts, ucm, "window.__ZILT_BENCH_ONLY__ = true;");
+                    }
+                }
                 // 冒烟：把注入的启动深链暴露给检查脚本（ZILT_LINUX_SMOKE_DEEPLINK）
                 if (std.c.getenv("ZILT_LINUX_SMOKE_DEEPLINK")) |u| {
                     const s = std.mem.span(u);

@@ -115,6 +115,79 @@ async function clipboardReadDemo() {
   } catch (e) { winOut('读剪贴板失败: ' + e); }
 }
 
+// ---- v0.6.4：IPC 基准探针 ----
+// 真实 WebView 通道上的两类端到端测量：
+//   1. invoke 往返延迟（顺序 N 次 greet，报 avg/p50/p95/min/max）
+//   2. 二进制 channel 回环吞吐（frameKB × frames 经 Zig channelUp 回显 + FNV 验和）
+// 结果经 frontendLog 打 [bench] 前缀行——bench-gate.mjs / dev-bench 脚本解析落 JSON。
+// 冒烟套件里跑 mini 规格（c-bench）；ZILT_BENCH=1 时后端注入 __ZILT_BENCH_ONLY__
+// → runBenchSuite() 跑完整规格替代冒烟套件。
+function benchLog(line) {
+  window.zilt.emit('frontendLog', { msg: '[bench] ' + line });
+}
+
+async function benchInvoke(n) {
+  const t = [];
+  let ok = 0;
+  for (let i = 0; i < n; i++) {
+    const t0 = performance.now();
+    try {
+      const g = await window.zilt.invoke('greet', { name: 'bench' });
+      if (g.message === 'Hello, bench!') ok++;
+    } catch (_) {}
+    t.push(performance.now() - t0);
+  }
+  t.sort((a, b) => a - b);
+  const avg = t.reduce((s, x) => s + x, 0) / t.length;
+  const p = (q) => t[Math.min(t.length - 1, Math.floor(q * t.length))];
+  return { n, ok, avg_ms: avg, p50_ms: p(0.5), p95_ms: p(0.95), min_ms: t[0], max_ms: t[t.length - 1] };
+}
+
+async function benchBinary(frames, frameKB) {
+  const size = frameKB * 1024;
+  const payload = new Uint8Array(size);
+  for (let i = 0; i < size; i++) payload[i] = (i * 7 + 13) & 0xFF;
+  const got = [];
+  let closedErr = null;
+  const ch = window.zilt.channel.create({
+    binary: true,
+    // 只计真实回显帧（运行时 credit 控制帧已由 v0.6.4 修复不再漏入；
+    // 这里再按长度过滤一次——基准结果不受通道模式细节影响）
+    onmessage: (bytes, seq) => { if (bytes && bytes.length === size) got.push({ bytes, seq }); },
+    onclose: (err) => { closedErr = err; },
+  });
+  const t0 = performance.now();
+  for (let i = 0; i < frames; i++) ch.send(payload);
+  // 等回显齐（40s 硬上限——慢 runner 兜底；正常 <1s）
+  for (let t = 0; t < 400 && got.length < frames; t++) await sleep(100);
+  const ms = performance.now() - t0;
+  ch.close();
+  const bytesOk = got.filter((f) => f.bytes && f.bytes.length === size).length;
+  const totalBytes = bytesOk * size;
+  return {
+    frames, frame_kb: frameKB, got: got.length, bytes_ok: bytesOk,
+    bytes: totalBytes, ms,
+    mb_s: ms > 0 ? (totalBytes / 1048576) / (ms / 1000) : 0,
+    ok: got.length === frames && bytesOk === frames && closedErr == null,
+    closedErr,
+  };
+}
+
+async function runBenchSuite() {
+  try {
+    const inv = await benchInvoke(200);
+    benchLog(`invoke n=${inv.n} ok=${inv.ok} avg_ms=${inv.avg_ms.toFixed(3)} p50_ms=${inv.p50_ms.toFixed(3)} p95_ms=${inv.p95_ms.toFixed(3)} min_ms=${inv.min_ms.toFixed(3)} max_ms=${inv.max_ms.toFixed(3)}`);
+    const bin = await benchBinary(128, 32); // 128 × 32KB = 4MB 回环
+    benchLog(`binary bytes=${bin.bytes} frames=${bin.frames} got=${bin.got} ms=${bin.ms.toFixed(1)} mb_s=${bin.mb_s.toFixed(2)} ok=${bin.ok ? 1 : 0}`);
+    const ok = inv.ok === inv.n && bin.ok;
+    benchLog(`done ok=${ok ? 1 : 0}`);
+    if (window.zilt.app) setTimeout(() => { window.zilt.app.quit(ok ? 0 : 1).catch(() => {}); }, 200);
+  } catch (e) {
+    benchLog('done ok=0 err=' + String(e.message || e));
+    if (window.zilt.app) setTimeout(() => { window.zilt.app.quit(1).catch(() => {}); }, 200);
+  }
+}
+
 async function runChecks() {
   try {
     // 1. greet：嵌套返回字段
@@ -1458,6 +1531,19 @@ async function runChecks() {
       if (!ok) window.zilt.log('warn', 'c-secret note: got=' + got + ' marker=' + marker);
     } catch (e) { setCheck('c-secret', false, String(e.message || e)); window.zilt.log('warn', 'c-secret error: ' + String(e.message || e)); }
 
+    // 75. v0.6.4：IPC 基准探针（mini 规格）——真实通道上的 invoke 延迟 +
+    //     二进制 channel 回环吞吐。完整规格（200 次 invoke + 4MB 回环）由
+    //     ZILT_BENCH=1 → __ZILT_BENCH_ONLY__ → runBenchSuite() 提供（dev-bench 脚本消费）。
+    try {
+      const inv = await benchInvoke(20);
+      const bin = await benchBinary(4, 16); // 4 × 16KB 回环
+      // 断言只收「链路健康」（均值与吞吐进 note 供回归对比；阈值门禁在
+      // bench-gate.mjs / dev-bench，冒烟不卡 CI runner 的绝对速度）
+      const ok = inv.ok === inv.n && bin.ok;
+      setCheck('c-bench', ok, ok ? `invoke avg=${inv.avg_ms.toFixed(2)}ms p95=${inv.p95_ms.toFixed(2)}ms; ${bin.bytes}B echo ${bin.ms.toFixed(0)}ms (${bin.mb_s.toFixed(1)}MB/s)` : `invoke ok=${inv.ok}/${inv.n} bin.ok=${bin.ok} closed=${bin.closedErr}`);
+      if (!ok) window.zilt.log('warn', 'c-bench note: invoke=' + inv.ok + '/' + inv.n + ' bin=' + JSON.stringify(bin));
+    } catch (e) { setCheck('c-bench', false, String(e.message || e)); window.zilt.log('warn', 'c-bench error: ' + String(e.message || e)); }
+
     $('ver').textContent = window.zilt.version;
     $('conn').textContent = '已连接（IPC 正常）';
     // 上报给 Zig 侧断言（events.smokeResult → 通过则退出码 0）。
@@ -1541,6 +1627,7 @@ async function runChecks() {
       v042: $('c-v042').className === 'pass',
       sched: $('c-sched').className === 'pass',
       secret: $('c-secret').className === 'pass',
+      bench: $('c-bench').className === 'pass',
       appquit: !!window.zilt.app,
     };
     window.zilt.emit('smokeResult', smokeFlags);
@@ -1623,6 +1710,10 @@ window.addEventListener('DOMContentLoaded', () => {
 
   // 子窗口销毁通知（v0.1.7 由 windowClosed 更名）
   window.zilt.on('windowDestroyed', (p) => winOut(`窗口 #${p.id} 已销毁`));
+
+  // v0.6.4：IPC 基准专用模式（后端在 ZILT_BENCH=1 时注入该全局）——
+  // 只跑 bench 套件替代冒烟（dev-bench.ps1 消费），跑完自行 quit。
+  if (window.__ZILT_BENCH_ONLY__) return runBenchSuite();
 
   // 自动运行（供自动化冒烟测试；页面重载后亦会重跑）
   runChecks();

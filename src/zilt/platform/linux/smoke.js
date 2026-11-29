@@ -90,6 +90,22 @@ function runSecondWindowProbe() {
     return;
   }
 
+  // v0.6.4：IPC 基准专用模式（后端在 ZILT_BENCH=1 时注入该全局）——
+  // 只跑 bench 探针（完整规格：200 次 invoke + 4MB 二进制回环），
+  // [bench] 日志行由 bench-gate.mjs / dev-bench.sh 解析落 JSON 出回归门禁。
+  if (window.__ZILT_BENCH_ONLY__) {
+    await runBenchProbe();
+    const onlyFailed = results.filter((r) => !r.ok).map((r) => r.name);
+    try {
+      await Z().invoke('__zilt.linuxSmoke', {
+        passed: results.length - onlyFailed.length,
+        total: results.length,
+        failed: onlyFailed,
+      });
+    } catch (_) {}
+    return;
+  }
+
   // v0.5.9：变体能力表（后端在注入本脚本前写入；缺省按 GTK3 全能力）。
   // GTK4 下降级的面走「显式 skip / 断言降级语义」，不当成失败。
   const CAPS = Object.assign({
@@ -1539,6 +1555,52 @@ function runSecondWindowProbe() {
   }
   await runHidpiProbe();
 
+  // v0.6.4：IPC 基准完整规格（__ZILT_BENCH_ONLY__ 专用；mini 规格见主套件 bench 项）。
+  // 两项结果既走 check()（→ __zilt.linuxSmoke 退出码）也走 [bench] 日志行
+  // （frontendLog → zilt.log，bench-gate.mjs 解析）。
+  async function runBenchProbe() {
+    try {
+      try { window.zilt.emit('frontendLog', { msg: '[bench] probe start' }); } catch (_) {}
+      const t = [];
+      let okN = 0;
+      for (let i = 0; i < 200; i++) {
+        const t0 = Date.now();
+        const g = await Z().invoke('greet', { name: 'bench' });
+        if (g.message === 'Hello, bench!' && g.length === 13) okN++;
+        t.push(Date.now() - t0);
+      }
+      t.sort((a, b) => a - b);
+      const avg = t.reduce((s, x) => s + x, 0) / t.length;
+      const p50 = t[Math.min(199, Math.floor(0.5 * 200))];
+      const p95 = t[Math.min(199, Math.floor(0.95 * 200))];
+      check('bench.invoke', okN === 200, `n=200 ok=${okN} avg_ms=${avg.toFixed(3)} p50_ms=${p50} p95_ms=${p95} min_ms=${t[0]} max_ms=${t[199]}`);
+      try { window.zilt.emit('frontendLog', { msg: `[bench] invoke n=200 ok=${okN} avg_ms=${avg.toFixed(3)} p50_ms=${p50} p95_ms=${p95} min_ms=${t[0]} max_ms=${t[199]}` }); } catch (_) {}
+    } catch (e) { check('bench.invoke', false, String(e.message || e)); }
+    try {
+      const frames = 128, frameKB = 32, size = frameKB * 1024;
+      const payload = new Uint8Array(size);
+      for (let i = 0; i < size; i++) payload[i] = (i * 7 + 13) & 0xFF;
+      const got = [];
+      let closedErr = null;
+      const ch = Z().channel.create({
+        binary: true,
+        // 只计真实回显帧（v0.6.4 修复 credit 控制帧漏入 onmessage；再按长度过滤一次）
+        onmessage: (bytes, seq) => { if (bytes && bytes.length === size) got.push({ bytes, seq }); },
+        onclose: (err) => { closedErr = err; },
+      });
+      const t0 = Date.now();
+      for (let i = 0; i < frames; i++) ch.send(payload);
+      for (let t = 0; t < 400 && got.length < frames; t++) await wait(100);
+      const ms = Date.now() - t0;
+      ch.close();
+      const bytesOk = got.length;
+      const binOk = got.length === frames && bytesOk === frames && closedErr == null;
+      const mbS = ms > 0 ? ((bytesOk * size) / 1048576) / (ms / 1000) : 0;
+      check('bench.binary', binOk, `bytes=${bytesOk * size} frames=${frames} got=${got.length} ms=${ms.toFixed(1)} mb_s=${mbS.toFixed(2)} closed=${closedErr}`);
+      try { window.zilt.emit('frontendLog', { msg: `[bench] binary bytes=${bytesOk * size} frames=${frames} got=${got.length} ms=${ms.toFixed(1)} mb_s=${mbS.toFixed(2)} ok=${binOk ? 1 : 0}` }); } catch (_) {}
+    } catch (e) { check('bench.binary', false, String(e.message || e)); }
+  }
+
   // ---- v0.6.2：WML 声明式绑定（opt-in / 委托 click / 载荷 / 停用）----
   try {
     const host = document.createElement('div');
@@ -1569,6 +1631,46 @@ function runSecondWindowProbe() {
       `n=${n} on=${on} off=${offOk} got=${JSON.stringify(got)} after=${JSON.stringify(after)}`,
     );
   } catch (e) { check('wml.bind', false, String(e.message || e)); }
+
+  // ---- v0.6.4：IPC 基准（mini 规格进主套件；完整规格走 __ZILT_BENCH_ONLY__）----
+  // invoke 延迟 + 二进制 channel 回环吞吐。冒烟只断言链路健康（数字进 note），
+  // 阈值门禁在 bench-gate.mjs / dev-bench.sh——冒烟不卡 CI runner 的绝对速度。
+  try {
+    const t = [];
+    let okN = 0;
+    for (let i = 0; i < 20; i++) {
+      const t0 = Date.now();
+      const g = await Z().invoke('greet', { name: 'bench' });
+      if (g.message === 'Hello, bench!' && g.length === 13) okN++;
+      t.push(Date.now() - t0);
+    }
+    t.sort((a, b) => a - b);
+    const avg = t.reduce((s, x) => s + x, 0) / t.length;
+    // 二进制回环：4 × 16KB
+    const size = 16 * 1024;
+    const payload = new Uint8Array(size);
+    for (let i = 0; i < size; i++) payload[i] = (i * 7 + 13) & 0xFF;
+    const got = [];
+    let closedErr = null;
+    const ch = Z().channel.create({
+      binary: true,
+      // 只计真实回显帧（v0.6.4 修复 credit 控制帧漏入 onmessage；再按长度过滤一次）
+      onmessage: (bytes, seq) => { if (bytes && bytes.length === size) got.push({ bytes, seq }); },
+      onclose: (err) => { closedErr = err; },
+    });
+    const t0 = Date.now();
+    for (let i = 0; i < 4; i++) ch.send(payload);
+    for (let t2 = 0; t2 < 100 && got.length < 4; t2++) await wait(100);
+    const binMs = Date.now() - t0;
+    ch.close();
+    const bytesOk = got.length;
+    const binOk = got.length === 4 && bytesOk === 4 && closedErr == null;
+    check(
+      'bench',
+      okN === 20 && binOk,
+      `invoke n=20 ok=${okN} avg=${avg.toFixed(2)}ms p95=${t[Math.min(19, Math.floor(0.95 * 20))] ?? t[19]}ms; bin bytes=${bytesOk * size} ms=${binMs} closed=${closedErr}`,
+    );
+  } catch (e) { check('bench', false, String(e.message || e)); }
 
   const failed = results.filter((r) => !r.ok).map((r) => r.name);
   try {

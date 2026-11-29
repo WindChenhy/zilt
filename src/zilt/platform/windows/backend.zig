@@ -2227,6 +2227,15 @@ fn Backend(comptime config: Config) type {
             if (w.drag_source) {
                 self.injectScript(w, webview, "window.__ZILT_DRAG_SOURCE__=true;");
             }
+            // v0.6.4：IPC 基准专用模式（dev-bench.ps1 消费）——页面跑 bench 套件
+            // 替代冒烟，跑完自行 quit；ZILT_SMOKE_TEST_MS 安全网照常兜底。
+            if (win32.getEnvUtf8(self.allocator, "ZILT_BENCH")) |bv| {
+                defer self.allocator.free(bv);
+                if (std.mem.eql(u8, bv, "1")) {
+                    self.injectScript(w, webview, "window.__ZILT_BENCH_ONLY__=true;");
+                    log.print("[bench] bench-only mode injected", .{});
+                }
+            }
             // 注入 zilt 运行时（window.zilt：invoke/emit/on + __reload）
             const script_handler = IgnoreCompletedHandler(wv2.IID_AddScriptToExecuteOnDocumentCreatedCompletedHandler).create(w) catch null;
             if (script_handler) |sh| {
