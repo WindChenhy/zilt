@@ -2,8 +2,9 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.6.3**（**补丁版**：GTK4 布局/缩放/截图三处真实缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；2026-11-29）。
-> 发版：tag `v0.6.3` → `4097ede`，Release 已发布并标记 Latest（`Zilt-0.6.3-x64-setup.exe` + `Zilt-0.6.3-x64.zip`）。
+> 当前：**v0.6.4**（功能切片：性能/安全加固——IPC/启动基准 + 回归门禁 + 威胁模型/安全自查；
+> 2026-11-29）。
+> 上一版：**v0.6.3**（**补丁版**：GTK4 布局/缩放/截图三处真实缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；tag → 4097ede，Release `Zilt-0.6.3-x64-setup.exe` + zip 已发布并标记 Latest）。
 > 上一版：**v0.6.2**（WML + codegen 类型化 + GTK4 SNI 托盘修复；tag → c9f6908，Release 已发布 zip + setup.exe）。
 > 编号约定（2026-11-29 定）：0.6.x 是**已发布版本的补丁号**，不是功能切片号；v0.6 剩余功能切片
 > 从 **v0.6.4** 起（性能/安全加固 → 0.6.4，模板/doctor/docs → 0.6.5，H19 弹性位不排期）。
@@ -211,6 +212,48 @@ GTK4 后端三个**长期存在**的真实缺陷（1x 下也复现，只是此�
 > 做修复，唯一合法号就是 0.6.3。此前 ROADMAP / spec 里**从未**把 0.6.3 指派给功能切片
 > （仅 create-web-view 记过「v0.6.x 排期」），因此不存在既有内容被延后；本版起把编号约定写死，
 > v0.6 剩余功能切片顺位为 **0.6.4（性能/安全加固）/ 0.6.5（模板·doctor·docs）**。
+
+### v0.6.4（2026-11-29，功能切片：性能/安全加固）
+
+> 对标 DESIGN_v0.5-v0.7_roadmap.md §2.2「性能/安全加固基准（→ v0.6.4）」。
+
+- **基准体系（三层）**：
+  - **headless 基准**：`scripts/bench_headless.py`（跨平台，Windows/Linux 同一份）——
+    `ZILT_HEADLESS=1` 真实分发链路上测启动时间（spawn → `/zilt/health` 首次 200）、
+    分发吞吐（`POST /zilt/ipc` greet 往返 × 300，ops/s + p50/p95）、峰值 RSS
+    （Linux `/proc` VmRSS/VmHWM、Windows GetProcessMemoryInfo，无第三方依赖）。
+  - **GUI bench 探针**：`ZILT_BENCH=1` → 双平台后端注入 `__ZILT_BENCH_ONLY__` →
+    页面跑完整规格（200 次 invoke 延迟 + 128 帧 × 32KB = 4MB 二进制通道回环）替代冒烟套件，
+    结果走 `[bench]` 日志行（Windows app.js / Linux smoke.js 各自实现，语义一致）。
+  - **回归门禁**：`scripts/bench-gate.mjs`（`--headless <json> --log <zilt.log> --gate perf/gate.json`，
+    带 `--self-test`：全绿输入 + 6 类违规各命中一条的自检）——阈值是**宽底线**
+    （perf/gate.json：headless 启动 ≤20s / 吞吐 ≥80 ops/s / p95 ≤200ms / RSS ≤400MB；
+    GUI invoke avg ≤100ms / 回环 ≥0.2MB/s），防病理性回归；精确数值走 `--out` 留档人工复核。
+    本机实测（ReleaseSafe，Win11）：启动 514–545ms / 152 ops/s / RSS 12.9MB /
+    GUI invoke avg 1.03ms / 4MB 回环 354ms（11.3MB/s）。
+- **dev 脚本**：`scripts/linux/dev-bench.sh`（取代 v0.2.5 的 dev-perf.sh——
+  顺带修掉其过期断言「ALL 57 CHECKS」）+ `scripts/dev-bench.ps1`（Windows 同一套数据源与门禁）。
+- **CI**：Windows test job 与 linux-test job 各增「Bench gate (headless)」硬门禁步骤
+  （GUI 层由冒烟 bench 检查项覆盖）；基准 JSON 随 logs artifact 上传。
+- **冒烟**：Windows 增 `c-bench`（mini 规格：20 次 invoke + 4 × 16KB 回环；**75 项**）、
+  Linux 增 `bench` 检查（**97 项**）——冒烟只断言链路健康，数值进 note，
+  绝对速度不卡 CI（阈值门禁在 bench-gate）。
+- **修复（bench 实测暴露的真实缺陷）**：channel credit 控制帧漏进**无界通道**的 onmessage——
+  runtime 只在 `maxInFlight > 0` 时拦截 credit，无界通道 fall through 到文本分支回调 `undefined`；
+  bench 128 帧连发实测回调 233 次（128 回显 + 105 credit）导致探针误判。修复：credit 分支改为
+  有界/无界一并终态处理。`check-runtime-js.mjs` + `test-wml.mjs` 复跑通过；GUI 探针复跑
+  128/128 帧、逐字节验和全过。
+- **安全自查（对标 Tauri 外部审计项的内部自查，D-0.6.4）**：
+  - `docs/THREAT_MODEL.md`：7 条信任边界 × 6 类攻击者画像 × 30+ 威胁条目（B1 IPC 授权 /
+    B2 资源 scope / B3 第三方内容 / B4 更新链 / B5 本机进程 / B6 构建 / B7 无头面），
+    全部条目带实现位置与测试/冒烟证据；密码学使用清单（HMAC-SHA256 / Ed25519 / DPAPI /
+    libsecret；FNV-1a32 显式标注「防损伤不防攻击」）；7 条残余风险（供应链立场 / dev_relaxed /
+    无 TLS=D8 / FNV 语义 / AppImage 沙箱 / 单实例 opt-in / 外审未做）+ 明确不设防声明。
+  - `docs/SECURITY_CHECKLIST.md`：42 项逐项核对（8 组）——**38 ✅ + 4 ⚠️（全部为已拍板的
+    决策性残余风险），0 项未实现或漂移**。
+- **验证**：Windows `zig build test` 447/449（2 skip）0 失败 0 泄漏；GUI 冒烟 **75/75 exit 0**
+  （echo 服务器齐备，含 c-bench）；headless 基准 + bench-gate 全 PASS；
+  GUI bench 探针 done ok=1。Linux 侧由 CI 双栈（GTK4/GTK3）+ arm64 验证。
 
 > **发版后补丁（commit f4d9456，仅测试与 demo 命令）**：tag 后的 CI 在纯文档提交上偶发两处红，
 > 本地 4 连跑复现并修掉——① `ticker` 断言与 demo 页 app.js 自己的 ticker 交织（`1,1,2`）：

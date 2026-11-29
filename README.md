@@ -6,14 +6,22 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.6.3（2026-11-29，补丁版：GTK4 真机问题收口 + WebDriver/HiDPI 自动化）** ——
+**当前状态：v0.6.4（2026-11-29，性能/安全加固）** —— IPC/启动基准 + 回归门禁 + 威胁模型：
+headless 基准（`scripts/bench_headless.py`：启动时间 / `POST /zilt/ipc` 分发吞吐 / 峰值 RSS）+
+GUI bench 探针（`ZILT_BENCH=1` → 200 次 invoke 延迟 + 4MB 二进制通道回环）+
+阈值门禁（`scripts/bench-gate.mjs` + `perf/gate.json` 宽底线，CI 双 job 接入）；
+冒烟新增 `c-bench`（Windows 75 项）/ `bench`（Linux 97 项）；
+顺手修复 channel credit 控制帧漏进无界通道 onmessage 的真实缺陷（bench 128 帧连发实测暴露）；
+安全自查交付 `docs/THREAT_MODEL.md`（7 条信任边界 × 6 类攻击者 × 30+ 威胁条目，全部带证据）+
+`docs/SECURITY_CHECKLIST.md`（42 项逐项核对：38 ✅ + 4 决策性残余风险 ⚠️）。
+> 编号约定：`0.6.x` 是补丁号，不是功能切片号；v0.6 剩余功能切片从 **0.6.4** 起
+> （性能/安全加固 → 0.6.4，模板/doctor/docs → 0.6.5）。
+v0.6.3（2026-11-29，补丁版：GTK4 真机问题收口 + WebDriver/HiDPI 自动化）——
 WSL2 Ubuntu 24.04 上按 GNOME/KDE 缩放 profile 验证时抓出 GTK4 后端三个真实缺陷并修复：
 内容区缺 `vexpand` 导致 WebView 高度恒为 0、`setSize` 未按 scale 换算（2x 下少一半）、
 截图 GBytes 提前释放导致整串 `0xAA`（`screenshot` 断言改为校验 PNG 签名）；
 `create-web-view` 收口（automation 视图 + `is-controlled-by-automation` 构造属性，
 driver 4/4，CI 转硬门禁）；新增 `scripts/linux/dev-hidpi-e2e.sh`（GNOME/KDE profile）。
-> 编号约定：`0.6.x` 是补丁号，不是功能切片号；v0.6 剩余功能切片从 **0.6.4** 起
-> （性能/安全加固 → 0.6.4，模板/doctor/docs → 0.6.5）。
 v0.6.2（2026-11-28，WML + codegen 类型化）—— 声明式 HTML 绑定
 （`data-zilt-event/window/target-window/openurl/confirm`，委托 click、默认 opt-in，
 规格见 [docs/WML.md](docs/WML.md)）＋ 绑定 codegen：`ZiltWmlApi` / 窗口动作联合 /
@@ -741,7 +749,7 @@ capabilities）、`window` 默认值。`app_id` 同时决定数据目录、单�
 ```sh
 zig build gen      # 生成前端 TS 绑定（frontend/bindings/zilt.ts）
 zig build run      # 启动示例应用（embedded 模式）
-zig build test    # 单元测试：Windows 445 项（443 通过 + 2 skip）；Linux 计数以 CI 为准
+zig build test    # 单元测试：Windows 449 项（447 通过 + 2 skip）；Linux 计数以 CI 为准
                   # 覆盖：IPC/绑定 codegen/更新器与差分补丁/打包（NSIS/WiX/MSIX/deb/AppImage）/
                   # ACL 与 isolation/fs/store/SQL/http/ws/托盘与任务栏/对话框/深链/单实例密封/
                   # 图标与 PNG 编解码/窗口模型/WebView2 ABI/加速键/系统信息/自启/flavors...
@@ -824,6 +832,22 @@ ZILT_SMOKE_MULTI=12 ZILT_SMOKE_TEST_MS=12000 zig-out/bin/zilt-app.exe   # 多窗
 `zig build capabilities` 可单独生成权限清单；`zig build gen` 同时刷新 TS 绑定与清单。
 纯交互能力（真实拖入/拖出、Toast 按钮点击、CSP 拦截内联脚本、杀渲染进程）由
 `zig build test` 的离线单测与 `notificationInteractiveDemo` / `dragStartDemo` 等命令复现。
+
+性能基准与回归门禁（v0.6.4）：
+
+```sh
+node scripts/bench-gate.mjs --self-test        # 门禁自检（全绿 + 6 类违规路径）
+# headless 层：启动时间 / 分发吞吐 / 峰值 RSS（无 GUI，CI 硬门禁同一入口）
+python scripts/bench_headless.py --exe zig-out/bin/zilt-app.exe --out .zilt-probe/bench-headless.json
+# GUI 层：200 次 invoke 延迟 + 4MB 二进制通道回环（页面探针，结果进 zilt.log [bench] 行）
+ZILT_BENCH=1 ZILT_SMOKE_TEST_MS=90000 zig-out/bin/zilt-app.exe
+# 一键两平台：scripts/dev-bench.ps1（Windows）/ scripts/linux/dev-bench.sh（Linux，含构建计时）
+node scripts/bench-gate.mjs --headless .zilt-probe/bench-headless.json --log zilt.log --out .zilt-probe/bench-result.json
+```
+
+阈值在 `perf/gate.json`（宽底线防病理性回归）；精确数值留档对比用 `--out` 产物。
+安全自查的威胁模型与逐项核对表见 [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) /
+[docs/SECURITY_CHECKLIST.md](docs/SECURITY_CHECKLIST.md)。
 
 ## 写一个命令
 
