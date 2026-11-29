@@ -9,18 +9,27 @@ const Context = zilt.Context;
 // ---- tick demo：Zig→JS 事件（后台线程 emit，经 WM_APP marshal 到 UI 线程）----
 
 var ticker_stop = std.atomic.Value(bool).init(true);
+/// 代数（generation）：每次 start/stop 递增，旧线程据此自我失效。
+///
+/// 为什么要这一层：`ticker_stop` 只能让**所有**线程停，但停不住「已经在跑、还没
+/// 检查标志」的旧线程。页面重载/重复 start 时会有两个线程同时 emit，计数交织成
+/// `1,2,1`（CI 46236732159 的 GTK3 冒烟实测）。旧线程持有的是旧会话 ctx，迟到
+/// emit 本身也是安全边界问题（见 server_session.zig 的墓地注释）。
+var ticker_gen = std.atomic.Value(u32).init(0);
 
 const TickerState = struct {
     ctx: Context,
     count: u32,
     interval_ms: u16,
+    gen: u32,
 };
 
 pub fn startTicker(ctx: Context, args: struct { count: u32, interval_ms: u16 }) !void {
     ticker_stop.store(false, .release);
+    const gen = ticker_gen.fetchAdd(1, .monotonic) +% 1;
     // state 必须活得比本次 invoke 调用久 → 用长生命周期的 msg_allocator
     const state = try ctx.msg_allocator.create(TickerState);
-    state.* = .{ .ctx = ctx, .count = args.count, .interval_ms = args.interval_ms };
+    state.* = .{ .ctx = ctx, .count = args.count, .interval_ms = args.interval_ms, .gen = gen };
     _ = std.Thread.spawn(.{ .stack_size = zilt.sys.threadStackSize(256 * 1024) }, tickerMain, .{state}) catch |err| {
         ticker_stop.store(true, .release);
         ctx.msg_allocator.destroy(state);
@@ -31,12 +40,15 @@ pub fn startTicker(ctx: Context, args: struct { count: u32, interval_ms: u16 }) 
 pub fn stopTicker(_: Context, args: struct {}) !void {
     _ = args;
     ticker_stop.store(true, .release);
+    _ = ticker_gen.fetchAdd(1, .monotonic); // 让在跑的线程立即失效
 }
 
 fn tickerMain(state: *TickerState) void {
     var n: u32 = 0;
-    while (n < state.count and !ticker_stop.load(.acquire)) : (n += 1) {
+    while (n < state.count) : (n += 1) {
         zilt.sys.sleepMs(state.interval_ms);
+        // 新一轮 start 或 stop 之后，旧线程不再投递（避免跨会话/跨轮次交织）
+        if (ticker_stop.load(.acquire) or ticker_gen.load(.monotonic) != state.gen) break;
         state.ctx.emit("tick", .{ .n = n + 1 }); // emit 走 msg_allocator，跨线程安全
     }
     state.ctx.msg_allocator.destroy(state);

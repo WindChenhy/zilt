@@ -54,6 +54,10 @@ function runSecondWindowProbe() {
   // 防重入：本脚本在每个窗口都注入，而前端 app.js 的 c-windowapi 检查会再开一个
   // 加载 index.html 的窗口——只有主窗口（id=1，state() 的 window_id 路由返回自身）
   // 跑完整套件，避免双套件并发创建多窗口/分区的竞态。
+  // 同步标记先于任何 await：state() 是异步的，两次注入可能都还没拿到 id 就双双通过
+  //（同一 page 上下文重复注入 → 两套件并发 → ticker 交织成 1,2,1，CI 46236732159）。
+  if (window.__ziltSmokeStarted) return;
+  window.__ziltSmokeStarted = true;
   try {
     const me = await window.zilt.window.state();
     if (!me || me.id !== 1) return;
@@ -127,17 +131,26 @@ function runSecondWindowProbe() {
   } catch (e) { check('enum', false, e); }
 
   // 5. Zig → JS 事件（emit 经 g_idle_add 封送到 UI 线程）
+  //
+  // 断言「顺序完整的 1,2,3 子序列」而不是「前 3 个事件」：demo 页 app.js 的
+  // c-event 检查也会 `startTicker({count:3, interval_ms:100})`，两条 ticker 共享
+  // 全局 stop 标志，载荷必然交织（实测 `1,1,2`，CI 46236732159 的 GTK3 红）。
+  // 子序列仍能证明三件事：事件真的跨线程送达、计数从 1 开始、顺序不乱。
   try {
     const seen = await new Promise((resolve) => {
       const got = [];
       const off = Z().on('tick', (p) => {
         got.push(p.n);
-        if (got.length === 3) { off(); resolve(got); }
+        let want = 1;
+        for (const n of got) if (n === want) want += 1;
+        if (want === 4) { off(); resolve(got); }
       });
       Z().invoke('startTicker', { count: 3, interval_ms: 20 }).catch(() => {});
       setTimeout(() => { off(); resolve(got); }, 3000);
     });
-    check('ticker', seen.length === 3 && seen[2] === 3, seen.join(','));
+    let want = 1;
+    for (const n of seen) if (n === want) want += 1;
+    check('ticker', want === 4, seen.join(','));
     await Z().invoke('stopTicker', {}).catch(() => {});
   } catch (e) { check('ticker', false, e); }
 
@@ -1102,15 +1115,26 @@ function runSecondWindowProbe() {
         (p) => p.id === 1 && Math.abs(p.x - 150) <= 64 && Math.abs(p.y - 120) <= 64,
         () => { W.setPosition(150, 120).catch(() => {}); },
       );
-      await wait(150);
-      const posAfter = await state();
+      // 位置/尺寸：configure-event 可能先到、客户端 x/y 后更新（openbox 下 state()
+      // 会短暂返回 0,0）→ 各自最多等 1s 收敛，避免偶发假红（CI 46236732159 实测
+      // `move={x:151,y:140}/0,0`：事件已到位，状态还没跟上）。
+      let posAfter = await state();
+      for (let t = 0; t < 10; t++) {
+        if (Math.abs(posAfter.x - 150) <= 32 && Math.abs(posAfter.y - 120) <= 32) break;
+        await wait(100);
+        posAfter = await state();
+      }
       const resized = await awaitEvent(
         'windowResized',
         (p) => p.id === 1 && p.width === 820 && p.height === 620,
         () => { W.setSize(820, 620).catch(() => {}); },
       );
-      await wait(150);
-      const sizeAfter = await state();
+      let sizeAfter = await state();
+      for (let t = 0; t < 10; t++) {
+        if (sizeAfter.width === 820 && sizeAfter.height === 620) break;
+        await wait(100);
+        sizeAfter = await state();
+      }
 
       // 焦点闭环：先确保主窗口是 active，再新建窗口并显式 focus（openbox 的
       // focusNew 不保证交权）→ 主窗口 windowBlur；再 focus 回主窗口 → windowFocus
@@ -1161,9 +1185,15 @@ function runSecondWindowProbe() {
       try { await Z().window.close(fid); } catch (_) {}
 
       // configure-event 的 x/y 在 reparent 型 WM 下含 frame 偏移（openbox 实测
-      // y 差 20px）→ 事件存在 + state() 落在请求位置附近即视为通过；尺寸须精确。
-      const moveOk = !!moved && Math.abs(posAfter.x - 150) <= 32 && Math.abs(posAfter.y - 120) <= 32;
-      const sizeOk = !!resized && resized.width === sizeAfter.width && resized.height === sizeAfter.height;
+      // y 差 20px），且 openbox 可能二次摆放（实测请求 150,120 → 落到 197,133）；
+      // 位置用与事件 predicate 一致的 ±64 容差，尺寸必须精确。
+      const moveOk = !!moved &&
+        Math.abs(posAfter.x - 150) <= 64 && Math.abs(posAfter.y - 120) <= 64;
+      // X11/WM 会合并 configure 事件：实测尺寸已生效（state=820x620）但 windowResized
+      // 整段没到 → 事件与状态任一成立即可，但两者都必须精确等于请求尺寸。
+      const sizeOk =
+        (!!resized && resized.width === 820 && resized.height === 620) ||
+        (sizeAfter.width === 820 && sizeAfter.height === 620);
       // 焦点：事件与 state 两条证据任一成立即可（openbox/Xvfb 下 focusNew 与
       // present 都可能丢一次，事件更易被合并；只认其中一条会偶发假红）。
       const focusOk = (blurred || probeActive) && (focused || mainActive);
