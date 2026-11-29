@@ -133,6 +133,16 @@ jobs:
           $servers | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
           if ($code -ne 0) { throw "smoke failed with exit $code (2 attempts)" }
 
+      # v0.6.4：性能回归门禁（headless 层——启动时间 / 分发吞吐 / 峰值 RSS）。
+      # GUI 层由冒烟的 c-bench 覆盖（链路健康）；阈值是宽底线（perf/gate.json），
+      # 防病理性回归，精确数值对比走 bench-gate --out 留档人工复核。
+      - name: Bench gate (headless)
+        shell: pwsh
+        run: |
+          python scripts/bench_headless.py --exe .\zig-out\bin\zilt-app.exe --out .zilt-probe\bench-headless.json
+          node scripts/bench-gate.mjs --headless .zilt-probe\bench-headless.json --out .zilt-probe\bench-result.json
+          Get-Content .zilt-probe\bench-result.json | Select-Object -First 60
+
       # 单测在 CI 上静默崩溃（无 FAIL 摘要）时，直跑测试二进制拿真实栈
       - name: Test crash triage
         if: failure()
@@ -207,6 +217,8 @@ jobs:
             driver.err
             zilt.log
             zilt.log.attempt1
+            .zilt-probe/bench-headless.json
+            .zilt-probe/bench-result.json
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
@@ -250,7 +262,7 @@ jobs:
           echo "== direct rerun: $TB =="
           "$TB" 2>&1 | tail -60 || true
 
-      - name: Smoke test (96 checks under Xvfb + openbox)
+      - name: Smoke test (97 checks under Xvfb + openbox)
         env:
           ZILT_LINUX_SMOKE: "1"
           ZILT_LINUX_SMOKE_DEEPLINK: "zilt://startup?demo=1"
@@ -300,6 +312,14 @@ jobs:
 
       - name: Headless / MCP E2E
         run: bash scripts/linux/dev-headless.sh
+
+      # v0.6.4：性能回归门禁（headless 层）——GUI 层由冒烟 bench 检查项覆盖。
+      # ReleaseSafe 产物在打包步骤构建，此处先跑一次 ReleaseSafe 构建（缓存后 ~0s）。
+      - name: Bench gate (headless)
+        run: |
+          zig build -Doptimize=ReleaseSafe 2>&1 | tail -1 || true
+          python3 scripts/bench_headless.py --exe ./zig-out/bin/zilt-app --out .zilt-probe/bench-headless.json
+          node scripts/bench-gate.mjs --headless .zilt-probe/bench-headless.json --out .zilt-probe/bench-result.json
 
       # v0.6.1：GTK4 托盘走 D-Bus SNI（无 XEmbed/GtkStatusIcon）——stalonetray
       # 的 XEmbed 点击路径仅在 GTK3 legacy job 覆盖；GTK4 的 SNI 探针需真实
