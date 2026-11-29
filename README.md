@@ -13,6 +13,9 @@ macOS 独立分支 / WebKitWebDriver 探针；检查项全单测）+ `zilt upgra
 create-zilt-app 深化（TS 变体清单同步 8→12、版本随框架、`{{TEMPLATE}}`
 占位符实现）+ 模板一致性门禁（`scripts/check-templates.mjs`：三处清单/
 占位符/版本漂移 CI 判红）+ 模板 E2E 扩展（vue-ts 脚手架 + upgrade 往返）。
+随本版修复 `g_bus_get_sync` 三参 ABI 缺陷（unity_badge/portal_hotkey/logind
+三处；v0.4.0 起潜伏——无会话总线的 Linux 环境 GUI 启动随机段错误，
+CI 取证 + WSL 毒化总线法验证修复）。发版 tag `v0.6.5`，Release Latest。
 v0.6.4（2026-11-29，性能/安全加固）—— IPC/启动基准 + 回归门禁 + 威胁模型：
 headless 基准（`scripts/bench_headless.py`：启动时间 / `POST /zilt/ipc` 分发吞吐 / 峰值 RSS）+
 GUI bench 探针（`ZILT_BENCH=1` → 200 次 invoke 延迟 + 4MB 二进制通道回环）+

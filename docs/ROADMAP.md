@@ -4,8 +4,12 @@
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
 > 当前：**v0.6.5**（功能切片：模板/doctor/docs——doctor 增强 + zilt upgrade + create-zilt-app
 > 深化 + 模板一致性门禁；**v0.6 功能面就此收口**，H19 维持弹性位不排期；2026-11-29）。
-> 上一版：**v0.6.4**（功能切片：性能/安全加固——基准三层 + bench-gate 门禁 + 威胁模型/安全自查）。
-> 上一补丁版：v0.6.3（GTK4 布局/缩放/截图三缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；tag → 4097ede，Release Latest）。
+> 发版：tag `v0.6.5` → `f0d3d10`，CI run **46261269392** 全绿（Windows/GTK4/GTK3/arm64/打包），
+> Release 已发布并标记 Latest（`Zilt-0.6.5-x64-setup.exe` + zip）。
+> 上一版：**v0.6.4**（功能切片：性能/安全加固——基准三层 + bench-gate 门禁 + 威胁模型/安全自查；
+> tag `v0.6.4` → `0364980`（= 345e2b6 + bench 门禁基建 backport，应用二进制不变），CI run
+> **46263347804** 全绿，Release `Zilt-0.6.4-x64-setup.exe` + zip）。
+> 上一补丁版：v0.6.3（GTK4 布局/缩放/截图三缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；tag → 4097ede）。
 > 上一版：**v0.6.2**（WML + codegen 类型化 + GTK4 SNI 托盘修复；tag → c9f6908，Release 已发布 zip + setup.exe）。
 > 编号约定（2026-11-29 定）：0.6.x 是**已发布版本的补丁号**，不是功能切片号；v0.6 剩余功能切片
 > 从 **v0.6.4** 起（性能/安全加固 → 0.6.4，模板/doctor/docs → 0.6.5，H19 弹性位不排期）。
@@ -255,6 +259,12 @@ GTK4 后端三个**长期存在**的真实缺陷（1x 下也复现，只是此�
 - **验证**：Windows `zig build test` 447/449（2 skip）0 失败 0 泄漏；GUI 冒烟 **75/75 exit 0**
   （echo 服务器齐备，含 c-bench）；headless 基准 + bench-gate 全 PASS；
   GUI bench 探针 done ok=1。Linux 侧由 CI 双栈（GTK4/GTK3）+ arm64 验证。
+- **发版（2026-11-29）**：tag `v0.6.4` → `0364980`，CI run **46263347804** 全绿
+  （Windows / GTK4 / GTK3 / arm64 / NSIS），Release `Zilt-0.6.4-x64-setup.exe` + zip。
+  tag 指向 345e2b6 + bench 门禁基建 backport（bench_headless 绝对路径 Popen +
+  门禁步骤不重建——见 v0.6.5 的 CI 取证记录），应用二进制与 345e2b6 完全一致；
+  首次 tag CI（46261269490）Linux bench 门禁红即此 backport 的动因。
+  应用内代码不含 `g_bus_get_sync` 三参 ABI 修复（随 v0.6.5 交付）。
 
 ### v0.6.5（2026-11-29，功能切片：模板/doctor/docs——v0.6 功能面收口）
 
@@ -293,6 +303,35 @@ GTK4 后端三个**长期存在**的真实缺陷（1x 下也复现，只是此�
   doctor 三形态（text/--json/--gtk=gtk3）Windows + WSL Ubuntu 24.04 实测全通（JSON 真 stdout
   可解析、gtk3 变体正确报 webkit2gtk-4.1 缺失 + 修复提示）；upgrade E2E 全链路；
   check-templates 全绿；Windows GUI 冒烟 75/75。Linux 侧 CI 双栈 + arm64 验证。
+
+#### v0.6.5 CI 取证修复的三处真实缺陷（2026-11-29）
+
+新交付物的 CI 首跑连揭三处——两处是**既有产品缺陷**，一处是脚本缺陷：
+
+| # | 根因 | 修复 |
+|---|---|---|
+| 1 | **`g_bus_get_sync` 三参 ABI 缺陷**（自 v0.4.0 潜伏）：GLib 真签名是
+`g_bus_get_sync(bus_type, cancellable, GError**)`，仓库三处 extern 少声明 cancellable——
+第二参落 cancellable 槽、**error 槽读寄存器垃圾**：垃圾=0 侥幸降级、非 0 段错误。
+仅「无会话总线」环境走 error 回填路径（`unity_badge.acquireSessionBus` 在
+backend 启动无条件调用）——WSLg 有总线本地永不适发；runner 上 smoke 抽中 0
+（97/97 过）、差分更新 E2E 的 app1 抽中 2（SIGABRT，fault=0x2；
+CI 46255537146 取证）。本批提交改变 codegen 寄存器分配才暴露 | unity_badge.zig /
+portal_hotkey.zig / backend.zig initLogindEvents 三处补 cancellable；
+WSL「毒化总线地址」法实测修复前抽签、修复后确定性降级 |
+| 2 | **bench_headless.py 相对路径 Popen**：cwd 切到 exe 目录后，相对路径
+在 Linux 按新 cwd 解析 → ENOENT（46251775831 实测；Windows CreateProcess
+解析语义不同才侥幸通过） | Popen 前 exe 转绝对路径（18cc5ca） |
+| 3 | zilt 输出约定走 stderr（`std.debug.print`），CI 管道 `upgrade --check |
+grep` 接不到（stdout 空）——与 doctor --json 初版同款问题 | doctor JSON 已走
+真 stdout；模板 E2E 管道补 `2>&1`（f0d3d10） |
+
+- **发版（2026-11-29）**：tag `v0.6.5` → `f0d3d10`，CI run **46261269392** 全绿
+  （Windows / GTK4 / GTK3 / arm64 / NSIS）+ macOS **46257689590** 全绿（arm64 + Intel），
+  Release `Zilt-0.6.5-x64-setup.exe` + zip 并标记 Latest。
+  main 侧取证链：46251775831（bench ENOENT + doctor 目录）→ 46252683084（更新 E2E
+  SIGABRT）→ 46255537146（app1 日志取证）→ 46257689631（ABI 修复后剩管道问题）→
+  46259399028 全绿。
 
 > **发版后补丁（commit f4d9456，仅测试与 demo 命令）**：tag 后的 CI 在纯文档提交上偶发两处红，
 > 本地 4 连跑复现并修掉——① `ticker` 断言与 demo 页 app.js 自己的 ticker 交织（`1,1,2`）：
