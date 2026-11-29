@@ -16,6 +16,8 @@ test {
     _ = @import("doctor_report.zig");
     // v0.6.5：upgrade 计划/vendored 集合契约（纯逻辑；执行路径由模板 E2E 覆盖）
     _ = @import("upgrade.zig");
+    // v0.7.1：插件工具链（manifestText 产物回 parse / shim 形态）
+    _ = @import("plugin_cli.zig");
 
     if (builtin.os.tag == .windows) {
         _ = @import("win_env.zig");

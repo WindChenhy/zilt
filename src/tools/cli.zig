@@ -69,6 +69,8 @@ pub fn main(init: std.process.Init) !u8 {
     if (eql(u8, cmd, "new")) return runNew(alloc, args.items[1..]);
     // v0.6.5：升级已有项目的 vendored 框架源码（src/zilt + src/tools + pack_linux.zig）
     if (eql(u8, cmd, "upgrade")) return runUpgrade(alloc, args.items[1..]);
+    // v0.7.1：插件工具链（new/add/check）
+    if (eql(u8, cmd, "plugin")) return @import("plugin_cli.zig").mainCmd(args.items[1..]);
     // v0.4.1 H12：CLI 自更新（ed25519 清单 + sha256 + staging 原子替换）
     if (eql(u8, cmd, "self-update")) return runSelfUpdate(alloc, args.items[1..]);
     if (eql(u8, cmd, "help") or eql(u8, cmd, "--help") or eql(u8, cmd, "-h")) {
