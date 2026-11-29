@@ -137,12 +137,15 @@ jobs:
       - name: Doctor (json gate)
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force -Path .zilt-probe | Out-Null
           .\zig-out\bin\zilt.exe doctor --json | Tee-Object .zilt-probe\doctor.json
           node -e "const r=require('./.zilt-probe/doctor.json'); if(!r.ok){console.error('doctor issues:',r.checks.filter(c=>c.status==='fail'||c.status==='warn'));process.exit(1)}"
 
       # v0.6.4：性能回归门禁（headless 层——启动时间 / 分发吞吐 / 峰值 RSS）。
       # GUI 层由冒烟的 c-bench 覆盖（链路健康）；阈值是宽底线（perf/gate.json），
       # 防病理性回归，精确数值对比走 bench-gate --out 留档人工复核。
+      # 直接基准冒烟刚验证过的产物（不在此步重建——46251775831 实测 ReleaseSafe
+      # 重建在 runner 上 2 分钟零输出后产物缺失，重建交给 build/打包步骤）。
       - name: Bench gate (headless)
         shell: pwsh
         run: |
@@ -393,14 +396,16 @@ jobs:
       # v0.6.5：doctor 接入 CI（--json 机器可读形态即门禁——核心依赖缺失 exit 1）
       - name: Doctor (json gate)
         run: |
+          mkdir -p .zilt-probe
           ./zig-out/bin/zilt doctor --json | tee .zilt-probe/doctor.json
           node -e "const r=require('./.zilt-probe/doctor.json'); if(!r.ok){console.error('doctor issues:',r.checks.filter(c=>c.status==='fail'||c.status==='warn'));process.exit(1)}"
 
       # v0.6.4：性能回归门禁（headless 层）——GUI 层由冒烟 bench 检查项覆盖。
-      # ReleaseSafe 产物在打包步骤构建，此处先跑一次 ReleaseSafe 构建（缓存后 ~0s）。
+      # 直接基准冒烟刚验证过的产物（Debug 构建即门禁校准口径；不在此步重建，
+      # 46251775831 实测 runner 上 ReleaseSafe 重建后产物缺失且 `|| true` 吞掉失败）。
       - name: Bench gate (headless)
         run: |
-          zig build -Doptimize=ReleaseSafe 2>&1 | tail -1 || true
+          mkdir -p .zilt-probe
           python3 scripts/bench_headless.py --exe ./zig-out/bin/zilt-app --out .zilt-probe/bench-headless.json
           node scripts/bench-gate.mjs --headless .zilt-probe/bench-headless.json --out .zilt-probe/bench-result.json
 
