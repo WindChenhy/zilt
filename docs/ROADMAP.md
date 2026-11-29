@@ -289,7 +289,7 @@ GTK4 后端三个**长期存在**的真实缺陷（1x 下也复现，只是此�
   project.zig 不动 + backup 存在）。
 - **docs**：能力索引刷新（v0.6.5）、工具链行补 doctor 标志/upgrade/基准、doctor 用法示例
   （--json/--gtk/new/upgrade）、create-zilt-app 升级路径文档。
-- **验证**：Windows `zig build test` 449/451（2 skip；工具层 23 → 32）+ `zig build` 全绿；
+- **验证**：Windows `zig build test` 456/458（2 skip；工具层 23 → 32）+ `zig build` 全绿；
   doctor 三形态（text/--json/--gtk=gtk3）Windows + WSL Ubuntu 24.04 实测全通（JSON 真 stdout
   可解析、gtk3 变体正确报 webkit2gtk-4.1 缺失 + 修复提示）；upgrade E2E 全链路；
   check-templates 全绿；Windows GUI 冒烟 75/75。Linux 侧 CI 双栈 + arm64 验证。
