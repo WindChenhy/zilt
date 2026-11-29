@@ -10,7 +10,11 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-extern fn g_bus_get_sync(bus_type: c_int, err_ptr: ?*?*anyopaque) ?*anyopaque;
+/// v0.6.5 修：GLib 真签名是三参 `g_bus_get_sync(bus_type, cancellable, GError**)`——
+/// 此前少声明 cancellable，&gerr 落进 cancellable 槽、error 槽读寄存器垃圾：
+/// 无会话总线的环境（CI/Xvfb）走 error 回填路径时随机段错误
+///（CI 46255537146 实测 fault=0x2；有总线的 WSLg 走成功路径永不适发）。
+extern fn g_bus_get_sync(bus_type: c_int, cancellable: ?*anyopaque, err_ptr: ?*?*anyopaque) ?*anyopaque;
 extern fn g_dbus_connection_emit_signal(
     connection: *anyopaque,
     sender_bus_name: ?[*:0]const u8,
@@ -57,7 +61,7 @@ pub fn buildSignalText(alloc: Allocator, desktop_id: []const u8, count: i64) ![]
 ///（CI/Xvfb 文档化降级；WSLg 有会话总线）。
 pub fn acquireSessionBus() ?*anyopaque {
     var gerr: ?*anyopaque = null;
-    const conn = g_bus_get_sync(bus_session, &gerr) orelse {
+    const conn = g_bus_get_sync(bus_session, null, &gerr) orelse {
         if (gerr) |e| g_error_free(e);
         return null;
     };

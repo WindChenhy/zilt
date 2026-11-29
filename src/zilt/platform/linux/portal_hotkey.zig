@@ -152,7 +152,10 @@ pub const Portal = struct {
     on_press: *const fn (ctx: ?*anyopaque, id: []const u8) void,
     ctx: ?*anyopaque,
 
-    extern fn g_bus_get_sync(bus_type: c_int, err_ptr: ?*anyopaque) ?*anyopaque;
+    // v0.6.5 修：GLib 真签名三参（bus_type, cancellable, GError**）——此前少声明
+    // cancellable，无总线环境走 error 回填路径时 error 槽读寄存器垃圾（随机段错误；
+    // 与 unity_badge 同款 ABI 缺陷，CI 46255537146 取证）
+    extern fn g_bus_get_sync(bus_type: c_int, cancellable: ?*anyopaque, err_ptr: ?*anyopaque) ?*anyopaque;
     extern fn g_dbus_connection_call_sync(
         connection: *anyopaque,
         bus_name: ?[*:0]const u8,
@@ -207,7 +210,7 @@ pub const Portal = struct {
         const p = try alloc.create(Portal);
         errdefer alloc.destroy(p);
         p.* = .{ .alloc = alloc, .on_press = on_press, .ctx = ctx };
-        p.conn = g_bus_get_sync(bus_session, null) orelse return error.PortalUnavailable;
+        p.conn = g_bus_get_sync(bus_session, null, null) orelse return error.PortalUnavailable;
         return p;
     }
 

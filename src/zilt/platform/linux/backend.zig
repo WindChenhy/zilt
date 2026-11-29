@@ -6865,7 +6865,10 @@ fn Backend(comptime config: Config) type {
         /// （Windows 是每窗口 WM_THEMECHANGED，payload 同形 {id, theme}）。
         // GDBus extern（translate-c 把 GDBusConnection 变成 opaque → [*c] 不可用；
         // 全部用 *anyopaque 句柄，libgio 已随 GTK 链接）
-        extern fn g_bus_get_sync(bus_type: c_int, err_ptr: ?*anyopaque) ?*anyopaque;
+        // v0.6.5 修：g_bus_get_sync 真签名三参（bus_type, cancellable, GError**）——
+        // 此前少声明 cancellable，error 槽读寄存器垃圾（与 unity_badge 同款 ABI 缺陷；
+        // 无总线环境走 error 回填路径时随机段错误，CI 46255537146 取证）
+        extern fn g_bus_get_sync(bus_type: c_int, cancellable: ?*anyopaque, err_ptr: ?*anyopaque) ?*anyopaque;
         extern fn g_dbus_connection_signal_subscribe(
             connection: *anyopaque,
             sender: ?[*:0]const u8,
@@ -6906,7 +6909,7 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
 
         fn initLogindEvents(self: *Self) void {
-            const conn = g_bus_get_sync(2, null) orelse { // 2 = G_BUS_TYPE_SYSTEM
+            const conn = g_bus_get_sync(2, null, null) orelse { // 2 = G_BUS_TYPE_SYSTEM
                 log.print("[power] no system bus (logind events unavailable)", .{});
                 return;
             };
