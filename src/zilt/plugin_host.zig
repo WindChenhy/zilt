@@ -224,7 +224,7 @@ pub const Host = struct {
 
         const deadline_ms = nowMs() + @as(i64, self.opts.call_timeout_secs) * 1000;
         const resp = self.waitResponse(inst, id, deadline_ms) catch return error.CallTimeout;
-        defer alloc.free(resp);
+        defer std.heap.page_allocator.free(resp);
         return extractToolResult(alloc, resp) catch return error.CallFailed;
     }
 
@@ -336,9 +336,11 @@ pub const Host = struct {
         const req = try encodeRequest(self.alloc, id, "initialize", params);
         defer self.alloc.free(req);
         try self.writeLine(inst, req);
-        const deadline = nowMs() + 20000; // 握手 20s——新构建 exe 的 Defender 首扫描可达 2-10s（46263... 冒烟 flaky 取证）
+        const deadline = nowMs() + 20000; // 握手 20s——新构建 exe 的 Defender 首扫描实测 2-10s（冒烟 flaky 取证）
         const resp = try self.waitResponse(inst, id, deadline);
-        self.alloc.free(resp);
+        // 行内存来自 readerMain 的 page_allocator.dupe——必须用 page_allocator 释放
+        //（Linux self.alloc=c_allocator 跨分配器 free 实测 abort）
+        std.heap.page_allocator.free(resp);
         // initialized 通知（MCP 语义）
         const note = encodeNotification(&buf, "notifications/initialized", null) catch unreachable;
         try self.writeLine(inst, note);
@@ -352,7 +354,7 @@ pub const Host = struct {
         try self.writeLine(inst, req);
         const deadline = nowMs() + 20000; // 握手 20s——新构建 exe 的 Defender 首扫描可达 2-10s（46263... 冒烟 flaky 取证）
         const resp = try self.waitResponse(inst, id, deadline);
-        defer self.alloc.free(resp);
+        defer std.heap.page_allocator.free(resp);
         // 解析 tools[].name，全部必须在 manifest.commands 内
         const parsed = std.json.parseFromSlice(std.json.Value, self.alloc, resp, .{}) catch return error.ToolsMismatch;
         defer parsed.deinit();
