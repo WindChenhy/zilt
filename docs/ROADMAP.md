@@ -2,9 +2,10 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.6.4**（功能切片：性能/安全加固——IPC/启动基准 + 回归门禁 + 威胁模型/安全自查；
-> 2026-11-29）。
-> 上一版：**v0.6.3**（**补丁版**：GTK4 布局/缩放/截图三处真实缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；tag → 4097ede，Release `Zilt-0.6.3-x64-setup.exe` + zip 已发布并标记 Latest）。
+> 当前：**v0.6.5**（功能切片：模板/doctor/docs——doctor 增强 + zilt upgrade + create-zilt-app
+> 深化 + 模板一致性门禁；**v0.6 功能面就此收口**，H19 维持弹性位不排期；2026-11-29）。
+> 上一版：**v0.6.4**（功能切片：性能/安全加固——基准三层 + bench-gate 门禁 + 威胁模型/安全自查）。
+> 上一补丁版：v0.6.3（GTK4 布局/缩放/截图三缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；tag → 4097ede，Release Latest）。
 > 上一版：**v0.6.2**（WML + codegen 类型化 + GTK4 SNI 托盘修复；tag → c9f6908，Release 已发布 zip + setup.exe）。
 > 编号约定（2026-11-29 定）：0.6.x 是**已发布版本的补丁号**，不是功能切片号；v0.6 剩余功能切片
 > 从 **v0.6.4** 起（性能/安全加固 → 0.6.4，模板/doctor/docs → 0.6.5，H19 弹性位不排期）。
@@ -254,6 +255,44 @@ GTK4 后端三个**长期存在**的真实缺陷（1x 下也复现，只是此�
 - **验证**：Windows `zig build test` 447/449（2 skip）0 失败 0 泄漏；GUI 冒烟 **75/75 exit 0**
   （echo 服务器齐备，含 c-bench）；headless 基准 + bench-gate 全 PASS；
   GUI bench 探针 done ok=1。Linux 侧由 CI 双栈（GTK4/GTK3）+ arm64 验证。
+
+### v0.6.5（2026-11-29，功能切片：模板/doctor/docs——v0.6 功能面收口）
+
+> 对标 DESIGN_v0.5-v0.7_roadmap.md §2.2「模板/doctor/docs（→ v0.6.5）」。
+
+- **`zilt doctor` 增强**（runDoctor 重构为 Check 列表收集 → `src/tools/doctor_report.zig`
+  纯逻辑渲染，全单测）：
+  - `--json` 机器可读形态（真 stdout；CI/脚本按 `name`+`status` 断言，exit 1 = 核心依赖缺失）；
+  - `--gtk=gtk4|gtk3` 变体感知——Linux 包名随变体切换，**修复 GTK3 legacy 环境被判 [fail]
+    的既有问题**（此前固定检查 gtk4/webkitgtk-6.0）；
+  - macOS 独立分支（xcodebuild/codesign）——修复此前误入 Linux 分支跑 pkg-config gtk4 恒 fail；
+  - WebKitWebDriver 探针（`ZILT_WEBKITDRIVER_PATH` → PATH → libexec 两处，与 driver.zig 同序）；
+  - CI 双 job 接入「Doctor (json gate)」（Windows/Linux）。
+  - 顺手修两处实测缺陷：① 检查项 detail 字符串 `defer free` 早于渲染（悬空指针段错误，
+    Windows/Linux 双复现——旧代码块内打印所以从未暴露）；② 文本输出渲染进缓冲
+    （0.17 移除 `std.io.getStdErr`）。
+- **`zilt upgrade`（框架升级路径）**：升级已有项目的 vendored 框架源码——范围
+  与 scaffold 同边界（`src/zilt` + `src/tools` + `src/pack_linux.zig`，契约测试锁定）；
+  `--check` 只报告版本差；执行 = 整树备份（`.zilt-upgrade-backup/<旧版本>-<unix 秒>/`）→
+  删旧 → copyTree 复制（复用 init.zig copyTree，pub 化）；**应用自有文件一概不动**。
+  版本从两侧 `src/project.zig` 提取。E2E 实测：scaffold → 伪装 0.5.0 → check/apply →
+  vendored 与框架逐字一致 + project.zig 保持 0.5.0 + backup 落盘 + 升级后项目构建通过。
+- **create-zilt-app 深化**：TEMPLATES 清单 8 → 12（补 TS 变体——此前 `-t vue-ts` 被误拒）；
+  package.json 版本随框架发版（0.1.17 → 0.6.5）；README 补升级路径。
+- **`{{TEMPLATE}}` 占位符实现**（init.zig）：`_common/README.md.tmpl` 在用但从未实现——
+  产出 README 留字面 `{{TEMPLATE}}` 的实际缺陷修复 + 单测。
+- **模板一致性门禁**（`scripts/check-templates.mjs`）：① init.zig `templates_available` ==
+  npm `TEMPLATES`；② 每个模板目录完整 + TS 变体 base 映射；③ 模板文本 `{{TOKEN}}` 全部
+  在已实现占位符集合内（同类漂移永绝）；④ create-zilt-app 版本 == 框架版本。
+- **模板 E2E 扩展**（CI linux-test）：清单门禁 + vue-ts 脚手架（占位符残留断言 +
+  tsconfig/vue-tsc 断言）+ upgrade 往返（伪装旧版本 → check/apply → vendored diff 一致 +
+  project.zig 不动 + backup 存在）。
+- **docs**：能力索引刷新（v0.6.5）、工具链行补 doctor 标志/upgrade/基准、doctor 用法示例
+  （--json/--gtk/new/upgrade）、create-zilt-app 升级路径文档。
+- **验证**：Windows `zig build test` 449/451（2 skip；工具层 23 → 32）+ `zig build` 全绿；
+  doctor 三形态（text/--json/--gtk=gtk3）Windows + WSL Ubuntu 24.04 实测全通（JSON 真 stdout
+  可解析、gtk3 变体正确报 webkit2gtk-4.1 缺失 + 修复提示）；upgrade E2E 全链路；
+  check-templates 全绿；Windows GUI 冒烟 75/75。Linux 侧 CI 双栈 + arm64 验证。
 
 > **发版后补丁（commit f4d9456，仅测试与 demo 命令）**：tag 后的 CI 在纯文档提交上偶发两处红，
 > 本地 4 连跑复现并修掉——① `ticker` 断言与 demo 页 app.js 自己的 ticker 交织（`1,1,2`）：

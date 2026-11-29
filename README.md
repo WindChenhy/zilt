@@ -6,7 +6,14 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.6.4（2026-11-29，性能/安全加固）** —— IPC/启动基准 + 回归门禁 + 威胁模型：
+**当前状态：v0.6.5（2026-11-29，模板/doctor/docs）** —— v0.6 功能切片收口：
+`zilt doctor` 增强（`--json` 机器可读门禁 / `--gtk=gtk3|gtk4` 变体感知 /
+macOS 独立分支 / WebKitWebDriver 探针；检查项全单测）+ `zilt upgrade`
+（升级已有项目的 vendored 框架源码，应用自有文件不动，旧树自动备份）+
+create-zilt-app 深化（TS 变体清单同步 8→12、版本随框架、`{{TEMPLATE}}`
+占位符实现）+ 模板一致性门禁（`scripts/check-templates.mjs`：三处清单/
+占位符/版本漂移 CI 判红）+ 模板 E2E 扩展（vue-ts 脚手架 + upgrade 往返）。
+v0.6.4（2026-11-29，性能/安全加固）—— IPC/启动基准 + 回归门禁 + 威胁模型：
 headless 基准（`scripts/bench_headless.py`：启动时间 / `POST /zilt/ipc` 分发吞吐 / 峰值 RSS）+
 GUI bench 探针（`ZILT_BENCH=1` → 200 次 invoke 延迟 + 4MB 二进制通道回环）+
 阈值门禁（`scripts/bench-gate.mjs` + `perf/gate.json` 宽底线，CI 双 job 接入）；
@@ -14,8 +21,8 @@ GUI bench 探针（`ZILT_BENCH=1` → 200 次 invoke 延迟 + 4MB 二进制通�
 顺手修复 channel credit 控制帧漏进无界通道 onmessage 的真实缺陷（bench 128 帧连发实测暴露）；
 安全自查交付 `docs/THREAT_MODEL.md`（7 条信任边界 × 6 类攻击者 × 30+ 威胁条目，全部带证据）+
 `docs/SECURITY_CHECKLIST.md`（42 项逐项核对：38 ✅ + 4 决策性残余风险 ⚠️）。
-> 编号约定：`0.6.x` 是补丁号，不是功能切片号；v0.6 剩余功能切片从 **0.6.4** 起
-> （性能/安全加固 → 0.6.4，模板/doctor/docs → 0.6.5）。
+> 编号约定：`0.6.x` 是补丁号，不是功能切片号；v0.6 功能切片为 0.6.4（性能/安全加固）+
+> 0.6.5（模板/doctor/docs）——至此 **v0.6 功能面收口**（H19 浏览器扩展维持弹性位不排期）。
 v0.6.3（2026-11-29，补丁版：GTK4 真机问题收口 + WebDriver/HiDPI 自动化）——
 WSL2 Ubuntu 24.04 上按 GNOME/KDE 缩放 profile 验证时抓出 GTK4 后端三个真实缺陷并修复：
 内容区缺 `vexpand` 导致 WebView 高度恒为 0、`setSize` 未按 scale 换算（2x 下少一半）、
@@ -92,7 +99,7 @@ fs（scope/watch/流式）、SQL、store（可选 DPAPI 加密）、http（WinHT
 Linux 复用同一 JS API 面，差异逐版本以「文档化」条目记录（无 SharedBuffer → evaluate 通道、无 PDF 导出 →
 `PdfNotSupported` 等）。
 
-## 能力索引（v0.6.2）
+## 能力索引（v0.6.5）
 
 > 本表聚焦 Windows / Linux（GTK4 默认）共有的 JS API 面；macOS 能力面见上表平台行与
 > v0.4.4–v0.5.8 版本记录；GTK3 legacy 与 Wayland 的差异见上方「Linux GTK4 能力面」。
@@ -110,7 +117,7 @@ Linux 复用同一 JS API 面，差异逐版本以「文档化」条目记录（
 | 桌面 | 自启/深链/单实例（HMAC）/窗口状态持久化/透明与覆盖式标题栏/窗口效果 | ✅ | ✅ |
 | 更新与分发 | ed25519 清单/差分补丁/回滚/skipVersion/GitHub provider；NSIS/MSI/MSIX/zip/deb/AppImage/Flatpak spec | ✅ | ✅（deb/AppImage/rpm 实构建，v0.4.3 起随包 WebKit 自包含；AUR PKGBUILD；deb/rpm PGP 签名；ARM64 脚本） |
 | 运行模式 | GUI / headless（HTTP + MCP）/ server（浏览器 runtime）/ dev HMR | ✅ | ✅ |
-| 工具链 | `zilt` CLI（init/doctor/info/gen/icon/npm-pack/mcp/keygen/sign/diff/pack）、12 套模板、WebDriver | ✅ | ✅ |
+| 工具链 | `zilt` CLI（init/new/doctor(--json/--gtk)/upgrade/info/gen/icon/npm-pack/mcp/keygen/sign/diff/pack/self-update）、12 套模板、WebDriver、性能基准与回归门禁 | ✅ | ✅ |
 
 > ⚠️ = 平台差异（Linux 侧明确返回 `NotSupported` 或能力受限），逐条记录在各版本「文档化」说明中。
 > 组合渲染（CompositionController）为 Windows 专属且默认回退 HWND；Linux 无 SharedBuffer，二进制 IPC 走 evaluate 通道。
@@ -780,9 +787,14 @@ CLI 自检：
 
 ```sh
 zig build                       # 产出 zig-out/bin/zilt.exe
-./zig-out/bin/zilt.exe doctor   # Zig / WebView2 / makensis / dist / 图标 全链路检查
+./zig-out/bin/zilt.exe doctor   # Zig / WebView2|GTK / 工具链 / dist / 图标 全链路检查
+./zig-out/bin/zilt.exe doctor --json       # 机器可读输出（CI 门禁；exit 1 = 核心依赖缺失）
+./zig-out/bin/zilt.exe doctor --gtk=gtk3   # Linux 按 GTK3 legacy 包名检查
 ./zig-out/bin/zilt.exe mcp      # MCP stdio 直连同目录 zilt-app（AI 客户端可接入）
 ./zig-out/bin/zilt.exe info     # 项目配置摘要
+./zig-out/bin/zilt.exe new my-app -t vue-ts # 脚手架（12 套模板；create-zilt-app 同入口）
+./zig-out/bin/zilt.exe upgrade my-app --check # 查看项目 vendored 框架源码的版本差
+./zig-out/bin/zilt.exe upgrade my-app        # 升级 vendored 源码（应用自有文件不动，自动备份）
 zig build doctor                # 等价快捷 step
 ```
 
