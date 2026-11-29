@@ -29,6 +29,8 @@ pub fn main() !void {
         // v0.7.0：demo 插件（进程外 MCP；构建产物 zig-out/plugins/demo——冒烟 c-plugin 回环）
         .plugins = &.{
             .{ .path = "zig-out/plugins/demo" },
+            // v0.7.2：pilot-store 试点（KV 自持状态验证扩展点；内置 store 保持默认）
+            .{ .path = "zig-out/plugins/pilot-store" },
         },
         // v0.6.0b：运行时身份跟随 flavor（数据目录/单实例/Toast AUMID 均由此派生）
         .app_id = meta.app_id,

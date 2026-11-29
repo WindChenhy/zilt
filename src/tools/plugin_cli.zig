@@ -116,7 +116,7 @@ fn manifestText(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
         \\  "version": "0.1.0",
         \\  "description": "{s} — Zilt 插件（MCP stdio）",
         \\  "platforms": ["windows", "linux", "macos"],
-        \\  "entry": {{"windows": "bin/demo2-plugin.cmd", "linux": "bin/demo2-plugin", "macos": "bin/demo2-plugin"}},
+        \\  "entry": {{"windows": "bin/demo2.mjs", "linux": "bin/demo2.mjs", "macos": "bin/demo2.mjs"}},
         \\  "provides": {{"commands": ["hello"], "events": []}},
         \\  "subscribes": [],
         \\  "permissions": {{}}
@@ -389,10 +389,12 @@ fn writeAll(io: Io, root: []const u8, files: []const FileSpec) !void {
 }
 
 fn setExecBit(io: Io, path: []const u8) void {
+    // 0.17 无 posix.fchmodat / Io.File.Stat.mode —— chmod 走 std.c（libc 已链接）
+    _ = io;
     if (@import("builtin").os.tag == .windows) return;
-    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return;
-    const new_mode = st.mode | 0o111;
-    std.posix.fchmodat(std.posix.AT.FDCWD, path, @intCast(new_mode & 0o7777), 0) catch {};
+    if (std.c.chmod(@ptrCast(path), 0o755) != 0) {
+        print("zilt plugin new: chmod failed (manual chmod +x {s})\n", .{path});
+    }
 }
 
 // ---------------------------------------------------------------------------

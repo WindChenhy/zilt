@@ -639,6 +639,12 @@ pub fn build(b: *std.Build) void {
             "zilt-plugin.json",
         );
         b.getInstallStep().dependOn(&dp_manifest.step);
+        // v0.7.2：pilot-store 试点插件（Node，整目录安装）
+        b.getInstallStep().dependOn(&b.addInstallDirectory(.{
+            .source_dir = b.path("plugins/pilot-store"),
+            .install_dir = .{ .custom = "plugins" },
+            .install_subdir = "pilot-store",
+        }).step);
     }
 
     // ---- dev：spawn dev 命令 → TCP 等待 → 应用直连 devUrl（HMR） ----

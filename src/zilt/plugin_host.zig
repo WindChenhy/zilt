@@ -294,9 +294,24 @@ pub const Host = struct {
         const entry_path = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ inst.root, entry_rel }) catch return error.OutOfMemory;
         defer self.alloc.free(entry_path);
 
+        // Windows：.cmd/.bat 入口（npm shim 标准）经 cmd /c exec——CreateProcess
+        // 不能直接执行批处理（实测 HandshakeFailed）
+        // Node 脚本入口（.mjs/.js）→ {node, script} 直 spawn——**不要**经 cmd 批处理
+        // 中继：cmd 会与 node 竞争消费 stdin（tools/list 帧被 cmd 吃掉实测）。
+        // .cmd/.bat 批处理入口仍支持（cmd /c 包装），但 Node 插件约定直接给脚本。
+        var spawn_argv: []const []const u8 = &.{entry_path};
+        var cmd_wrap_buf: [512]u8 = undefined;
+        if (@import("builtin").os.tag == .windows and
+            (std.mem.endsWith(u8, entry_rel, ".cmd") or std.mem.endsWith(u8, entry_rel, ".bat")))
+        {
+            const wrapped = std.fmt.bufPrint(&cmd_wrap_buf, "{s}", .{entry_path}) catch return error.OutOfMemory;
+            spawn_argv = &.{ "cmd", "/c", wrapped };
+        } else if (std.mem.endsWith(u8, entry_rel, ".mjs") or std.mem.endsWith(u8, entry_rel, ".js")) {
+            spawn_argv = &.{ "node", entry_path };
+        }
         // 0.17：std.process.spawn(io, options)（Child.init/stdin_behavior 已移除）
         var child = std.process.spawn(hostIo(), .{
-            .argv = &.{entry_path},
+            .argv = spawn_argv,
             .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .ignore, // GUI 无控制台——inherit 的无效 stderr 句柄会毒死 console 子进程

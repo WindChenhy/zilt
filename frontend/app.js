@@ -1539,8 +1539,12 @@ async function runChecks() {
       try { await window.zilt.invoke('demo.fail', {}); } catch (e) { failOk = true; }
       let hackOk = false;
       try { await window.zilt.invoke('demo.hack', {}); } catch (e) { hackOk = String(e.message || e).includes('NotProvided'); }
-      const ok = echoOk && failOk && hackOk;
-      setCheck('c-plugin', ok, ok ? `echo=${JSON.stringify(echo.echo)} fail→reject hack→NotProvided` : `echoOk=${echoOk} failOk=${failOk} hackOk=${hackOk}`);
+      // v0.7.2：pilot-store 试点往返（set → get → 断言值）
+      await window.zilt.invoke('pilot-store.set', { key: 'smoke', value: { n: 5 } });
+      const got = await window.zilt.invoke('pilot-store.get', { key: 'smoke' });
+      const pilotOk = got.value && got.value.n === 5;
+      const ok = echoOk && failOk && hackOk && pilotOk;
+      setCheck('c-plugin', ok, ok ? `echo=${JSON.stringify(echo.echo)} fail→reject hack→NotProvided pilot=${JSON.stringify(got.value)}` : `echoOk=${echoOk} failOk=${failOk} hackOk=${hackOk} pilotOk=${pilotOk}`);
       if (!ok) window.zilt.log('warn', 'c-plugin note: ' + JSON.stringify({ echoOk, failOk, hackOk }));
     } catch (e) { setCheck('c-plugin', false, String(e.message || e)); window.zilt.log('warn', 'c-plugin error: ' + String(e.message || e)); }
 

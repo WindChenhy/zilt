@@ -31,3 +31,6 @@ ws_echo2.log
 .zilt-probe/
 .zilt-out/
 .zig-cache-wsl/
+
+# 插件运行态数据
+plugins/pilot-store/data/

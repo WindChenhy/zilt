@@ -1,0 +1,10 @@
+{
+  "name": "pilot-store",
+  "version": "0.1.0",
+  "description": "v0.7.2 试点插件——KV 存储（自持 JSON 状态，验证扩展点；内置 store 保持默认）",
+  "platforms": ["windows", "linux", "macos"],
+  "entry": {"windows": "bin/pilot-store.mjs", "linux": "bin/pilot-store.mjs", "macos": "bin/pilot-store.mjs"},
+  "provides": {"commands": ["set", "get", "delete"], "events": []},
+  "subscribes": [],
+  "permissions": {"fs": ["pluginData/**"]}
+}

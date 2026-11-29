@@ -1680,7 +1680,10 @@ function runSecondWindowProbe() {
     try { await Z().invoke('demo.fail', {}); } catch (e) { failOk = true; }
     let hackOk = false;
     try { await Z().invoke('demo.hack', {}); } catch (e) { hackOk = String(e.message || e).includes('NotProvided'); }
-    check('plugin', echoOk && failOk && hackOk, `echo=${JSON.stringify(echo.echo)} failOk=${failOk} hackOk=${hackOk}`);
+    await Z().invoke('pilot-store.set', { key: 'smoke', value: { n: 5 } });
+    const got = await Z().invoke('pilot-store.get', { key: 'smoke' });
+    const pilotOk = got.value && got.value.n === 5;
+    check('plugin', echoOk && failOk && hackOk && pilotOk, `echo=${JSON.stringify(echo.echo)} failOk=${failOk} hackOk=${hackOk} pilot=${JSON.stringify(got.value)}`);
   } catch (e) { check('plugin', false, String(e.message || e)); }
 
   const failed = results.filter((r) => !r.ok).map((r) => r.name);
