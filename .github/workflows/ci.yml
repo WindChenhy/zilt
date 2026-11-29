@@ -447,10 +447,7 @@ jobs:
           ./zig-out/bin/zilt plugin new ci-plugin --dir=/tmp/zilt-plugin-e2e
           ./zig-out/bin/zilt plugin check /tmp/zilt-plugin-e2e | grep -q "all passed"
           # 生成的 Node 插件协议回环（initialize/tools-list/tools-call）
-          printf '%s
-%s
-%s
-'             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'             '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'             '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hello","arguments":{"name":"zilt"}}}'             | node /tmp/zilt-plugin-e2e/bin/demo2.mjs | grep -q '"hello":"zilt"'
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hello","arguments":{"name":"zilt"}}}\n' | node /tmp/zilt-plugin-e2e/bin/demo2.mjs | grep -q '"hello":"zilt"'
           # add：本地 git 仓库（无网络）→ clone → 落位 → 权限注入提示
           cd /tmp/zilt-plugin-e2e && git init -q . && git add -A
           git -c user.email=ci@zilt -c user.name=ci commit -qm init
