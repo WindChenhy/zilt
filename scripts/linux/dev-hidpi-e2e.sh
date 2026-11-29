@@ -50,6 +50,10 @@ run_profile() {
   local work="/tmp/zilt-hidpi-$name"
   rm -rf "$work"; mkdir -p "$work"
   echo "== profile: $name (GDK_SCALE=$EXPECT_DPR, XDG_CURRENT_DESKTOP=$desktop) =="
+  # 前一步（如 WebDriver E2E）可能留下 app 实例：单实例会让新进程转交参数后
+  # 立刻以 5 退出（CI 46226536847 实测 app_rc=5）
+  pkill -x zilt-app 2>/dev/null || true
+  sleep 0.3
 
   (
     cd "$work" || exit 1
