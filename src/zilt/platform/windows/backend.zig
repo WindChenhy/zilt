@@ -14,6 +14,7 @@ const ipc = @import("../../ipc.zig");
 const iso_mod = @import("../../isolation.zig");
 const updater = @import("../../updater.zig");
 const Config = @import("../../config.zig").Config;
+const plugin_host = @import("../../plugin_host.zig");
 const com = @import("com.zig");
 const win32 = @import("win32.zig");
 const wv2 = @import("webview2.zig");
@@ -197,6 +198,18 @@ pub fn run(comptime config: Config) !void {
     defer {
         alloc.destroy(backend);
         B.setInstance(null);
+    }
+
+    // v0.7.0：进程外插件宿主（config.plugins 非空时装载；manifest/deny 校验在 loadAll）
+    if (config.plugins.len > 0) {
+        const host = try alloc.create(plugin_host.Host);
+        host.* = .{ .alloc = alloc, .opts = .{
+            .sources = config.plugins,
+            .deny_commands = config.security.deny_commands,
+            .emit_event = null,
+        } };
+        host.loadAll();
+        backend.plugins = host;
     }
 
     try backend.init(class_u8);
@@ -410,6 +423,7 @@ pub fn run(comptime config: Config) !void {
     backend.watcher = null;
 
     backend.saveAllStates();
+    if (backend.plugins) |h| h.deinit();
     backend.cleanup();
     if (backend.quit_code.load(.monotonic) != 0) return error.AppFailed;
 }
@@ -1372,6 +1386,8 @@ fn Backend(comptime config: Config) type {
         dev_url: ?[]const u8 = null,
         /// dev 反代模式（Phase C）：应用保持自身 origin，资产请求转发到该上游（如 vite）
         dev_proxy: ?[]const u8 = null,
+        /// v0.7.0：进程外插件宿主（config.plugins 非空时装载）
+        plugins: ?*plugin_host.Host = null,
         proxy_threaded: ?*std.Io.Threaded = null, // 懒建，连接池复用
         proxy_client: ?*std.http.Client = null,
         /// 压缩资产惰性解压缓存（key = asset path；UI 线程独占访问，无需锁）
@@ -2433,6 +2449,8 @@ fn Backend(comptime config: Config) type {
                 .window_fn = runWindowCmd,
                 .window_query_fn = runWindowQuery,
                 .spawn_window_fn = spawnWindowFromBackend,
+                // v0.7.0：进程外插件路由（plugin.method → tools/call）
+                .plugin_fn = pluginRouteDispatch,
                 // v0.3.6：SharedBuffer 二进制通道（Zig→JS）
                 .post_binary_fn = postBinaryFromBackend,
                 .clipboard_write_fn = clipboardWriteFromBackend,
@@ -4703,6 +4721,14 @@ fn Backend(comptime config: Config) type {
         /// v0.3.6：postBinary 入口——**必须延后**：PostSharedBufferToScript 在
         /// WebMessageReceived 回调内同步调用会重入（与 v0.1.17 ExecuteScript
         /// 实测同款陷阱）→ WM_ZILT_BINARY marshal 到消息循环再执行。
+        /// v0.7.0：Context.plugin_fn 垫片——backend → self.plugins 的路由。
+        fn pluginRouteDispatch(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
+            _ = window_id;
+            const self: *Self = @ptrCast(@alignCast(backend_ptr));
+            const h = self.plugins orelse return null;
+            return h.invoke(alloc, method, args_json);
+        }
+
         fn postBinaryFromBackend(backend_ptr: *anyopaque, window_id: u32, bytes: []const u8, additional_json: []const u8) anyerror!void {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
             const main = self.mainWindow() orelse return error.WindowNotFound;

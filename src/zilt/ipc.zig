@@ -369,6 +369,9 @@ pub const Context = struct {
     window_query_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator) ?[]u8 = null,
     /// 新建窗口（返回新窗口 id；null = 创建失败/平台不支持）。
     spawn_window_fn: ?*const fn (backend: *anyopaque, opts: WindowOptions) ?u32 = null,
+    /// v0.7.0：进程外插件路由钩子（plugin_host.Host.invoke）。dispatch 未命中
+    /// 应用命令时调用；返回 null = 非插件方法（继续 UnknownCommand 路径）。
+    plugin_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 = null,
     /// v0.3.6：SharedBuffer 二进制通道（Zig→JS；ICoreWebView2_17::
     /// PostSharedBufferToScript）。additional_json 为 JS 侧
     /// `sharedbufferreceived` 事件 additionalData 的 JSON（如 {"rid":N}）。
@@ -1003,6 +1006,11 @@ pub fn dispatch(comptime Commands: type, ctx: Context, method: []const u8, args_
         if (comptime isCommandFn(f)) {
             if (std.mem.eql(u8, name, method)) return makeHandler(f)(ctx, args_json);
         }
+    }
+    // v0.7.0：进程外插件路由（`plugin.method`；未命中应用命令后尝试——
+    // deny/白名单校验在 plugin_host 内三层收口）
+    if (ctx.plugin_fn) |pf| {
+        if (try pf(ctx.backend, ctx.window_id, ctx.allocator, method, args_json)) |result| return result;
     }
     return error.UnknownCommand;
 }

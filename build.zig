@@ -616,6 +616,31 @@ pub fn build(b: *std.Build) void {
         _ = windowsOnlyStep(b, "e2e", "WebDriver E2E", target_os);
     }
 
+    // ---- v0.7.0：demo 插件（进程外插件回环冒烟用）----
+    // 安装布局 zig-out/plugins/demo/{zilt-plugin.json, bin/demo-plugin(.exe)}——
+    // 应用 Config.plugins 以 "zig-out/plugins/demo" 为来源装载。
+    {
+        const dp_mod = b.createModule(.{
+            .root_source_file = b.path("src/tools/demo_plugin.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        const dp_exe = b.addExecutable(.{
+            .name = "demo-plugin",
+            .root_module = dp_mod,
+        });
+        const dp_install = b.addInstallArtifact(dp_exe, .{
+            .dest_dir = .{ .override = .{ .custom = "plugins/demo/bin" } },
+        });
+        b.getInstallStep().dependOn(&dp_install.step);
+        const dp_manifest = b.addInstallFileWithDir(
+            b.path("plugins/demo/zilt-plugin.json"),
+            .{ .custom = "plugins/demo" },
+            "zilt-plugin.json",
+        );
+        b.getInstallStep().dependOn(&dp_manifest.step);
+    }
+
     // ---- dev：spawn dev 命令 → TCP 等待 → 应用直连 devUrl（HMR） ----
     const dev_mod = b.createModule(.{
         .root_source_file = b.path("src/tools/dev.zig"),

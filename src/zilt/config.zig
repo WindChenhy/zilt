@@ -78,6 +78,10 @@ pub const Config = struct {
     dev: Dev = .{},
     /// CSP / 导航白名单 / capability ACL / 远程内容边界（v0.1.8 + v0.1.11）
     security: @import("security.zig").Options = .{},
+    /// v0.7.0：进程外插件来源（ADR_v0.7_plugin_loading.md）。path 指向插件根
+    /// （含 zilt-plugin.json + entry 可执行）；"git:*" 来源经 v0.7.1 `zilt add`
+    /// 落地为磁盘路径后配置。装载校验/deny 冲突在 plugin_host（deny 优先）。
+    plugins: []const @import("plugin_host.zig").Source = &.{},
     /// v0.3.10 C2：isolation pattern（对齐 Tauri isolation——invoke 经随机 origin
     /// 隔离 iframe 的 WebCrypto AES-256-GCM 密封，Zig 侧解密分发；明文 invoke 拒绝）。
     /// null = 不启用（明文 IPC）。key 为 64 字符 hex（32 字节；应用自行生成并保守）。

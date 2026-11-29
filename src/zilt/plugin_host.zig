@@ -15,6 +15,16 @@
 
 const std = @import("std");
 const Io = std.Io;
+
+/// 0.17 无 std.Thread.Mutex——自旋锁（server_session 同款：注册表跨线程拿不到 io 实例）。
+fn spinLock(cell: *std.atomic.Value(bool)) void {
+    while (cell.swap(true, .acq_rel)) {
+        std.atomic.spinLoopHint();
+    }
+}
+fn spinUnlock(cell: *std.atomic.Value(bool)) void {
+    cell.store(false, .release);
+}
 const plugin_manifest = @import("plugin_manifest.zig");
 const fs_api = @import("fs_api.zig");
 const log = @import("log.zig");
@@ -63,14 +73,14 @@ const Instance = struct {
     child: ?std.process.Child = null,
     reader_thread: ?std.Thread = null,
     lines: std.ArrayListUnmanaged([]u8) = .empty,
-    lines_mutex: std.Thread.Mutex = .{},
+    lines_lock: std.atomic.Value(bool) = .init(false),
     next_id: u32 = 1,
     last_used_ms: i64 = 0,
     running: bool = false,
 
     fn queueLine(self: *Instance, line: []u8) void {
-        self.lines_mutex.lock();
-        defer self.lines_mutex.unlock();
+        spinLock(&self.lines_lock);
+        defer spinUnlock(&self.lines_lock);
         if (self.lines.items.len >= PENDING_MAX) {
             // 队列满：丢弃最旧（防失控插件撑爆内存）
             const oldest = self.lines.orderedRemove(0);
@@ -87,7 +97,7 @@ pub const Host = struct {
     opts: Options,
     instances: std.ArrayListUnmanaged(Instance) = .empty,
     loaded: bool = false,
-    mutex: std.Thread.Mutex = .{},
+    lock: std.atomic.Value(bool) = .init(false),
 
     /// 装载全部来源（只做 manifest 读取 + 校验 + deny，不 spawn）。
     /// 每来源独立 arena：拒绝装载即整段释放。
@@ -150,9 +160,9 @@ pub const Host = struct {
                 return out;
             }
         };
-        const platforms: []const plugin_manifest.Platforms = try alloc.alloc(plugin_manifest.Platforms, m.platforms.len);
+        const platforms = try alloc.alloc(plugin_manifest.Platforms, m.platforms.len);
         @memcpy(platforms, m.platforms);
-        const entry = Manifest.Entry{
+        const entry = plugin_manifest.Entry{
             .windows = if (m.entry.windows) |w| try alloc.dupe(u8, w) else null,
             .linux = if (m.entry.linux) |l| try alloc.dupe(u8, l) else null,
             .macos = if (m.entry.macos) |x| try alloc.dupe(u8, x) else null,
@@ -187,12 +197,12 @@ pub const Host = struct {
         const command = method[dot + 1 ..];
         if (p_name.len == 0 or command.len == 0) return null;
 
-        self.mutex.lock();
+        spinLock(&self.lock);
         const inst = self.findInstance(p_name) orelse {
-            self.mutex.unlock();
+            spinUnlock(&self.lock);
             return null; // 非插件方法（可能撞上未知命令路径）
         };
-        self.mutex.unlock();
+        spinUnlock(&self.lock);
 
         if (inst.disabled_reason != null) return error.PluginDisabled;
         // manifest provides 白名单（第三层——路由目标必须显式声明）
@@ -212,7 +222,7 @@ pub const Host = struct {
             try std.fmt.allocPrint(alloc, "{{\"name\":\"{s}\",\"arguments\":{s}}}", .{ command, if (args_json.len == 0) "{}" else args_json }));
         try self.writeLine(inst, req);
 
-        const deadline_ms = std.time.milliTimestamp() + @as(i64, self.opts.call_timeout_secs) * 1000;
+        const deadline_ms = nowMs() + @as(i64, self.opts.call_timeout_secs) * 1000;
         const resp = self.waitResponse(inst, id, deadline_ms) catch return error.CallTimeout;
         defer alloc.free(resp);
         return extractToolResult(alloc, resp) catch return error.CallFailed;
@@ -220,7 +230,7 @@ pub const Host = struct {
 
     /// 宿主事件 → 订阅插件（notification；忽略失败——事件面 fire-and-forget）。
     pub fn onHostEvent(self: *Host, event_name: []const u8, payload_json: []const u8) void {
-        self.mutex.lock();
+        spinLock(&self.lock);
         var targets: std.ArrayListUnmanaged(*Instance) = .empty;
         defer targets.deinit(self.alloc);
         for (self.instances.items) |*inst| {
@@ -232,7 +242,7 @@ pub const Host = struct {
                 }
             }
         }
-        self.mutex.unlock();
+        spinUnlock(&self.lock);
         for (targets.items) |inst| {
             var buf: [512]u8 = undefined;
             const note = encodeNotification(&buf, "zilt/host-event",
@@ -243,8 +253,8 @@ pub const Host = struct {
 
     /// 应用退出：SIGTERM → 宽限 → kill（on_drop）。
     pub fn shutdown(self: *Host) void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        spinLock(&self.lock);
+        defer spinUnlock(&self.lock);
         for (self.instances.items) |*inst| self.killInstance(inst);
     }
 
@@ -269,10 +279,10 @@ pub const Host = struct {
     }
 
     fn ensureRunning(self: *Host, inst: *Instance) !void {
-        self.mutex.lock();
-        defer self.mutex.unlock();
+        spinLock(&self.lock);
+        defer spinUnlock(&self.lock);
         if (inst.running) {
-            inst.last_used_ms = std.time.milliTimestamp();
+            inst.last_used_ms = nowMs();
             return;
         }
         const cur: plugin_manifest.Platforms = switch (@import("builtin").os.tag) {
@@ -284,18 +294,20 @@ pub const Host = struct {
         const entry_path = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ inst.root, entry_rel }) catch return error.OutOfMemory;
         defer self.alloc.free(entry_path);
 
-        const child = std.process.Child.init(&.{entry_path}, self.alloc);
-        child.stdin_behavior = .Pipe;
-        child.stdout_behavior = .Pipe;
-        child.stderr_behavior = .Inherit;
-        child.spawn() catch return error.SpawnFailed;
+        // 0.17：std.process.spawn(io, options)（Child.init/stdin_behavior 已移除）
+        var child = std.process.spawn(hostIo(), .{
+            .argv = &.{entry_path},
+            .stdin = .pipe,
+            .stdout = .pipe,
+            .stderr = .inherit,
+        }) catch return error.SpawnFailed;
 
         inst.child = child;
         inst.running = true;
-        inst.last_used_ms = std.time.milliTimestamp();
+        inst.last_used_ms = nowMs();
         inst.reader_thread = std.Thread.spawn(.{}, readerMain, .{inst}) catch {
             inst.running = false;
-            child.kill() catch {};
+            child.kill(hostIo());
             inst.child = null;
             return error.SpawnFailed;
         };
@@ -324,7 +336,7 @@ pub const Host = struct {
         const req = try encodeRequest(self.alloc, id, "initialize", params);
         defer self.alloc.free(req);
         try self.writeLine(inst, req);
-        const deadline = std.time.milliTimestamp() + 5000;
+        const deadline = nowMs() + 5000;
         const resp = try self.waitResponse(inst, id, deadline);
         self.alloc.free(resp);
         // initialized 通知（MCP 语义）
@@ -338,7 +350,7 @@ pub const Host = struct {
         const req = try encodeRequest(self.alloc, id, "tools/list", "{}");
         defer self.alloc.free(req);
         try self.writeLine(inst, req);
-        const deadline = std.time.milliTimestamp() + 5000;
+        const deadline = nowMs() + 5000;
         const resp = try self.waitResponse(inst, id, deadline);
         defer self.alloc.free(resp);
         // 解析 tools[].name，全部必须在 manifest.commands 内
@@ -362,18 +374,23 @@ pub const Host = struct {
 
     fn writeLine(self: *Host, inst: *Instance, line: []const u8) !void {
         _ = self;
-        const w = inst.child.?.stdin.?;
-        w.writeAll(line) catch return error.CallFailed;
-        w.writeAll("\n") catch return error.CallFailed;
+        var wbuf: [8192]u8 = undefined;
+        var wr = inst.child.?.stdin.?.writer(hostIo(), &wbuf);
+        wr.interface.writeAll(line) catch return error.CallFailed;
+        wr.interface.writeAll("\n") catch return error.CallFailed;
+        wr.interface.flush() catch return error.CallFailed;
     }
 
     fn waitResponse(self: *Host, inst: *Instance, id: u32, deadline_ms: i64) ![]u8 {
-        while (std.time.milliTimestamp() < deadline_ms) {
-            self.mutex.lock();
+        _ = self;
+        while (nowMs() < deadline_ms) {
+            spinLock(&inst.lines_lock);
             const found = takeLineById(inst, id);
-            self.mutex.unlock();
+            spinUnlock(&inst.lines_lock);
             if (found) |line| return line;
-            std.Thread.sleep(10 * std.time.ns_per_ms);
+            for (0..200) |_| {
+                std.atomic.spinLoopHint();
+            }
         }
         return error.CallTimeout;
     }
@@ -383,32 +400,22 @@ pub const Host = struct {
         if (!inst.running) return;
         inst.running = false;
         if (inst.child) |*c| {
-            _ = c.kill() catch {};
+            c.kill(hostIo());
         }
     }
 
     fn readerMain(inst: *Instance) void {
         const stdout = inst.child.?.stdout orelse return;
-        var buf: [65536]u8 = undefined;
-        var line_buf: std.ArrayListUnmanaged(u8) = .empty;
-        defer line_buf.deinit(std.heap.page_allocator);
-        while (inst.running) {
-            const n = stdout.read(&buf) catch break;
-            if (n == 0) break;
-            for (buf[0..n]) |ch| {
-                if (ch == '\n') {
-                    if (line_buf.items.len > 0) {
-                        const line = std.heap.page_allocator.dupe(u8, line_buf.items) catch {
-                            line_buf.clearRetainingCapacity();
-                            continue;
-                        };
-                        inst.queueLine(line);
-                        line_buf.clearRetainingCapacity();
-                    }
-                } else if (ch != '\r') {
-                    line_buf.append(std.heap.page_allocator, ch) catch break;
-                }
-            }
+        var rbuf: [64 * 1024]u8 = undefined;
+        var rd = stdout.reader(hostIo(), &rbuf);
+        // EOF = 进程退出（kill 关闭管道）→ 线程自然结束
+        while (true) {
+            const maybe_line = rd.interface.takeDelimiter('\n') catch break;
+            const line = maybe_line orelse break;
+            const trimmed = std.mem.trim(u8, line, " \t\r");
+            if (trimmed.len == 0) continue;
+            const copy = std.heap.page_allocator.dupe(u8, trimmed) catch continue;
+            inst.queueLine(copy);
         }
     }
 };
@@ -484,6 +491,11 @@ pub fn extractToolResult(alloc: std.mem.Allocator, resp_json: []const u8) ![]u8 
     const text = first.object.get("text") orelse return error.CallFailed;
     if (text != .string) return error.CallFailed;
     return alloc.dupe(u8, text.string);
+}
+
+fn nowMs() i64 {
+    // 0.17：wall clock 经 Io.Clock.real（std.time.milliTimestamp 已移除）
+    return @intCast(@divFloor(Io.Timestamp.now(hostIo(), .real).nanoseconds, std.time.ns_per_ms));
 }
 
 fn hostIo() Io {

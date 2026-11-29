@@ -26,6 +26,10 @@ pub fn main() !void {
         .events = app.events,
         .assets = &app.assets,
         .security = app.security,
+        // v0.7.0：demo 插件（进程外 MCP；构建产物 zig-out/plugins/demo——冒烟 c-plugin 回环）
+        .plugins = &.{
+            .{ .path = "zig-out/plugins/demo" },
+        },
         // v0.6.0b：运行时身份跟随 flavor（数据目录/单实例/Toast AUMID 均由此派生）
         .app_id = meta.app_id,
         .single_instance_key = meta.single_instance_key,
