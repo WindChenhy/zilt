@@ -14,7 +14,12 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-const TEMPLATES = ['vanilla', 'vue', 'react', 'svelte', 'solid', 'preact', 'htmx', 'angular'];
+// v0.6.5：与 init.zig 的 templates_available（12 个）同步——TS 变体此前缺位，
+// `create-zilt-app my-app -t vue-ts` 会被这里误拒（清单漂移，scripts/check-templates.mjs 门禁）。
+const TEMPLATES = [
+  'vanilla', 'vue', 'react', 'svelte', 'solid', 'preact', 'htmx', 'angular',
+  'vue-ts', 'react-ts', 'svelte-ts', 'preact-ts',
+];
 
 function usage() {
   console.log(`create-zilt-app — Zilt 桌面应用脚手架

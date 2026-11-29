@@ -133,6 +133,13 @@ jobs:
           $servers | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
           if ($code -ne 0) { throw "smoke failed with exit $code (2 attempts)" }
 
+      # v0.6.5：doctor 接入 CI（--json 机器可读形态即门禁——核心依赖缺失 exit 1）
+      - name: Doctor (json gate)
+        shell: pwsh
+        run: |
+          .\zig-out\bin\zilt.exe doctor --json | Tee-Object .zilt-probe\doctor.json
+          node -e "const r=require('./.zilt-probe/doctor.json'); if(!r.ok){console.error('doctor issues:',r.checks.filter(c=>c.status==='fail'||c.status==='warn'));process.exit(1)}"
+
       # v0.6.4：性能回归门禁（headless 层——启动时间 / 分发吞吐 / 峰值 RSS）。
       # GUI 层由冒烟的 c-bench 覆盖（链路健康）；阈值是宽底线（perf/gate.json），
       # 防病理性回归，精确数值对比走 bench-gate --out 留档人工复核。
@@ -219,6 +226,7 @@ jobs:
             zilt.log.attempt1
             .zilt-probe/bench-headless.json
             .zilt-probe/bench-result.json
+            .zilt-probe/doctor.json
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
@@ -382,6 +390,20 @@ jobs:
         timeout-minutes: 12
         run: bash scripts/linux/dev-hidpi-e2e.sh all ./zig-out/bin/zilt-app
 
+      # v0.6.5：doctor 接入 CI（--json 机器可读形态即门禁——核心依赖缺失 exit 1）
+      - name: Doctor (json gate)
+        run: |
+          ./zig-out/bin/zilt doctor --json | tee .zilt-probe/doctor.json
+          node -e "const r=require('./.zilt-probe/doctor.json'); if(!r.ok){console.error('doctor issues:',r.checks.filter(c=>c.status==='fail'||c.status==='warn'));process.exit(1)}"
+
+      # v0.6.4：性能回归门禁（headless 层）——GUI 层由冒烟 bench 检查项覆盖。
+      # ReleaseSafe 产物在打包步骤构建，此处先跑一次 ReleaseSafe 构建（缓存后 ~0s）。
+      - name: Bench gate (headless)
+        run: |
+          zig build -Doptimize=ReleaseSafe 2>&1 | tail -1 || true
+          python3 scripts/bench_headless.py --exe ./zig-out/bin/zilt-app --out .zilt-probe/bench-headless.json
+          node scripts/bench-gate.mjs --headless .zilt-probe/bench-headless.json --out .zilt-probe/bench-result.json
+
       - name: Template scaffold E2E (init vanilla → build)
         run: |
           rm -rf /tmp/zilt-init-e2e
@@ -390,6 +412,28 @@ jobs:
           zig build
           # v0.6.0：产物名跟随 template project.zig 的 exe_name（"app.exe" → app）
           test -x zig-out/bin/app
+
+      # v0.6.5：模板一致性门禁 + TS 变体脚手架 + upgrade 往返
+      - name: Template consistency + TS variant scaffold + upgrade E2E
+        run: |
+          node scripts/check-templates.mjs
+          rm -rf /tmp/zilt-ts-e2e
+          ZILT_INIT_TEMPLATE=vue-ts ZILT_INIT_NAME=ci-ts-probe ZILT_INIT_DEST=/tmp/zilt-ts-e2e zig build init
+          # 占位符不得留字面（{{TEMPLATE}} 类漂移——README 是占位符文件）
+          if grep -rl '{{[A-Z_]*}}' /tmp/zilt-ts-e2e/README.md /tmp/zilt-ts-e2e/zilt.config.json 2>/dev/null; then
+            echo "::error::scaffold 产出残留未替换占位符"; exit 1
+          fi
+          test -f /tmp/zilt-ts-e2e/frontend/tsconfig.json
+          grep -q "vue-tsc" /tmp/zilt-ts-e2e/frontend/package.json
+          # upgrade 往返：目标伪装旧版本 → --check 报告差异 → 升级 → vendored 与框架一致、
+          # 应用自有 project.zig 不动
+          sed -i 's/pub const version = "[^"]*"/pub const version = "0.0.1"/' /tmp/zilt-ts-e2e/src/project.zig
+          ZILT_ROOT="$PWD" ./zig-out/bin/zilt upgrade /tmp/zilt-ts-e2e --check | grep -q "0.0.1 → "
+          ZILT_ROOT="$PWD" ./zig-out/bin/zilt upgrade /tmp/zilt-ts-e2e
+          grep -q 'pub const version = "0.0.1"' /tmp/zilt-ts-e2e/src/project.zig
+          diff -r src/zilt /tmp/zilt-ts-e2e/src/zilt --exclude '*.zig-cache' > /dev/null
+          test -d /tmp/zilt-ts-e2e/.zilt-upgrade-backup
+          echo "template consistency + ts variant + upgrade E2E PASS"
 
       - name: Packaging (deb / AppDir / squashfs / flatpak / rpm spec)
         run: |
