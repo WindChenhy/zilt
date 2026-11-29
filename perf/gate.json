@@ -1,0 +1,13 @@
+{
+  "_comment": "v0.6.4 性能回归门禁阈值。定位是「防病理性回归」的宽底线（CI runner 与开发机共用），不是精确基线——精确数值对比走 bench-gate --out 留档人工复核。数值依据：headless 纯 Zig 分发链路本机 ReleaseSafe 实测 152 ops/s（每请求新连 TCP + 逐请求日志 I/O 占大头；p50 dispatch 1ms）、启动 ~550ms、RSS 峰值 ~13MB；GUI invoke 往返毫秒级、4MB 二进制回环亚秒级。下限取实测的 ~1/2、上限取实测的 10 倍以上余量。",
+  "headless": {
+    "startup_ms_max": 20000,
+    "ipc_ops_per_s_min": 80,
+    "ipc_p95_ms_max": 200,
+    "rss_peak_mb_max": 400
+  },
+  "gui": {
+    "invoke_avg_ms_max": 100,
+    "binary_mb_s_min": 0.2
+  }
+}

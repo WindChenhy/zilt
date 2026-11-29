@@ -1699,7 +1699,10 @@ const runtime_js_head =
     \\        };
     \\        const off = window.zilt.on('__zilt.channel', (p) => {
     \\          if (!p || p.id !== id) return;
-    \\          if (p.credit !== undefined && window0 > 0) { credit += p.credit; pump(); return; }
+    \\          // v0.6.4：credit 是内部控制帧——无界通道（window0=0）也不得漏进
+    \\          // onmessage（此前 fall through 到文本分支回调 undefined，基准探针
+    \\          // 128 帧连发实测把回调计成 233 次；有界/无界一并 return）。
+    \\          if (p.credit !== undefined) { if (window0 > 0) { credit += p.credit; pump(); } return; }
     \\          if (p.done) {
     \\            off();
     \\            while (pending.length > 0) pending.shift().resolve(false);
