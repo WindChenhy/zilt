@@ -304,8 +304,12 @@ function runSecondWindowProbe() {
       check('screenshot', true, 'skipped (GTK4 headless: snapshot texture unavailable)');
     } else {
       const shot = await V.captureScreenshot({ format: 'png' });
-      check('screenshot', typeof shot === 'string' && shot.startsWith('data:image/png;base64,') && shot.length > 2000,
-        typeof shot === 'string' ? shot.length : String(shot));
+      // v0.6.3：必须真的是 PNG（"iVBORw0KGgo" 是 PNG 8 字节签名的 base64 前缀）。
+      // 只判非空会漏掉「GBytes 提前释放 → 编码读到 0xAA 填充 → 一长串 qqqq」，
+      // 长度照样 >2000，历史上一直是假绿。
+      check('screenshot',
+        typeof shot === 'string' && shot.startsWith('data:image/png;base64,iVBORw0KGgo') && shot.length > 2000,
+        typeof shot === 'string' ? shot.slice(0, 48) + ' len=' + shot.length : String(shot));
     }
 
     // cookies：URL 作用域的读取 + 按域名清理（示例 origin，无网络请求）
@@ -1441,6 +1445,41 @@ function runSecondWindowProbe() {
     } catch (_) {}
     check('secret', got === 'keyring-value', `got=${got} marker=${marker}（无 keyring → 明文降级，也算 PASS）`);
   } catch (e) { check('secret', false, String(e.message || e)); }
+
+  // ---- v0.6.3：HiDPI（仅 dpr > 1.5 时执行；1x 跳过且不计数）----
+  // 断言原生截图 = CSS 视口 × dpr：证明窗口/WebView 真的按缩放渲染。
+  try { window.zilt.emit('frontendLog', { msg: '[hidpi] dpr=' + window.devicePixelRatio + ' css=' + window.innerWidth + 'x' + window.innerHeight }); } catch (_) {}
+  if (window.devicePixelRatio > 1.5) {
+    try {
+      // 先定到一个已知逻辑尺寸并确保可见（前面的窗口检查可能 hide 过主窗口；
+      // 隐藏时 CSS 视口高度为 0，断言会假红）
+      await Z().window.show();
+      await Z().window.setSize(640, 480);
+      await wait(300);
+      const dpr = window.devicePixelRatio;
+      const st = await Z().window.state();
+      const shot = await Z().webview.captureScreenshot({ format: 'png' });
+      const b64 = String(shot).split(',')[1] || '';
+      const bin = atob(b64);
+      const u32 = (o) =>
+        ((bin.charCodeAt(o) << 24) |
+          (bin.charCodeAt(o + 1) << 16) |
+          (bin.charCodeAt(o + 2) << 8) |
+          bin.charCodeAt(o + 3)) >>>
+        0;
+      const w = u32(16);
+      const h = u32(20);
+      const hdr = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => bin.charCodeAt(i).toString(16).padStart(2, '0')).join('');
+      window.__ziltHidpiHdr = hdr + ' len=' + bin.length + ' url=' + String(shot).slice(0, 24);
+      const ew = Math.round(window.innerWidth * dpr);
+      const eh = Math.round(window.innerHeight * dpr);
+      check(
+        'hidpi',
+        u32(0) === 0x89504e47 && Math.abs(w - ew) <= 2 && Math.abs(h - eh) <= 2,
+        `dpr=${dpr} vis=${document.visibilityState} state=${st.width}x${st.height} css=${window.innerWidth}x${window.innerHeight} shot=${w}x${h} expect=${ew}x${eh} hdr=${window.__ziltHidpiHdr}`,
+      );
+    } catch (e) { check('hidpi', false, String(e.message || e)); }
+  }
 
   // ---- v0.6.2：WML 声明式绑定（opt-in / 委托 click / 载荷 / 停用）----
   try {

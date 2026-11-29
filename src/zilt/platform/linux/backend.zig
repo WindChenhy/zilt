@@ -851,7 +851,11 @@ pub fn run(comptime config: Config) !void {
     if (std.c.getenv("ZILT_AUTOMATION")) |a| {
         if (std.mem.eql(u8, std.mem.span(a), "1")) {
             c.webkit_web_context_set_automation_allowed(wc, 1);
-            log.print("[linux] automation allowed (ZILT_AUTOMATION=1)", .{});
+            // create-web-view：WebDriver 要求应用返回一个
+            // `is-controlled-by-automation=TRUE` 的**新** WebView；
+            // 交主窗口的 view 会被 WebKit 判为「已有 browsing context」而失败。
+            _ = c.g_signal_connect_data(wc, "automation-started", @ptrCast(&Self.onAutomationStarted), self, null, 0);
+            log.print("[linux] automation allowed (ZILT_AUTOMATION=1) — create-web-view wired", .{});
         }
     }
     // v0.2.1：下载事件（分区 context 在 createPartitionContext 里同样注册）
@@ -1376,6 +1380,9 @@ fn Backend(comptime config: Config) type {
         /// v0.4.2 H17：下一窗口的拖出 opt-in 标记（createWindowInternal → attachIpc
         /// 单跳传递；attachIpc 无 per-window opts 参数——经 Self 单字段传递）
         pending_drag_source: bool = false,
+        /// v0.6.3：WebDriver 自动化视图（automation create-web-view 单跳标记——
+        /// `is-controlled-by-automation` 是构造属性，只能在 g_object_new 时给）
+        automation_next_view: bool = false,
         /// v0.4.2 H3：libsecret 密钥环（config.store_encrypted 且 dlopen 成功；
         /// null = 明文降级——与 DPAPI 缺失语义同构）
         secret: ?libsecret.SecretLib = null,
@@ -2200,7 +2207,10 @@ fn Backend(comptime config: Config) type {
                 }
             }
             if (view_widget == null) {
-                view_widget = @ptrCast(@alignCast(gtk_compat.webViewNew(ucm, null, null)));
+                view_widget = if (self.automation_next_view)
+                    @ptrCast(@alignCast(gtk_compat.webViewNewAutomation(ucm)))
+                else
+                    @ptrCast(@alignCast(gtk_compat.webViewNew(ucm, null, null)));
             }
             if (view_widget == null) return error.WebViewCreateFailed;
             const view: ?*c.WebKitWebView = @ptrCast(view_widget);
@@ -4105,6 +4115,36 @@ fn Backend(comptime config: Config) type {
         }
 
         /// v0.6.1：SNI 左键/次级激活 → 挂窗 toggle（与 XEmbed 同一入口）。
+        /// v0.6.3：automation 会话建立 → 挂 create-web-view（每个会话一次）
+        fn onAutomationStarted(_: ?*anyopaque, session: ?*anyopaque, user_data: ?*anyopaque) callconv(.c) void {
+            const self: *Self = @ptrCast(@alignCast(user_data orelse return));
+            const s = session orelse return;
+            _ = c.g_signal_connect_data(s, "create-web-view", @ptrCast(&Self.onAutomationCreateView), self, null, 0);
+            log.print("[linux] automation session ready (create-web-view wired)", .{});
+        }
+
+        /// v0.6.3：WebDriver 请求新 browsing context → 建一个 automation 视图的窗口。
+        /// 返回的 view 必须由 g_object_new 时带 is-controlled-by-automation=TRUE。
+        fn onAutomationCreateView(_: ?*anyopaque, user_data: ?*anyopaque) callconv(.c) ?*c.WebKitWebView {
+            const self: *Self = @ptrCast(@alignCast(user_data orelse return null));
+            self.automation_next_view = true;
+            defer self.automation_next_view = false;
+            const st = self.createWindowInternal(.{
+                .title = "Zilt Automation",
+                .label = "automation",
+                // 不继承用户的窗口状态（否则会被旧几何/零高条目干扰自动化布局）
+                .state_key = "automation-e2e",
+                .width = 1024,
+                .height = 768,
+                .url = null, // config.url（应用主页面）
+            }) catch |e| {
+                log.print("[linux] automation create-web-view failed: {s}", .{@errorName(e)});
+                return null;
+            };
+            log.print("[linux] automation view created (window #{d})", .{st.id});
+            return @ptrCast(st.view);
+        }
+
         fn onSniActivate(user_data: ?*anyopaque) callconv(.c) void {
             const self: *Self = @ptrCast(@alignCast(user_data orelse return));
             self.toggleAttachedWindow();
@@ -5831,6 +5871,12 @@ fn Backend(comptime config: Config) type {
 
             var raw: [*c]u8 = null;
             var size: usize = 0;
+            // v0.6.3：GBytes 必须在 base64 编码**之后**再释放。此前把
+            // g_bytes_unref 放在 GTK4 分支块内（defer 随块退出执行），raw 变成
+            // 悬空指针；随后 alloc(encoded) 复用同一块内存并填 0xAA，编码结果
+            // 变成一长串 "qqqq…"（长度正确，CI 的 shot 检查只判非空 → 一直假绿）。
+            var keep_bytes: ?*c.GBytes = null;
+            defer if (keep_bytes) |b| c.g_bytes_unref(b);
             if (comptime gtk_compat.isGtk4()) {
                 // 6.0：快照结果为 GdkTexture → 直接编码 PNG bytes（cairo 面不参与）
                 var tex_err: [*c]c.GError = null;
@@ -5853,8 +5899,8 @@ fn Backend(comptime config: Config) type {
                 const bytes = c.gdk_texture_save_to_png_bytes(texture) orelse {
                     return self.emitCdpError(task.win_id, task.rid, "png encode failed");
                 };
-                // GBytes 非 GObject
-                defer c.g_bytes_unref(bytes);
+                // GBytes 非 GObject；生命周期交给函数级 keep_bytes
+                keep_bytes = bytes;
                 var bsize: c.gsize = 0;
                 raw = @constCast(@ptrCast(c.g_bytes_get_data(bytes, &bsize)));
                 size = @intCast(bsize);

@@ -260,6 +260,12 @@ pub fn boxPackStart(box: [*c]c.GtkBox, child: [*c]c.GtkWidget) void {
 pub fn boxPackStartFill(box: [*c]c.GtkBox, child: [*c]c.GtkWidget) void {
     if (comptime isGtk4()) {
         c.gtk_box_append(box, child);
+        // GTK4 的 gtk_box_append **不会**自动 expand（等价 GTK3 的
+        // pack_start(child, expand=TRUE, fill=TRUE)？实测不是）——不补这两行，
+        // 内容区（GtkOverlay + WebView）在纵向拿到 0 高度：innerHeight=0、
+        // 截图只剩窗口背景与菜单栏（v0.6.3 HiDPI 复验定位）。
+        c.gtk_widget_set_hexpand(child, 1);
+        c.gtk_widget_set_vexpand(child, 1);
         return;
     }
     c.gtk_box_pack_start(box, child, 1, 1, 0);
@@ -348,7 +354,15 @@ pub fn windowMove(win: [*c]c.GtkWindow, x: c_int, y: c_int) void {
 pub fn windowResize(win: [*c]c.GtkWindow, width: c_int, height: c_int) void {
     if (comptime isGtk4()) {
         if (x11Of(@ptrCast(win))) |x11| {
-            _ = c.XResizeWindow(x11.dpy, x11.xwin, @intCast(width), @intCast(height));
+            // v0.6.3：X11 的 XResizeWindow 是**设备像素**，而调用方给的是逻辑像素
+            // （GTK4 的尺寸 API 全部是逻辑单位）。2x 下不乘 scale 会得到一半大小
+            //（setSize(800,600) → 400x300，GNOME/KDE HiDPI 实测）。
+            var scale: c_int = 1;
+            if (c.gtk_native_get_surface(@ptrCast(win))) |surface| {
+                const s = c.gdk_surface_get_scale_factor(surface);
+                if (s > 0) scale = s;
+            }
+            _ = c.XResizeWindow(x11.dpy, x11.xwin, @intCast(width * scale), @intCast(height * scale));
             _ = c.XFlush(x11.dpy);
             return;
         }
@@ -2081,6 +2095,17 @@ pub fn transparentDrawNeeded() bool {
 // website_data_manager_new / web_context_new_with_website_data_manager →
 // g_object_new 属性面；GTK3 分支保持原生构造器逐字不变）
 // ---------------------------------------------------------------------------
+
+/// v0.6.3：WebDriver 自动化视图。`is-controlled-by-automation` 是**构造属性**，
+/// 只能在 g_object_new 时给（先 new 再 g_object_set 无效），这是 create-web-view
+/// 能被 WebKit 接受的前提。
+pub fn webViewNewAutomation(ucm: ?*anyopaque) ?*anyopaque {
+    const wtype = c.webkit_web_view_get_type();
+    if (ucm != null) {
+        return c.g_object_new(wtype, "user-content-manager", ucm, "is-controlled-by-automation", @as(c_int, 1), @as(?*anyopaque, null));
+    }
+    return c.g_object_new(wtype, "is-controlled-by-automation", @as(c_int, 1), @as(?*anyopaque, null));
+}
 
 pub fn webViewNew(ucm: ?*anyopaque, ctx: ?*anyopaque, session: ?*anyopaque) ?*anyopaque {
     if (comptime isGtk4()) {

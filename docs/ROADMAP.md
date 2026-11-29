@@ -2,7 +2,8 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.6.2**（WML + codegen 类型化 + GTK4 SNI 托盘修复；tag v0.6.2 → c9f6908，GitHub Release 已发布 `Zilt-0.6.2-x64-setup.exe` + `Zilt-0.6.2-x64.zip`）。
+> 当前：**v0.6.3**（GTK4 布局/缩放/截图三处真实缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；2026-11-29）。
+> 上一版：**v0.6.2**（WML + codegen 类型化 + GTK4 SNI 托盘修复；tag → c9f6908，Release 已发布 zip + setup.exe）。
 > v0.6.1：tag → b1aea06；**Release 已撤下**（GTK4 SNI 托盘 4 缺陷，Linux 产物请用 0.6.2），tag 仅作历史标记。
 > 上一 tag：v0.6.0 → 370cf39（CI run **46120751655** 全绿；GitHub Release 已发布 zip + setup.exe）。
 > 上一版：v0.5.11（tag v0.5.11 → a20483c，2026-11-27；CI run **46032448049** 全绿）。
@@ -56,7 +57,7 @@
 | 三平台能力矩阵 | ✅ | README 平台表 + GTK4 变体能力面 + `capsJson` 契约测试 |
 | Linux GTK3 主作业 | ✅（核心） | 冒烟 94/95（`deeplink.startup` 为已取证 CI 环境差异，白名单放行）、Tray / AppImage / 增量更新 / headless / 打包全 PASS。Tray 的两处根因已修：`set -e` 下 `[ -n ] && break` 静默退出、show 后立即 move 被 openbox 丢弃（改为等 mapped 再定位） |
 | Windows 主作业 | ✅（核心） | 单测 + 冒烟 **74/74** + 打包 PASS；WebDriver E2E 改为 **advisory**：按 WebView2 运行时取 driver 后曾 4/4（run 46020253733），但 msedgedriver attach 偶发无响应（run 46026489810 挂到 360s 硬超时） |
-| Linux WebDriver 自动化 | ❌ 真实缺口（advisory） | DISPLAY / 空 environ / capability 匹配三处已修通；`automation-session::create-web-view` 交主窗口 view 仍被 WebKit 判为「failed to create a new browsing context」——需要新建带 runtime 注入的 view（v0.6.x 排期） |
+| Linux WebDriver 自动化 | ✅ v0.6.3 | `automation-started` → `create-web-view`：新建带 runtime 注入的窗口，WebView 以 `is-controlled-by-automation` **构造属性**创建（先 new 再 set 无效）；driver 4/4（runtime/invoke/dom/title）三次连跑稳定，CI 从 advisory 转硬门禁 |
 | CI 可重复性 | ✅ | v0.5.11 修掉三处时序 flake：Tray（`set -e` + 未 mapped 定位）、GTK4 `v04`（隐藏窗口不 allocate → 改可见探针并轮询）、Windows `partition`（共享 Environment 的 localStorage 回流异步 → 轮询 2s） |
 | **L1b：GTK4 默认化** | ✅ v0.6.1 | `-Dgtk` 默认 `gtk4`（GTK3 legacy 一周期）；五面缺口全部收口：SNI 托盘 / GtkPopoverMenuBar / `gdk_drag_begin` / 全量 cookie 过滤 / X11 截图回退；打包依赖与 CI 双作业随变体投影 |
 
@@ -178,6 +179,29 @@ CI 只断言了日志行，没验证总线归属。四个叠加缺陷：
 
 **发版（2026-11-28）**：tag `v0.6.2` → `c9f6908`，Release 已发布（Windows setup + zip）。
 v0.6.1 的 tag 指向 `b1aea06`（交付原状），其自动 Release 已撤下，避免分发托盘不可用的 Linux 包。
+
+### v0.6.3（2026-11-29，GTK4 真机问题收口 + WebDriver/HiDPI 自动化）
+
+在 WSL2 + Ubuntu 24.04 上做「GNOME/KDE 缩放 profile」验证时，HiDPI 探针连带抓出
+GTK4 后端三个**长期存在**的真实缺陷（1x 下也复现，只是此前没有断言）：
+
+| # | 根因 | 修复 |
+|---|---|---|
+| 1 | `gtk_box_append` 不自动 expand（GTK4 语义与 GTK3 `pack_start(expand=TRUE)` 不同），WebView 内容区**高度恒为 0**：`innerHeight=0`，窗口只剩菜单栏与背景 | `boxPackStartFill` 对子项补 `hexpand/vexpand` |
+| 2 | `setSize` 走 `XResizeWindow`，把**逻辑像素**当设备像素：2x 下 `setSize(800,600)` 变成 400x300 | 按 `gdk_surface_get_scale_factor` 换算后再 resize |
+| 3 | GTK4 截图：`g_bytes_unref` 写在分支块内（defer 随块退出），base64 编码读到已释放内存 → 整串 `0xAA`（"qqqq…"），长度正确故 `shot` 检查一直假绿 | GBytes 生命周期提到函数级；`screenshot` 断言改为校验 PNG 签名 `iVBORw0KGgo` |
+
+- **WebDriver create-web-view**：`automation-started` → 挂 session 的 `create-web-view`，
+  新建带 runtime 注入的窗口，视图用 `g_object_new(..., "is-controlled-by-automation", TRUE)`
+  构造（构造属性，事后 set 无效）。driver 4/4 三次连跑稳定，CI 去 `continue-on-error`。
+- **HiDPI 自动化**：`scripts/linux/dev-hidpi-e2e.sh [gnome|kde|all]`——按桌面 profile
+  （`XDG_CURRENT_DESKTOP` + `GDK_SCALE=2` + `GDK_DPI_SCALE/QT_SCALE_FACTOR`）跑主窗口冒烟，
+  断言 `dpr=2` 且 `captureScreenshot` 像素 = CSS 视口 × 2（实测 640x454 → 1280x908）。
+  `smoke.js` 的 `hidpi` 检查仅在 dpr > 1.5 时执行，1x 下不计数。
+- **driver**：新增 `--async-script`（W3C execute/async，支持 `{ok,detail}` 诊断）；
+  `killChild` 对已回收子进程幂等（0.17 `Child.kill` 会置空 id，再 wait 会 panic）。
+- 验证：Linux 1x 冒烟 **96/96 全过**（含新截图断言）；HiDPI gnome/kde 双 PASS；
+  SNI 探针 7 项 PASS；driver 4/4。
 
 ## 0. 差距分析结论
 

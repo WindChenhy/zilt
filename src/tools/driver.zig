@@ -88,6 +88,9 @@ const Options = struct {
     app_exe: []const u8,
     driver_exe: ?[]const u8 = null,
     script_file: ?[]const u8 = null,
+    /// v0.6.3：W3C execute/async（脚本末参为 done 回调）——用于需要 await 的断言
+    /// （截图尺寸、window.state 等）
+    async_script_file: ?[]const u8 = null,
     driver_port: u16 = 9516,
     debug_port: u16 = 9223,
     startup_timeout_ms: u32 = 20000,
@@ -246,6 +249,20 @@ fn runAllChecks(alloc: std.mem.Allocator, io_ctx: *IoCtx, opts: Options, session
             log.fail("{s}", .{c.name});
         }
     }
+    if (opts.async_script_file) |sf| {
+        const script = readFileAlloc(alloc, sf, 1 << 20) catch |e| {
+            log.fail("read async script {s}: {s}", .{ sf, @errorName(e) });
+            return .{ .failed = 1, .total = 1 };
+        };
+        defer alloc.free(script);
+        total += 1;
+        if (runCheckAsync(alloc, io_ctx, opts, session_id, .{ .name = sf, .script = script })) {
+            log.info("PASS {s}", .{sf});
+        } else {
+            failed += 1;
+            log.fail("{s}", .{sf});
+        }
+    }
     if (opts.script_file) |sf| {
         total += 1;
         const script = readFileAlloc(alloc, sf, 1 << 20) catch |e| {
@@ -278,6 +295,8 @@ fn parseArgs(alloc: std.mem.Allocator, init: std.process.Init) !Options {
             if (it.next()) |v| opts.driver_exe = try alloc.dupe(u8, v);
         } else if (std.mem.eql(u8, a, "--script")) {
             if (it.next()) |v| opts.script_file = try alloc.dupe(u8, v);
+        } else if (std.mem.eql(u8, a, "--async-script")) {
+            if (it.next()) |v| opts.async_script_file = try alloc.dupe(u8, v);
         } else if (std.mem.eql(u8, a, "--port")) {
             if (it.next()) |v| opts.driver_port = std.fmt.parseInt(u16, v, 10) catch opts.driver_port;
         } else if (std.mem.eql(u8, a, "--debug-port")) {
@@ -407,9 +426,12 @@ fn spawnProcessLinux(alloc: std.mem.Allocator, argv: []const []const u8, cwd: []
 }
 
 /// Linux：杀子进程（WebKitWebDriver；SIGKILL 直达）。
+/// 0.17 的 `Child.kill` 可能内部已 wait 并把 id 置空——此时再 wait 会触发
+/// `assert(child.id != null)` 直接 panic（c9f6908 前实测）。两步都做幂等判断。
 fn killChild(child: *std.process.Child) void {
-    child.kill(toolIo()); // 0.17 的 Child.kill 返回 void（内部已兜底）
-    _ = child.wait(toolIo()) catch {};
+    if (child.id == null) return;
+    child.kill(toolIo());
+    if (child.id != null) _ = child.wait(toolIo()) catch {};
 }
 
 /// 跨平台毫秒睡眠（Clock.Duration；Windows 的 Sleep 与 createSession 轮询共用）。
@@ -596,7 +618,15 @@ fn destroySession(alloc: std.mem.Allocator, io_ctx: *IoCtx, opts: Options, sessi
 }
 
 fn runCheck(alloc: std.mem.Allocator, io_ctx: *IoCtx, opts: Options, session_id: []const u8, check: Check) bool {
-    const path = std.fmt.allocPrint(alloc, "/session/{s}/execute/sync", .{session_id}) catch return false;
+    return runCheckMode(alloc, io_ctx, opts, session_id, check, false);
+}
+
+fn runCheckAsync(alloc: std.mem.Allocator, io_ctx: *IoCtx, opts: Options, session_id: []const u8, check: Check) bool {
+    return runCheckMode(alloc, io_ctx, opts, session_id, check, true);
+}
+
+fn runCheckMode(alloc: std.mem.Allocator, io_ctx: *IoCtx, opts: Options, session_id: []const u8, check: Check, comptime async_mode: bool) bool {
+    const path = std.fmt.allocPrint(alloc, "/session/{s}/{s}", .{ session_id, if (async_mode) "execute/async" else "execute/sync" }) catch return false;
     defer alloc.free(path);
     // script 需要 JSON 转义
     const esc = jsonEscape(alloc, check.script) catch return false;
@@ -608,13 +638,31 @@ fn runCheck(alloc: std.mem.Allocator, io_ctx: *IoCtx, opts: Options, session_id:
     const parsed = std.json.parseFromSlice(std.json.Value, alloc, resp, .{}) catch return false;
     defer parsed.deinit();
     const val = parsed.value.object.get("value") orelse return false;
-    return switch (val) {
+    const ok = switch (val) {
         .bool => |b| b,
         .string => |s| s.len > 0,
         .integer => |n| n != 0,
+        // v0.6.3：脚本可返回 {ok, detail} 带取证信息（execute/async 的 done 值）
+        .object => |o| blk: {
+            if (o.get("ok")) |ov| {
+                if (ov == .bool) break :blk ov.bool;
+            }
+            break :blk true;
+        },
         .null => false,
         else => true,
     };
+    if (!ok) {
+        if (val == .object) {
+            if (val.object.get("detail")) |d| {
+                if (d == .string) log.fail("{s}: {s}", .{ check.name, d.string });
+            }
+            if (val.object.get("message")) |m| {
+                if (m == .string) log.fail("{s}: {s}", .{ check.name, m.string });
+            }
+        }
+    }
+    return ok;
 }
 
 fn jsonEscape(alloc: std.mem.Allocator, s: []const u8) ![]u8 {

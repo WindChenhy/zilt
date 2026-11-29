@@ -337,8 +337,9 @@ jobs:
       # automation-session 的 create-web-view 完整实现（要新建带 runtime 注入的
       # view；交主窗口 view 会被 WebKit 判为无 browsing context）。这是真实功能缺口，
       # 记入 v0.6.x；本步 advisory（标黄不阻塞），Windows 侧仍会跑同一套断言。
+      # v0.6.3：create-web-view 已收口（automation 视图 + is-controlled-by-automation），
+      # 4/4 断言稳定通过 → 从 advisory 转硬门禁
       - name: WebDriver E2E (WebKitWebDriver)
-        continue-on-error: true
         env:
           GDK_BACKEND: x11
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
@@ -351,6 +352,13 @@ jobs:
           sleep 1
           # 直接跑 driver，不经 `zig build e2e` 的 Run step（该层在 CI 上会丢 DISPLAY）
           timeout 240 ./zig-out/bin/zilt-driver ./zig-out/bin/zilt-app
+
+      # v0.6.3：GNOME/KDE 两种桌面缩放输入下断言 dpr=2 且截图 = CSS 视口 × 2
+      # （曾抓出：内容区 vexpand 缺失导致 0 高度、XResizeWindow 少乘 scale、
+      #  GBytes 提前释放导致截图全 0xAA）
+      - name: HiDPI E2E (GNOME/KDE profiles, GDK_SCALE=2)
+        timeout-minutes: 12
+        run: bash scripts/linux/dev-hidpi-e2e.sh all ./zig-out/bin/zilt-app
 
       - name: Template scaffold E2E (init vanilla → build)
         run: |
