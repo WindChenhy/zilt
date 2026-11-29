@@ -1672,6 +1672,17 @@ function runSecondWindowProbe() {
     );
   } catch (e) { check('bench', false, String(e.message || e)); }
 
+  // ---- v0.7.0：进程外插件（demo 插件回环；同 Windows c-plugin 三断言）----
+  try {
+    const echo = await Z().invoke('demo.echo', { msg: 'plugin-smoke' });
+    const echoOk = echo.echo && echo.echo.msg === 'plugin-smoke';
+    let failOk = false;
+    try { await Z().invoke('demo.fail', {}); } catch (e) { failOk = true; }
+    let hackOk = false;
+    try { await Z().invoke('demo.hack', {}); } catch (e) { hackOk = String(e.message || e).includes('NotProvided'); }
+    check('plugin', echoOk && failOk && hackOk, `echo=${JSON.stringify(echo.echo)} failOk=${failOk} hackOk=${hackOk}`);
+  } catch (e) { check('plugin', false, String(e.message || e)); }
+
   const failed = results.filter((r) => !r.ok).map((r) => r.name);
   try {
     await Z().invoke('__zilt.linuxSmoke', {

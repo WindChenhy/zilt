@@ -273,7 +273,7 @@ jobs:
           echo "== direct rerun: $TB =="
           "$TB" 2>&1 | tail -60 || true
 
-      - name: Smoke test (97 checks under Xvfb + openbox)
+      - name: Smoke test (98 checks under Xvfb + openbox)
         env:
           ZILT_LINUX_SMOKE: "1"
           ZILT_LINUX_SMOKE_DEEPLINK: "zilt://startup?demo=1"

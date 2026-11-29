@@ -1531,6 +1531,19 @@ async function runChecks() {
       if (!ok) window.zilt.log('warn', 'c-secret note: got=' + got + ' marker=' + marker);
     } catch (e) { setCheck('c-secret', false, String(e.message || e)); window.zilt.log('warn', 'c-secret error: ' + String(e.message || e)); }
 
+    // 76. v0.7.0：进程外插件（demo 插件回环——echo/fail/未声明三断言）
+    try {
+      const echo = await window.zilt.invoke('demo.echo', { msg: 'plugin-smoke' });
+      const echoOk = echo.echo && echo.echo.msg === 'plugin-smoke';
+      let failOk = false;
+      try { await window.zilt.invoke('demo.fail', {}); } catch (e) { failOk = true; }
+      let hackOk = false;
+      try { await window.zilt.invoke('demo.hack', {}); } catch (e) { hackOk = String(e.message || e).includes('NotProvided'); }
+      const ok = echoOk && failOk && hackOk;
+      setCheck('c-plugin', ok, ok ? `echo=${JSON.stringify(echo.echo)} fail→reject hack→NotProvided` : `echoOk=${echoOk} failOk=${failOk} hackOk=${hackOk}`);
+      if (!ok) window.zilt.log('warn', 'c-plugin note: ' + JSON.stringify({ echoOk, failOk, hackOk }));
+    } catch (e) { setCheck('c-plugin', false, String(e.message || e)); window.zilt.log('warn', 'c-plugin error: ' + String(e.message || e)); }
+
     // 75. v0.6.4：IPC 基准探针（mini 规格）——真实通道上的 invoke 延迟 +
     //     二进制 channel 回环吞吐。完整规格（200 次 invoke + 4MB 回环）由
     //     ZILT_BENCH=1 → __ZILT_BENCH_ONLY__ → runBenchSuite() 提供（dev-bench 脚本消费）。
@@ -1628,6 +1641,7 @@ async function runChecks() {
       sched: $('c-sched').className === 'pass',
       secret: $('c-secret').className === 'pass',
       bench: $('c-bench').className === 'pass',
+      plugin: $('c-plugin').className === 'pass',
       appquit: !!window.zilt.app,
     };
     window.zilt.emit('smokeResult', smokeFlags);

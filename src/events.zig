@@ -193,6 +193,8 @@ pub fn smokeResult(ctx: Context, payload: struct {
     secret: bool = false,
     // v0.6.4：IPC 基准探针（c-bench——invoke 延迟 + 二进制 channel 回环 mini 规格）
     bench: bool = false,
+    // v0.7.0：进程外插件回环（c-plugin——echo/fail/未声明三断言）
+    plugin: bool = false,
     appquit: bool = false,
     fatal: ?[]const u8 = null,
 }) void {
@@ -207,10 +209,10 @@ pub fn smokeResult(ctx: Context, payload: struct {
             payload.cdp and payload.shot and payload.hdrs and payload.find and payload.proxy and payload.overlay and payload.proto and payload.ua and
             payload.scheme and payload.privacy and payload.monitor and payload.exp2 and payload.res and payload.dpapi and payload.binipc and
             payload.postbody and payload.upload and payload.iso and payload.sidecar and payload.comp and payload.win3 and payload.pdf and payload.acc and payload.sys2 and payload.bchan and
-            payload.v04 and payload.gpu and payload.bcount and payload.bp and payload.tus and payload.v042 and payload.sched and payload.secret and payload.bench;
+            payload.v04 and payload.gpu and payload.bcount and payload.bp and payload.tus and payload.v042 and payload.sched and payload.secret and payload.bench and payload.plugin;
         appquit = payload.appquit;
         if (ok) {
-            zilt.log.print("[smoke] ALL CHECKS PASSED (75 checks: core-10 + window-api/eval/webview-api/capability/clipboard-multi/notification/acl/spa + tray-check/taskbar/hotkey/sysinfo/appearance/autostart + store/fs + path/log/state + services + http + ws + webviews + proc + partition + wincontrol + fsops + channel + initupd + http2 + wss + zigev + acl2 + fs2 + cdp + shot + hdrs + find + proxy + overlay + proto + ua + scheme/privacy/monitor/exp2/res/dpapi/binipc/postbody/upload/iso/sidecar/comp/win3/pdf/acc/sys2/bchan/v04/gpu/bcount/bp/tus/v042/sched/secret/bench + appquit)", .{});
+            zilt.log.print("[smoke] ALL CHECKS PASSED (76 checks: core-10 + window-api/eval/webview-api/capability/clipboard-multi/notification/acl/spa + tray-check/taskbar/hotkey/sysinfo/appearance/autostart + store/fs + path/log/state + services + http + ws + webviews + proc + partition + wincontrol + fsops + channel + initupd + http2 + wss + zigev + acl2 + fs2 + cdp + shot + hdrs + find + proxy + overlay + proto + ua + scheme/privacy/monitor/exp2/res/dpapi/binipc/postbody/upload/iso/sidecar/comp/win3/pdf/acc/sys2/bchan/v04/gpu/bcount/bp/tus/v042/sched/secret/bench/plugin + appquit)", .{});
         } else {
             zilt.log.print("[smoke] FAILED greet={} add={} fail={} user={} event={} mode={} clip={} win={} range={} winevent={} windowapi={} eval={} webview={} capability={} clipmulti={} notification={}", .{
                 payload.greet, payload.add, payload.fail, payload.user, payload.event, payload.mode, payload.clip,
@@ -227,7 +229,7 @@ pub fn smokeResult(ctx: Context, payload: struct {
                 payload.scheme, payload.privacy, payload.monitor, payload.exp2, payload.res, payload.dpapi, payload.binipc, payload.postbody, payload.upload, payload.iso, payload.sidecar, payload.comp, payload.win3, payload.pdf, payload.acc, payload.sys2, payload.bchan,
                 payload.v04, payload.gpu, payload.bcount, payload.bp, payload.tus,
             });
-            zilt.log.print("[smoke] FAILED(4) v042={} sched={} secret={} bench={}", .{ payload.v042, payload.sched, payload.secret, payload.bench });
+            zilt.log.print("[smoke] FAILED(4) v042={} sched={} secret={} bench={} plugin={}", .{ payload.v042, payload.sched, payload.secret, payload.bench, payload.plugin });
         }
     }
 

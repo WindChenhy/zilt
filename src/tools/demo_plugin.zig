@@ -22,9 +22,11 @@ pub fn main() !void {
     var rd = std.Io.File.stdin().reader(io, &rbuf);
     var wr = std.Io.File.stdout().writer(io, &wbuf);
 
+    var line_no: u32 = 0;
     while (true) {
         const maybe_line = rd.interface.takeDelimiter('\n') catch break;
         const line = maybe_line orelse break;
+        line_no += 1;
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (trimmed.len == 0) continue;
         respond(alloc, &wr, trimmed) catch {

@@ -299,7 +299,7 @@ pub const Host = struct {
             .argv = &.{entry_path},
             .stdin = .pipe,
             .stdout = .pipe,
-            .stderr = .inherit,
+            .stderr = .ignore, // GUI 无控制台——inherit 的无效 stderr 句柄会毒死 console 子进程
         }) catch return error.SpawnFailed;
 
         inst.child = child;
@@ -336,7 +336,7 @@ pub const Host = struct {
         const req = try encodeRequest(self.alloc, id, "initialize", params);
         defer self.alloc.free(req);
         try self.writeLine(inst, req);
-        const deadline = nowMs() + 5000;
+        const deadline = nowMs() + 20000; // 握手 20s——新构建 exe 的 Defender 首扫描可达 2-10s（46263... 冒烟 flaky 取证）
         const resp = try self.waitResponse(inst, id, deadline);
         self.alloc.free(resp);
         // initialized 通知（MCP 语义）
@@ -350,7 +350,7 @@ pub const Host = struct {
         const req = try encodeRequest(self.alloc, id, "tools/list", "{}");
         defer self.alloc.free(req);
         try self.writeLine(inst, req);
-        const deadline = nowMs() + 5000;
+        const deadline = nowMs() + 20000; // 握手 20s——新构建 exe 的 Defender 首扫描可达 2-10s（46263... 冒烟 flaky 取证）
         const resp = try self.waitResponse(inst, id, deadline);
         defer self.alloc.free(resp);
         // 解析 tools[].name，全部必须在 manifest.commands 内
@@ -374,8 +374,12 @@ pub const Host = struct {
 
     fn writeLine(self: *Host, inst: *Instance, line: []const u8) !void {
         _ = self;
+        // 每次写入独立 Threaded：GUI UI 线程上创建的共享实例写管道实测不落地
+        // （headless 正常）；writeLine 频率低（握手 2 次 + 每命令 1 次），开销可接受
+        var threaded: Io.Threaded = .init(std.heap.page_allocator, .{});
+        const io = threaded.io();
         var wbuf: [8192]u8 = undefined;
-        var wr = inst.child.?.stdin.?.writer(hostIo(), &wbuf);
+        var wr = inst.child.?.stdin.?.writer(io, &wbuf);
         wr.interface.writeAll(line) catch return error.CallFailed;
         wr.interface.writeAll("\n") catch return error.CallFailed;
         wr.interface.flush() catch return error.CallFailed;
@@ -392,6 +396,9 @@ pub const Host = struct {
                 std.atomic.spinLoopHint();
             }
         }
+        spinLock(&inst.lines_lock);
+        log.print("[plugin:{s}] call timeout id={d} pending={d} first={s}", .{ inst.manifest.name, id, inst.lines.items.len, if (inst.lines.items.len > 0) inst.lines.items[0][0..@min(inst.lines.items[0].len, 60)] else "-" });
+        spinUnlock(&inst.lines_lock);
         return error.CallTimeout;
     }
 
@@ -405,18 +412,32 @@ pub const Host = struct {
     }
 
     fn readerMain(inst: *Instance) void {
+        log.print("[plugin:{s}] reader started", .{inst.manifest.name});
         const stdout = inst.child.?.stdout orelse return;
+        // 独立 Threaded 实例：共享 hostIo() 的 Threaded 在 GUI UI 线程上初始化后，
+        // reader 线程经它读管道实测收不到数据（headless 正常——共享实例首用于
+        // 非 UI 线程）；reader 自己的调度器就地初始化规避。
+        var threaded: Io.Threaded = .init(std.heap.page_allocator, .{});
+        const io = threaded.io();
         var rbuf: [64 * 1024]u8 = undefined;
-        var rd = stdout.reader(hostIo(), &rbuf);
+        var rd = stdout.reader(io, &rbuf);
         // EOF = 进程退出（kill 关闭管道）→ 线程自然结束
         while (true) {
-            const maybe_line = rd.interface.takeDelimiter('\n') catch break;
-            const line = maybe_line orelse break;
+            const maybe_line = rd.interface.takeDelimiter('\n') catch |e| {
+                log.print("[plugin:{s}] reader err: {s}", .{ inst.manifest.name, @errorName(e) });
+                break;
+            };
+            const line = maybe_line orelse {
+                log.print("[plugin:{s}] reader EOF", .{inst.manifest.name});
+                break;
+            };
+            log.print("[plugin:{s}] rx {d}B", .{ inst.manifest.name, line.len });
             const trimmed = std.mem.trim(u8, line, " \t\r");
             if (trimmed.len == 0) continue;
             const copy = std.heap.page_allocator.dupe(u8, trimmed) catch continue;
             inst.queueLine(copy);
         }
+        log.print("[plugin:{s}] reader exited", .{inst.manifest.name});
     }
 };
 
