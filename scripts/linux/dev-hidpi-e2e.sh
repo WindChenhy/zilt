@@ -62,6 +62,8 @@ run_profile() {
     export QT_SCALE_FACTOR="$qtscale"
     export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 LIBGL_ALWAYS_SOFTWARE=1
     export ZILT_LINUX_SMOKE=1
+    # 只跑缩放探针（整跑 96 项在 2x 软件渲染下会超时，CI 46227852515）
+    export ZILT_HIDPI_PROBE=1
     timeout 240 "$APP_ABS" >/dev/null 2>&1
     echo "app_rc=$?"
   )
@@ -72,7 +74,7 @@ run_profile() {
   fi
   grep -a "\[frontend\] hidpi" "$log" | tail -1
   local summary failed has_new
-  summary=$(grep -a "\[linux-smoke\]" "$log" | tail -1)
+  summary=$(grep -a "\[linux-smoke\]" "$log" | grep -E "CHECKS PASSED|FAILED" | tail -1)
   echo "$summary"
   failed=$(printf '%s' "$summary" | sed -n 's/.*failed: \(.*\))/\1/p' | tr ',' '\n' | tr -d ' ' | sed '/^$/d')
   has_new=$(printf '%s\n' "$failed" | grep -x "hidpi" || true)

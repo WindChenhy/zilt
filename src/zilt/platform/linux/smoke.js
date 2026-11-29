@@ -59,6 +59,7 @@ function runSecondWindowProbe() {
     if (!me || me.id !== 1) return;
   } catch (_) { return; }
 
+
   const results = [];
   // 每项检查同步打一条 Zig 日志（frontendLog 事件）：CI/本地都能拿到
   // 逐项结果与失败原因，而不只看最终 exit code。
@@ -68,6 +69,22 @@ function runSecondWindowProbe() {
   };
   const Z = () => window.zilt;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // v0.6.3：HiDPI 专用模式（后端在 ZILT_HIDPI_PROBE=1 时注入该全局）——
+  // 只跑缩放探针，避免 2x + 软件渲染下整跑 96 项超时。
+  // 必须放在 check/Z/wait 定义**之后**（提前会踩 const 的 TDZ，静默不报结果）。
+  if (window.__ZILT_HIDPI_ONLY__) {
+    await runHidpiProbe();
+    const onlyFailed = results.filter((r) => !r.ok).map((r) => r.name);
+    try {
+      await Z().invoke('__zilt.linuxSmoke', {
+        passed: results.length - onlyFailed.length,
+        total: results.length,
+        failed: onlyFailed,
+      });
+    } catch (_) {}
+    return;
+  }
 
   // v0.5.9：变体能力表（后端在注入本脚本前写入；缺省按 GTK3 全能力）。
   // GTK4 下降级的面走「显式 skip / 断言降级语义」，不当成失败。
@@ -1448,6 +1465,8 @@ function runSecondWindowProbe() {
 
   // ---- v0.6.3：HiDPI（仅 dpr > 1.5 时执行；1x 跳过且不计数）----
   // 断言原生截图 = CSS 视口 × dpr：证明窗口/WebView 真的按缩放渲染。
+  // 独立成函数：`ZILT_HIDPI_PROBE=1` 时只跑这一项（2x 下整跑 96 项在 CI 上会超时）。
+  async function runHidpiProbe() {
   try { window.zilt.emit('frontendLog', { msg: '[hidpi] dpr=' + window.devicePixelRatio + ' css=' + window.innerWidth + 'x' + window.innerHeight }); } catch (_) {}
   if (window.devicePixelRatio > 1.5) {
     try {
@@ -1480,6 +1499,8 @@ function runSecondWindowProbe() {
       );
     } catch (e) { check('hidpi', false, String(e.message || e)); }
   }
+  }
+  await runHidpiProbe();
 
   // ---- v0.6.2：WML 声明式绑定（opt-in / 委托 click / 载荷 / 停用）----
   try {

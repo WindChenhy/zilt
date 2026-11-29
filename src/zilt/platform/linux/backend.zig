@@ -1810,6 +1810,12 @@ fn Backend(comptime config: Config) type {
                     }
                 }
                 self.addUserScriptTo(scripts, ucm, smoke_script);
+                // v0.6.3：HiDPI 专用模式——只跑缩放探针（2x + 软件渲染整跑 96 项会超时）
+                if (std.c.getenv("ZILT_HIDPI_PROBE")) |hv| {
+                    if (std.mem.eql(u8, std.mem.span(hv), "1")) {
+                        self.addUserScriptTo(scripts, ucm, "window.__ZILT_HIDPI_ONLY__ = true;");
+                    }
+                }
                 // 冒烟：把注入的启动深链暴露给检查脚本（ZILT_LINUX_SMOKE_DEEPLINK）
                 if (std.c.getenv("ZILT_LINUX_SMOKE_DEEPLINK")) |u| {
                     const s = std.mem.span(u);
