@@ -90,6 +90,14 @@ EOF
   done
   sleep 0.3
   echo "PATCH_STAGED=$STAGED"
+  # v0.6.5：首启失败即打印应用日志尾部（CI 46252683084 实测 SIGABRT 无从取证——
+  # 应用日志只进了 /tmp，此前仅在 HEALTH 失败分支打印 app2 的）
+  if [ "$STAGED" != "1" ]; then
+    echo "== app1 log tail =="
+    tail -40 /tmp/zilt-update-app.log 2>/dev/null || true
+    echo "== zilt.log tail =="
+    tail -40 zilt.log 2>/dev/null || true
+  fi
 
   BACKUP=0
   [ -f "$RUN.zilt-old" ] && BACKUP=1
