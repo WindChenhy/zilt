@@ -10,13 +10,8 @@
 
 const std = @import("std");
 
-const tools_json =
-    \\{"tools":[
-    \\  {"name":"echo","description":"回显 arguments","inputSchema":{"type":"object"}},
-    \\  {"name":"fail","description":"恒定失败（冒烟断言错误传导）","inputSchema":{"type":"object"}},
-    \\  {"name":"emit","description":"发一条 zilt/plugin-event 通知","inputSchema":{"type":"object"}}
-    \\]}
-;
+// 行协议：响应必须单行（宿主按 \n 分帧——多行 JSON 会被逐行误解析）
+const tools_json = "{\"tools\":[{\"name\":\"echo\",\"description\":\"回显 arguments\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"fail\",\"description\":\"恒定失败（冒烟断言错误传导）\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"emit\",\"description\":\"发一条 zilt/plugin-event 通知\",\"inputSchema\":{\"type\":\"object\"}}]}";
 
 pub fn main() !void {
     const alloc = std.heap.page_allocator;

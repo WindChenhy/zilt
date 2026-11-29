@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const plugin_host_imp = @import("../../plugin_host.zig");
 const zilt = @import("../../root.zig");
 const asset_routes = @import("../../asset_routes.zig");
 const services_mod = @import("../../services.zig");
@@ -92,7 +93,28 @@ fn headlessQuit(backend: *anyopaque, code: u8) void {
     std.process.exit(code);
 }
 
+/// v0.7.0：headless 插件宿主（模块级——ctx.backend 是 &dummy 哨兵，无法回取宿主）
+var g_plugin_host: ?*plugin_host_imp.Host = null;
+
+fn pluginRouteHeadless(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
+    _ = backend_ptr;
+    _ = window_id;
+    const h = g_plugin_host orelse return null;
+    return h.invoke(alloc, method, args_json);
+}
+
 pub fn run(comptime config: zilt.Config, alloc: std.mem.Allocator) !void {
+    // v0.7.0：进程外插件宿主（config.plugins 非空时装载）
+    if (config.plugins.len > 0) {
+        const host = try alloc.create(plugin_host_imp.Host);
+        host.* = .{ .alloc = alloc, .opts = .{
+            .sources = config.plugins,
+            .deny_commands = config.security.deny_commands,
+        } };
+        host.loadAll();
+        g_plugin_host = host;
+    }
+
     var threaded = std.Io.Threaded.init(alloc, .{});
     defer threaded.deinit();
     const io = threaded.io();
@@ -218,6 +240,7 @@ fn runMcpStdio(
         .backend = @ptrCast(&dummy),
         .window_id = 0,
         .emit_fn = headlessEmit,
+        .plugin_fn = pluginRouteHeadless,
         .quit_fn = headlessQuit,
         .system_fn = headlessSystem,
     };
@@ -568,6 +591,7 @@ fn handleIpc(
         .backend = @ptrCast(&dummy),
         .window_id = 0,
         .emit_fn = headlessEmit,
+        .plugin_fn = pluginRouteHeadless,
         .quit_fn = headlessQuit,
         .system_fn = headlessSystem,
     };
@@ -618,6 +642,7 @@ fn handleMcp(
         .backend = @ptrCast(&dummy),
         .window_id = 0,
         .emit_fn = headlessEmit,
+        .plugin_fn = pluginRouteHeadless,
         .quit_fn = headlessQuit,
         .system_fn = headlessSystem,
     };

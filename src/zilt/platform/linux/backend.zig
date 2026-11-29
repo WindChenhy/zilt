@@ -152,6 +152,7 @@ const shared_net = @import("../../net.zig");
 const linux_sqlite = @import("sqlite.zig");
 const fs_watch_mod = @import("fs_watch.zig");
 const Config = @import("../../config.zig").Config;
+const plugin_host = @import("../../plugin_host.zig");
 
 pub const platform_name = "linux";
 
@@ -813,6 +814,16 @@ pub fn run(comptime config: Config) !void {
         .smoke = smokeEnabled(),
         .smoke_stay = smokeStaySeconds(),
     };
+    // v0.7.0：进程外插件宿主（config.plugins 非空时装载；manifest/deny 校验在 loadAll）
+    if (config.plugins.len > 0) {
+        const host = try alloc.create(plugin_host.Host);
+        host.* = .{ .alloc = alloc, .opts = .{
+            .sources = config.plugins,
+            .deny_commands = config.security.deny_commands,
+        } };
+        host.loadAll();
+        self.plugins = host;
+    }
     // v0.3.10 C2：isolation 会话随机段（ziltiso://<random>/ —— iframe origin 每进程不同）
     if (config.isolation) |iso| {
         self.iso_key = iso_mod.keyFromHex(iso.key_hex) catch |err| blk: {
@@ -1350,6 +1361,8 @@ fn Backend(comptime config: Config) type {
         /// gtk_window_destroy 是异步的，view 可能在 sink 释放后仍发
         /// decide-policy（实测回调里 sink.backend 已是野指针 → SIGSEGV）。
         retired_sinks: std.ArrayListUnmanaged(*IpcSink) = .empty,
+        /// v0.7.0：进程外插件宿主（config.plugins 非空时装载）
+        plugins: ?*plugin_host.Host = null,
         next_window_id: u32 = 1,
         /// 已创建的分区 WebContext（同名复用）
         partitions: std.ArrayListUnmanaged(PartitionCtx) = .empty,
@@ -1879,6 +1892,8 @@ fn Backend(comptime config: Config) type {
                 .webview_request_fn = webviewRequestEntry,
                 .eval_async_fn = evalAsyncEntry,
                 .spawn_window_fn = spawnWindowEntry,
+                // v0.7.0：进程外插件路由（plugin.method → tools/call）
+                .plugin_fn = pluginRouteEntry,
                 .system_fn = systemEntry,
                 // v0.3.8 C1L：二进制 IPC（evaluate base64 通道；Windows 为 SharedBuffer）
                 .post_binary_fn = postBinaryEntry,
@@ -1900,7 +1915,15 @@ fn Backend(comptime config: Config) type {
         /// emit（Zig → JS 事件）：按 window_id 路由到目标窗口的主 WebView。
         /// message_json 的所有权转移给后端（emit_fn 契约：用 msg_allocator 分配、
         /// 后端用同一分配器释放——包括窗口已销毁的路径）。
-        fn emitEntry(backend: *anyopaque, window_id: u32, message_json: []const u8) void {
+        /// v0.7.0：Context.plugin_fn 垫片——self.plugins 的路由。
+    fn pluginRouteEntry(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
+        _ = window_id;
+        const self: *Self = @ptrCast(@alignCast(backend_ptr));
+        const h = self.plugins orelse return null;
+        return h.invoke(alloc, method, args_json);
+    }
+
+    fn emitEntry(backend: *anyopaque, window_id: u32, message_json: []const u8) void {
             const self: *Self = @ptrCast(@alignCast(backend));
             const task = self.allocator.create(EmitTask) catch {
                 self.allocator.free(@constCast(message_json));
@@ -2014,6 +2037,8 @@ fn Backend(comptime config: Config) type {
         /// 退出主循环：primary 走 release + g_application_quit（g_application_run
         /// 的循环）；降级 / 未注册走 gtk_main_quit。
         fn requestQuit(self: *Self) void {
+            // v0.7.0：插件 on_drop（SIGTERM → 宽限 → kill；c_allocator 进程级不追泄漏）
+            if (self.plugins) |h| h.shutdown();
             if (self.gapp != null and self.gapp_registered) {
                 if (self.app_held) {
                     c.g_application_release(self.gapp.?);
