@@ -14,6 +14,7 @@ const builtin = @import("builtin");
 const Io = std.Io;
 const zilt = @import("zilt");
 const meta = @import("app_meta");
+const doctor_report = @import("doctor_report.zig");
 const signtool_locator = @import("signtool_locate.zig");
 const wix_tool = @import("wix_tool.zig");
 
@@ -58,7 +59,7 @@ pub fn main(init: std.process.Init) !u8 {
         printVersion();
         return 0;
     }
-    if (eql(u8, cmd, "doctor")) return runDoctor(alloc);
+    if (eql(u8, cmd, "doctor")) return runDoctor(alloc, args.items[1..]);
     if (eql(u8, cmd, "info")) return runInfo();
     // v0.6.0a：flavor 语法糖——翻译成 zig build -Dflavor/-Dconfig
     if (eql(u8, cmd, "build")) return runBuild(init, alloc, args.items[1..]);
@@ -66,6 +67,8 @@ pub fn main(init: std.process.Init) !u8 {
     if (eql(u8, cmd, "icon")) return runIcon(alloc, args.items[1..]);
     if (eql(u8, cmd, "npm-pack")) return runNpmPack(alloc, args.items[1..]);
     if (eql(u8, cmd, "new")) return runNew(alloc, args.items[1..]);
+    // v0.6.5：升级已有项目的 vendored 框架源码（src/zilt + src/tools + pack_linux.zig）
+    if (eql(u8, cmd, "upgrade")) return runUpgrade(alloc, args.items[1..]);
     // v0.4.1 H12：CLI 自更新（ed25519 清单 + sha256 + staging 原子替换）
     if (eql(u8, cmd, "self-update")) return runSelfUpdate(alloc, args.items[1..]);
     if (eql(u8, cmd, "help") or eql(u8, cmd, "--help") or eql(u8, cmd, "-h")) {
@@ -88,8 +91,14 @@ fn printHelp() void {
         \\Zilt CLI
         \\
         \\用法:
-        \\  zilt doctor    检查构建环境（Zig / WebView2 / makensis / frontend dist / 图标）
+        \\  zilt doctor    检查构建环境（Zig / WebView2|GTK / 工具链 / frontend dist / 图标）
+        \\                 [--json 机器可读输出] [--gtk=gtk3 legacy 包名检查]
         \\  zilt info      打印当前项目配置摘要
+        \\  zilt new <dir> [-t 模板] [-n 名称] [--list]
+        \\                 脚手架生成自包含项目（12 套模板；优先经 zig build init）
+        \\  zilt upgrade [dir] [--check] [--framework-root <路径>]
+        \\                 升级已有项目的 vendored 框架源码（src/zilt + src/tools；
+        \\                 --check 只报告版本差不动文件）
         \\  zilt mcp [app] 以 MCP stdio 直连应用（默认取同目录 zilt-app / ZILT_MCP_APP）
         \\  zilt version   打印版本
         \\  zilt icon <in.png> [-o out.ico] [--sizes 16,32,48,256]
@@ -201,109 +210,198 @@ fn eqlStr(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
-fn runDoctor(alloc: std.mem.Allocator) !u8 {
-    var issues: usize = 0;
-
-    const v = builtin.zig_version;
-    print("[ok]   Zig {d}.{d}.{d}\n", .{ v.major, v.minor, v.patch });
-
-    if (builtin.os.tag == .windows) {
-        // WebView2 运行时（Evergreen）
-        if (webviewVersion(alloc)) |wv| {
-            defer alloc.free(wv);
-            print("[ok]   WebView2 runtime {s}\n", .{wv});
-        } else {
-            print("[warn] WebView2 runtime not found (Evergreen) — 应用启动会失败\n", .{});
-            issues += 1;
-        }
-
-        // makensis（安装器）
-        if (findInPath(alloc, "makensis.exe")) |p| {
-            defer alloc.free(p);
-            print("[ok]   makensis: {s}\n", .{p});
-        } else {
-            print("[warn] makensis not in PATH — `zig build bundle` 只能生成 .nsi\n", .{});
-        }
-
-        // 可选工具链：代码签名 / MSI
-        if (signtool_locator.locate(alloc)) |p| {
-            defer alloc.free(p);
-            print("[ok]   signtool: {s}\n", .{p});
-        } else {
-            print("[warn] signtool not found — code signing needs Windows SDK (bundle prints the command)\n", .{});
-        }
-        if (wix_tool.detect(alloc)) |p| {
-            defer alloc.free(p);
-            print("[ok]   WiX 3.14: {s}\n", .{p});
-        } else {
-            print("[info] WiX 3 not cached — fetched automatically on first `zig build pack` (MSI)\n", .{});
-        }
-    } else {
-        // v0.2.8 / v0.6.1：Linux 构建链检查（默认 GTK4；GTK3 legacy 一周期）
-        var gtk4_missing: usize = 0;
-        for ([_][]const u8{ "gtk4", "webkitgtk-6.0" }) |pkg| {
-            if (pkgConfigExists(alloc, pkg)) {
-                print("[ok]   pkg-config: {s}\n", .{pkg});
-            } else {
-                print("[fail] pkg-config: {s} 缺失 — 默认 GTK4 构建: sudo apt install libgtk-4-dev libwebkitgtk-6.0-dev\n", .{pkg});
-                gtk4_missing += 1;
-            }
-        }
-        if (gtk4_missing > 0) {
-            issues += gtk4_missing;
-            for ([_][]const u8{ "gtk+-3.0", "webkit2gtk-4.1" }) |pkg| {
-                if (pkgConfigExists(alloc, pkg)) {
-                    print("[info] legacy GTK3 可用: {s}（构建加 -Dgtk=gtk3）\n", .{pkg});
-                }
-            }
-        }
-        if (findInPath(alloc, "xvfb-run")) |p| {
-            defer alloc.free(p);
-            print("[ok]   xvfb-run: {s}\n", .{p});
-        } else {
-            print("[info] xvfb-run not in PATH — 冒烟/E2E 需要（sudo apt install xvfb）\n", .{});
-        }
-        if (findInPath(alloc, "xdg-open")) |p| {
-            defer alloc.free(p);
-            print("[ok]   xdg-open: {s}\n", .{p});
-        } else {
-            print("[info] xdg-open not in PATH — shell/openUrl 与深链注册需要（sudo apt install xdg-utils）\n", .{});
-        }
-        if (findInPath(alloc, "mksquashfs")) |p| {
-            defer alloc.free(p);
-            print("[ok]   mksquashfs: {s}\n", .{p});
-        } else {
-            print("[info] mksquashfs not in PATH — `zig build pack` 跳过 squashfs（sudo apt install squashfs-tools）\n", .{});
+/// v0.6.5：doctor 增强——检查项统一收集为 `Check` 列表（doctor_report.zig 渲染），
+/// 新增 `--json` 机器可读形态 + `--gtk gtk3|gtk4` 变体感知（Linux 包名随变体切换，
+/// 修复 GTK3 legacy 环境被判 [fail] 的问题）+ macOS 独立分支（此前误入 Linux 分支
+/// 跑 pkg-config gtk4）+ WebKitWebDriver 探针（WebDriver E2E 前置检查）。
+///
+/// 退出码语义不变：`counts=true` 的检查（核心构建依赖）缺失 → issues → exit 1。
+fn runDoctor(alloc: std.mem.Allocator, args: []const []u8) !u8 {
+    var as_json = false;
+    var gtk: []const u8 = "gtk4"; // 与 build.zig -Dgtk 默认一致（模板同默认）
+    for (args) |arg| {
+        if (eqlStr(arg, "--json")) {
+            as_json = true;
+        } else if (eqlStr(arg, "--gtk=gtk4") or eqlStr(arg, "--gtk=gtk3")) {
+            gtk = arg["--gtk=".len..];
+        } else if (eqlStr(arg, "--gtk") or eqlStr(arg, "-g")) {
+            print("zilt doctor: --gtk 需要值（--gtk=gtk4|gtk3 或 --gtk gtk4）\n", .{});
+            return 2;
+        } else if (eqlStr(arg, "--help") or eqlStr(arg, "-h")) {
+            print(
+                \\用法: zilt doctor [--json] [--gtk=gtk4|gtk3]
+                \\  --json          机器可读输出（CI/脚本按 name+status 断言）
+                \\  --gtk=gtk3      Linux 按 GTK3 legacy 检查包名（默认 gtk4）
+                \\  退出码：0 全过；1 有核心依赖缺失（counts 检查）。
+                \\
+            , .{});
+            return 0;
         }
     }
 
-    // 前端 dist
-    const dist = meta.frontend.dist;
-    if (dirExists(alloc, dist)) {
-        print("[ok]   frontend dist: {s}\n", .{dist});
+    var checks: std.ArrayListUnmanaged(doctor_report.Check) = .empty;
+    defer checks.deinit(alloc);
+
+    {
+        const v = builtin.zig_version;
+        checks.append(alloc, .{ .name = "zig", .status = .ok, .detail = try std.fmt.allocPrint(alloc, "{d}.{d}.{d}", .{ v.major, v.minor, v.patch }) }) catch return oom();
+    }
+
+    if (builtin.os.tag == .windows) {
+        // WebView2 运行时（Evergreen）——应用启动硬依赖
+        // 注：detail 字符串由 checks 持有到渲染结束（CLI 一次性进程，渲染后退出；
+        // 不可用 defer free——渲染延迟到收集完成之后，悬空 detail 实测段错误）
+        if (webviewVersion(alloc)) |wv| {
+            checks.append(alloc, .{ .name = "webview2", .status = .ok, .detail = wv }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "webview2", .status = .warn, .counts = true, .detail = "not found (Evergreen)", .hint = "应用启动会失败 — https://developer.microsoft.com/microsoft-edge/webview2/" }) catch return oom();
+        }
+
+        // 安装器工具链（可选——只影响 bundle/pack，不影响构建运行）
+        if (findInPath(alloc, "makensis.exe")) |p| {
+            checks.append(alloc, .{ .name = "makensis", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "makensis", .status = .info, .detail = "not in PATH", .hint = "`zig build bundle` 只能生成 .nsi — choco install nsis" }) catch return oom();
+        }
+        if (signtool_locator.locate(alloc)) |p| {
+            checks.append(alloc, .{ .name = "signtool", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "signtool", .status = .info, .detail = "not found", .hint = "code signing needs Windows SDK (bundle prints the command)" }) catch return oom();
+        }
+        if (wix_tool.detect(alloc)) |p| {
+            checks.append(alloc, .{ .name = "wix", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "wix", .status = .info, .detail = "WiX 3 not cached", .hint = "fetched automatically on first `zig build pack` (MSI)" }) catch return oom();
+        }
+    } else if (builtin.os.tag == .macos) {
+        // v0.6.5：macOS 分支——此前误入 Linux 分支跑 pkg-config gtk4（恒 fail）。
+        // macOS 构建用 WKWebView + 系统 clang（xcode CLT），分发用 codesign/notarytool。
+        if (findInPath(alloc, "xcodebuild")) |p| {
+            checks.append(alloc, .{ .name = "xcodebuild", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "xcodebuild", .status = .info, .detail = "not in PATH", .hint = "codesign/DMG 分发需要 Xcode / Command Line Tools (xcode-select --install)" }) catch return oom();
+        }
+        if (findInPath(alloc, "codesign")) |p| {
+            checks.append(alloc, .{ .name = "codesign", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "codesign", .status = .info, .detail = "not in PATH", .hint = "签名/公证需要（随 Xcode CLT 提供）" }) catch return oom();
+        }
+        checks.append(alloc, .{ .name = "gtk", .status = .info, .detail = "n/a on macOS (WKWebView, no GTK)" }) catch return oom();
     } else {
-        print("[warn] frontend dist missing: {s}\n", .{dist});
-        issues += 1;
+        // v0.2.8 / v0.6.1 / v0.6.5：Linux 构建链检查——包名随 --gtk 变体切换
+        const pkgs = doctor_report.gtkPkgs(gtk);
+        var core_missing: usize = 0;
+        for ([_][]const u8{ pkgs.gtk, pkgs.webkit }) |pkg| {
+            if (pkgConfigExists(alloc, pkg)) {
+                checks.append(alloc, .{ .name = "pkgconfig", .status = .ok, .detail = try std.fmt.allocPrint(alloc, "{s} ({s})", .{ pkg, pkgs.gtk_label }) }) catch return oom();
+            } else {
+                core_missing += 1;
+                if (std.mem.eql(u8, gtk, "gtk4")) {
+                    checks.append(alloc, .{ .name = "pkgconfig", .status = .fail, .counts = true, .detail = try std.fmt.allocPrint(alloc, "{s} 缺失", .{pkg}), .hint = "默认 GTK4 构建: sudo apt install libgtk-4-dev libwebkitgtk-6.0-dev" }) catch return oom();
+                } else {
+                    checks.append(alloc, .{ .name = "pkgconfig", .status = .fail, .counts = true, .detail = try std.fmt.allocPrint(alloc, "{s} 缺失", .{pkg}), .hint = "GTK3 legacy 构建: sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev" }) catch return oom();
+                }
+            }
+        }
+        if (core_missing > 0 and std.mem.eql(u8, gtk, "gtk4")) {
+            // 默认变体缺失时的 legacy 回退提示（不计分）
+            for ([_][]const u8{ "gtk+-3.0", "webkit2gtk-4.1" }) |pkg| {
+                if (pkgConfigExists(alloc, pkg)) {
+                    checks.append(alloc, .{ .name = "gtk3_legacy", .status = .info, .detail = try std.fmt.allocPrint(alloc, "{s} 可用（构建加 -Dgtk=gtk3）", .{pkg}) }) catch return oom();
+                }
+            }
+        }
+        // xvfb-run（冒烟/E2E 需要）
+        if (findInPath(alloc, "xvfb-run")) |p| {
+            checks.append(alloc, .{ .name = "xvfb-run", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "xvfb-run", .status = .info, .detail = "not in PATH", .hint = "冒烟/E2E 需要（sudo apt install xvfb）" }) catch return oom();
+        }
+        // xdg-open（shell.openUrl 与深链注册需要）
+        if (findInPath(alloc, "xdg-open")) |p| {
+            checks.append(alloc, .{ .name = "xdg-open", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "xdg-open", .status = .info, .detail = "not in PATH", .hint = "shell/openUrl 与深链注册需要（sudo apt install xdg-utils）" }) catch return oom();
+        }
+        // mksquashfs（AppImage 打包）
+        if (findInPath(alloc, "mksquashfs")) |p| {
+            checks.append(alloc, .{ .name = "mksquashfs", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "mksquashfs", .status = .info, .detail = "not in PATH", .hint = "`zig build pack` 跳过 squashfs（sudo apt install squashfs-tools）" }) catch return oom();
+        }
+        // v0.6.5：WebKitWebDriver（WebDriver E2E 前置；与 tools/driver.zig 同定位顺序）
+        if (webkitDriverPath(alloc)) |p| {
+            checks.append(alloc, .{ .name = "webkitdriver", .status = .ok, .detail = p }) catch return oom();
+        } else {
+            checks.append(alloc, .{ .name = "webkitdriver", .status = .info, .detail = "not found", .hint = "WebDriver E2E 需要（sudo apt install webkit2gtk-driver 或 ZILT_WEBKITDRIVER_PATH=...）" }) catch return oom();
+        }
+    }
+
+    // 前端 dist（构建产物——嵌入来源）
+    if (dirExists(alloc, meta.frontend.dist)) {
+        checks.append(alloc, .{ .name = "frontend_dist", .status = .ok, .detail = meta.frontend.dist }) catch return oom();
+    } else {
+        checks.append(alloc, .{ .name = "frontend_dist", .status = .warn, .counts = true, .detail = try std.fmt.allocPrint(alloc, "missing: {s}", .{meta.frontend.dist}), .hint = "先构建前端（zig build frontend / npm run build）" }) catch return oom();
     }
 
     // 图标
     if (meta.icon) |icon| {
         if (fileExists(alloc, icon)) {
-            print("[ok]   app icon: {s}\n", .{icon});
+            checks.append(alloc, .{ .name = "app_icon", .status = .ok, .detail = icon }) catch return oom();
         } else {
-            print("[warn] app icon missing: {s}\n", .{icon});
-            issues += 1;
+            checks.append(alloc, .{ .name = "app_icon", .status = .warn, .counts = true, .detail = try std.fmt.allocPrint(alloc, "missing: {s}", .{icon}) }) catch return oom();
         }
     } else {
-        print("[ok]   app icon: builtin Zig logo\n", .{});
+        checks.append(alloc, .{ .name = "app_icon", .status = .ok, .detail = "builtin Zig logo" }) catch return oom();
     }
 
-    if (issues == 0) {
-        print("\nAll checks passed.\n", .{});
-        return 0;
+    const report = doctor_report.Report{ .checks = checks.items };
+    if (as_json) {
+        const platform_name = switch (builtin.os.tag) {
+            .windows => "windows",
+            .macos => "macos",
+            else => "linux",
+        };
+        const json = report.renderJson(alloc, platform_name, gtk) catch return oom();
+        defer alloc.free(json);
+        // 机器可读形态走真 stdout（CI `doctor --json | tee` / 脚本管道消费）；
+        // 文本形态沿用 repo 约定走 stderr（std.debug.print）。
+        Io.File.stdout().writeStreamingAll(toolIo(), json) catch return oom();
+    } else {
+        // 渲染进缓冲再一次性输出（std.debug.print = stderr；Zig 0.17 无 getStdErr）
+        var aw: std.Io.Writer.Allocating = .init(alloc);
+        defer aw.deinit();
+        report.renderText(&aw.writer) catch return oom();
+        print("{s}", .{aw.written()});
+        if (report.allPassed()) {
+            print("\nAll checks passed.\n", .{});
+        } else {
+            print("\n{d} issue(s) found.\n", .{report.issues()});
+        }
     }
-    print("\n{d} issue(s) found.\n", .{issues});
+    return if (report.allPassed()) 0 else 1;
+}
+
+fn oom() u8 {
+    print("zilt doctor: out of memory\n", .{});
     return 1;
+}
+
+/// v0.6.5：WebKitWebDriver 定位（与 tools/driver.zig 同顺序：env 覆盖 → PATH →
+/// libexec 常见位置——Ubuntu 的 webkit2gtk-driver 装在 /usr/libexec/<triplet>/）。
+fn webkitDriverPath(alloc: std.mem.Allocator) ?[]u8 {
+    if (std.c.getenv("ZILT_WEBKITDRIVER_PATH")) |p| {
+        const s = std.mem.span(p);
+        if (s.len > 0) return alloc.dupe(u8, s) catch null;
+    }
+    if (findInPath(alloc, "WebKitWebDriver")) |p| return p;
+    for ([_][]const u8{
+        "/usr/libexec/webkit2gtk-6.0/WebKitWebDriver",
+        "/usr/libexec/webkit2gtk-4.1/WebKitWebDriver",
+    }) |cand| {
+        if (fileExists(alloc, cand)) return alloc.dupe(u8, cand) catch null;
+    }
+    return null;
 }
 
 /// v0.6.0a：`zilt build [--flavor NAME] [--config FILE] [zig build args...]`
@@ -701,33 +799,131 @@ fn runNew(alloc: std.mem.Allocator, args: []const []u8) !u8 {
 /// v0.2.8：跨平台——env 走 std.c.getenv/Win32 分派，exe 路径走 executablePathAlloc，
 /// chdir 走 Win32/libc（0.17 的 std 无 chdir）。
 fn chdirToFrameworkRoot(alloc: std.mem.Allocator) void {
-    var root: ?[]u8 = null;
-    defer if (root) |r| alloc.free(r);
+    const root = frameworkRoot(alloc) orelse return;
+    defer alloc.free(root);
     if (builtin.os.tag == .windows) {
-        root = win32.getEnvUtf8(alloc, "ZILT_ROOT");
-    } else if (std.c.getenv("ZILT_ROOT")) |v| {
-        root = alloc.dupe(u8, std.mem.span(v)) catch null;
-    }
-    if (root == null) {
-        const exe = std.process.executablePathAlloc(toolIo(), alloc) catch return;
-        defer alloc.free(exe);
-        // <root>/zig-out/bin/zilt(.exe) → <root>（三层 dirname）
-        var dir = std.fs.path.dirname(exe) orelse return; // <root>/zig-out/bin
-        dir = std.fs.path.dirname(dir) orelse return; // <root>/zig-out
-        const parent = std.fs.path.dirname(dir) orelse return; // <root>
-        root = alloc.dupe(u8, parent) catch return;
-    }
-    const r = root.?;
-    if (builtin.os.tag == .windows) {
-        const w = std.unicode.utf8ToUtf16LeAllocZ(alloc, r) catch return;
+        const w = std.unicode.utf8ToUtf16LeAllocZ(alloc, root) catch return;
         defer alloc.free(w);
         _ = win32.SetCurrentDirectoryW(w.ptr);
     } else {
-        const rz = alloc.allocSentinel(u8, r.len, 0) catch return;
+        const rz = alloc.allocSentinel(u8, root.len, 0) catch return;
         defer alloc.free(rz);
-        @memcpy(rz, r);
+        @memcpy(rz, root);
         _ = std.c.chdir(rz.ptr); // 失败保持原 cwd（scaffold 报 SourceMissing）
     }
+}
+
+/// 解析框架仓库根（不 chdir）：ZILT_ROOT env 优先，其次 exe 三层 dirname。
+/// v0.6.5：从 chdirToFrameworkRoot 提取——`zilt upgrade` 需要同时持有框架根与目标根。
+fn frameworkRoot(alloc: std.mem.Allocator) ?[]u8 {
+    if (builtin.os.tag == .windows) {
+        if (win32.getEnvUtf8(alloc, "ZILT_ROOT")) |r| return r;
+    } else if (std.c.getenv("ZILT_ROOT")) |v| {
+        const s = std.mem.span(v);
+        if (s.len > 0) return alloc.dupe(u8, s) catch null;
+    }
+    const exe = std.process.executablePathAlloc(toolIo(), alloc) catch return null;
+    defer alloc.free(exe);
+    // <root>/zig-out/bin/zilt(.exe) → <root>（三层 dirname）
+    var dir = std.fs.path.dirname(exe) orelse return null; // <root>/zig-out/bin
+    dir = std.fs.path.dirname(dir) orelse return null; // <root>/zig-out
+    const parent = std.fs.path.dirname(dir) orelse return null; // <root>
+    return alloc.dupe(u8, parent) catch null;
+}
+
+// ---------------------------------------------------------------------------
+// v0.6.5：upgrade 子命令 —— 升级已有项目的 vendored 框架源码。
+// 范围只有 src/zilt + src/tools + src/pack_linux.zig（upgrade.zig vendored 集合）；
+// 应用自有文件一概不动。旧树整体备份到 .zilt-upgrade-backup/。
+// ---------------------------------------------------------------------------
+
+fn runUpgrade(alloc: std.mem.Allocator, args: []const []u8) !u8 {
+    const upgrade = @import("upgrade.zig");
+    var target: ?[]const u8 = null;
+    var framework: ?[]const u8 = null;
+    var check_only = false;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (eqlStr(a, "--check")) {
+            check_only = true;
+        } else if (eqlStr(a, "--framework-root")) {
+            i += 1;
+            if (i >= args.len) {
+                print("zilt upgrade: --framework-root 缺少值\n", .{});
+                return 2;
+            }
+            framework = args[i];
+        } else if (std.mem.startsWith(u8, a, "--framework-root=")) {
+            framework = a["--framework-root=".len..];
+        } else if (eqlStr(a, "--help") or eqlStr(a, "-h")) {
+            print(
+                \\用法: zilt upgrade <项目目录> [--check] [--framework-root <框架仓库根>]
+                \\  升级 vendored 框架源码（src/zilt + src/tools + src/pack_linux.zig）到
+                \\  当前框架仓库版本；应用自有文件（main/commands/events/app_*/project.zig/
+                \\  frontend/build.zig/配置）不动。
+                \\  --check            只报告版本差，不改文件
+                \\  --framework-root   框架仓库根（默认 ZILT_ROOT 或 exe 三层 dirname 推导）
+                \\  旧树备份：<项目>/.zilt-upgrade-backup/<旧版本>-<时间戳>/
+                \\
+            , .{});
+            return 0;
+        } else if (std.mem.startsWith(u8, a, "-")) {
+            print("zilt upgrade: unknown option '{s}'\n", .{a});
+            return 2;
+        } else {
+            target = a;
+        }
+    }
+    const tgt = target orelse {
+        print("zilt upgrade: 缺少项目目录参数（--help 查看用法）\n", .{});
+        return 2;
+    };
+    const fw = framework orelse frameworkRoot(alloc) orelse {
+        print("zilt upgrade: 无法定位框架仓库根（设 ZILT_ROOT 或 --framework-root）\n", .{});
+        return 1;
+    };
+
+    const p = upgrade.plan(tgt, fw);
+    print("zilt upgrade\n", .{});
+    {
+        var aw: Io.Writer.Allocating = .init(alloc);
+        defer aw.deinit();
+        p.describe(&aw.writer) catch return oomUp();
+        print("{s}", .{aw.written()});
+    }
+    if (p.upToDate()) {
+        print("already up to date ({s})\n", .{p.from_version orelse "?"});
+        return 0;
+    }
+    if (check_only) {
+        print("check only (use without --check to apply)\n", .{});
+        return 0;
+    }
+    const backup = upgrade.execute(p) catch |e| {
+        print("zilt upgrade: {s}\n", .{upgradeExecError(e)});
+        return 1;
+    };
+    defer alloc.free(backup);
+    print("upgraded: {s} → {s}\n", .{ p.from_version orelse "(?)", p.to_version orelse "(?)" });
+    print("backup:   {s}\n", .{backup});
+    print("next:     cd {s} && zig build（建议跑一遍 zig build test 确认应用兼容）\n", .{tgt});
+    return 0;
+}
+
+fn upgradeExecError(e: anyerror) []const u8 {
+    return switch (e) {
+        error.TargetNotVendored => "目标不是 vendored 项目（缺 src/zilt 或 src/project.zig）",
+        error.FrameworkMissing => "框架仓库根缺少 src/zilt（检查 ZILT_ROOT/--framework-root）",
+        error.TargetMissing => "升级中断：旧树备份/删除失败（目标保留原状，见 .zilt-upgrade-backup）",
+        else => @errorName(e),
+    };
+}
+
+fn oomUp() u8 {
+    print("zilt upgrade: out of memory\n", .{});
+    return 1;
 }
 
 // ---------------------------------------------------------------------------

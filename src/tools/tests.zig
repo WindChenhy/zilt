@@ -12,6 +12,10 @@ test {
     _ = @import("init.zig");
     // 测试补齐（v0.3.18 审计）：driver.zig 跨平台化（v0.2.9）后其单测未进入任何测试根
     _ = @import("driver.zig");
+    // v0.6.5：doctor 检查结果模型（纯逻辑——状态/退出码/JSON 渲染/gtk 包名切换）
+    _ = @import("doctor_report.zig");
+    // v0.6.5：upgrade 计划/vendored 集合契约（纯逻辑；执行路径由模板 E2E 覆盖）
+    _ = @import("upgrade.zig");
 
     if (builtin.os.tag == .windows) {
         _ = @import("win_env.zig");

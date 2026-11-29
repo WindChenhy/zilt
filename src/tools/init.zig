@@ -76,6 +76,7 @@ pub fn scaffold(template: []const u8, name: []const u8, dest: ?[]const u8) !void
     // "My Zilt App"/"app.myziltapp"——v0.1.17 修复）
     app_name_value = try displayNameAlloc(alloc, name);
     app_id_value = try appIdAlloc(alloc, name);
+    template_name_value = template;
     // v0.6.0b：版本占位符改从 `src/project.zig` 提取——运行时 `src/zilt/version.zig`
     // 已改为读 build options（无字面量），project.zig 是构建期 base 的唯一字面量。
     if (readFile("src/project.zig")) |pz| {
@@ -210,7 +211,8 @@ pub fn zonName(name: []const u8) [64]u8 {    var out: [64]u8 = undefined;
 }
 
 /// 递归复制。replace=true 时：.tmpl 文件做占位符替换并去掉后缀。
-fn copyTree(src: []const u8, dst: []const u8, replace: bool) !void {
+/// v0.6.5：pub——zilt upgrade 复用同一 vendored 复制实现（scaffold/upgrade 同语义）。
+pub fn copyTree(src: []const u8, dst: []const u8, replace: bool) !void {
     mkDir(dst);
     const io = toolIo();
     var dir = Io.Dir.cwd().openDir(io, src, .{ .iterate = true }) catch return error.SourceMissing;
@@ -286,6 +288,10 @@ pub fn replacePlaceholders(alloc2: std.mem.Allocator, data: []const u8) ![]u8 {
                 const checksum = std.hash.Crc32.hash(zon_name_value);
                 const fingerprint = (@as(u64, checksum) << 32) | id;
                 try out.print(alloc2, "0x{x:0>16}", .{fingerprint});
+            } else if (std.mem.eql(u8, key, "TEMPLATE")) {
+                // v0.6.5：模板名占位符（_common/README.md.tmpl 在用——此前未实现，
+                // 产出的 README 留下字面 {{TEMPLATE}}）
+                try out.appendSlice(alloc2, template_name_value);
             } else {
                 try out.appendSlice(alloc2, data[i .. end + 2]); // 未知占位符原样保留
             }
@@ -303,6 +309,8 @@ var app_name_value: []const u8 = "My Zilt App";
 var app_id_value: []const u8 = "app.myziltapp";
 var version_value: []const u8 = "0.1.0";
 var zon_name_value: []const u8 = "my_zilt_app";
+/// v0.6.5：{{TEMPLATE}} 占位符的取值（scaffold 时按所选模板填充；测试可直接置位）
+pub var template_name_value: []const u8 = "vanilla";
 
 // ---------------------------------------------------------------------------
 // 测试（zig build test-tools）
@@ -334,6 +342,19 @@ test "replacePlaceholders" {
     try testing.expect(std.mem.indexOf(u8, out, "id=app.myziltapp") != null);
     try testing.expect(std.mem.indexOf(u8, out, "v=0.1.0") != null);
     try testing.expect(std.mem.indexOf(u8, out, "keep={{X}}") != null);
+}
+
+test "v0.6.5: TEMPLATE placeholder follows the selected template" {
+    template_name_value = "vue-ts";
+    const out = try replacePlaceholders(testing.allocator, "模板：{{TEMPLATE}}");
+    defer testing.allocator.free(out);
+    try testing.expectEqualStrings("模板：vue-ts", out);
+    // 已知占位符之外仍原样保留（{{X}} 行为不变）
+    const out2 = try replacePlaceholders(testing.allocator, "keep={{UNKNOWN_X}} tpl={{TEMPLATE}}");
+    defer testing.allocator.free(out2);
+    try testing.expect(std.mem.indexOf(u8, out2, "keep={{UNKNOWN_X}}") != null);
+    try testing.expect(std.mem.indexOf(u8, out2, "tpl=vue-ts") != null);
+    template_name_value = "vanilla";
 }
 
 // ---- 文件助手 ----
