@@ -315,9 +315,12 @@ jobs:
 
       # v0.6.4：性能回归门禁（headless 层）——GUI 层由冒烟 bench 检查项覆盖。
       # ReleaseSafe 产物在打包步骤构建，此处先跑一次 ReleaseSafe 构建（缓存后 ~0s）。
+      # v0.6.4：性能回归门禁（headless 层）——GUI 层由冒烟 bench 检查项覆盖。
+      # 直接基准冒烟刚验证过的 Debug 产物（门禁校准口径；不在此步重建——
+      # ReleaseSafe 重建在 runner 上 2 分钟零输出且掩盖过真根因）。
       - name: Bench gate (headless)
         run: |
-          zig build -Doptimize=ReleaseSafe 2>&1 | tail -1 || true
+          mkdir -p .zilt-probe
           python3 scripts/bench_headless.py --exe ./zig-out/bin/zilt-app --out .zilt-probe/bench-headless.json
           node scripts/bench-gate.mjs --headless .zilt-probe/bench-headless.json --out .zilt-probe/bench-result.json
 

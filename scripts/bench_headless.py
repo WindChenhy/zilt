@@ -109,12 +109,16 @@ def main():
 
     log = tempfile.NamedTemporaryFile(prefix="zilt-bench-", suffix=".log", delete=False)
     log.close()
+    # exe 先转绝对路径：Popen 的 cwd 会切到 exe 所在目录，相对路径在 Linux 上按
+    # 新 cwd 解析 → ENOENT（CI 46251775831 实测；Windows CreateProcess 语义不同
+    # 才侥幸通过）。cwd 与 exe 统一用绝对值。
+    exe_abs = os.path.abspath(args.exe)
     proc = subprocess.Popen(
-        [args.exe],
+        [exe_abs],
         env=env,
         stdout=open(log.name, "wb"),
         stderr=subprocess.STDOUT,
-        cwd=os.path.dirname(os.path.abspath(args.exe)) or None,
+        cwd=os.path.dirname(exe_abs) or None,
     )
 
     result = {"headless": {"exe": args.exe, "port": port}}
