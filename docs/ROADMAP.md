@@ -951,5 +951,12 @@ DMG 挂载安装；更新器端到端（旧版→新版）；Keychain 单测。
   L1b 未完成前不启动 v0.6 迭代。
 - **D12（2026-11-26，取代 D11 的排期约束）**：**L1b 移出 v0.5，作为 v0.6.1 独立切片**。
   理由：默认 GTK3 是当前能力最全的栈（GTK4 变体缺托盘 / 菜单栏 / 拖出、按域清 cookie、截图待验），
-  转默认会让「对等」倒退；v0.6 的 flavors / codegen / WML / 基准与 GTK 栈无关。
+  v0.6 的 flavors / codegen / WML / 基准与 GTK 栈无关。
   v0.5 的收口判据改为「CI 全绿（含可重复性）」，随后启动 v0.6.0。
+- **D13（2026-11-29，用户拍板）**：v0.7 范围定案——①插件生态（唯一「大」缺口，主线）；
+  ②Windows ARM64 + macOS App Store（两项都做）；③H19 最小实验探针 + deepLink.parsed
+  类型化 + WebView2 离线安装。两个 ADR 级选型：插件加载机制 = **进程外**
+  （[ADR_v0.7_plugin_loading.md](ADR_v0.7_plugin_loading.md)）；插件分发 = **git-based**。
+  切片计划见 [DESIGN_v0.7_plugins.md](DESIGN_v0.7_plugins.md) §4
+  （v0.7.0 插件核心 → 0.7.1 工具链/分发 → 0.7.2 试点/文档 → 0.7.3 Windows 分发面 →
+  0.7.4 MAS）；H19 探针 advisory 不进硬门禁（R-0.7e）。
