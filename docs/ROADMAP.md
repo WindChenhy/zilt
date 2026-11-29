@@ -2,8 +2,10 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.6.3**（GTK4 布局/缩放/截图三处真实缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；2026-11-29）。
+> 当前：**v0.6.3**（**补丁版**：GTK4 布局/缩放/截图三处真实缺陷 + WebDriver create-web-view 收口 + HiDPI 自动化；2026-11-29）。
 > 上一版：**v0.6.2**（WML + codegen 类型化 + GTK4 SNI 托盘修复；tag → c9f6908，Release 已发布 zip + setup.exe）。
+> 编号约定（2026-11-29 定）：0.6.x 是**已发布版本的补丁号**，不是功能切片号；v0.6 剩余功能切片
+> 从 **v0.6.4** 起（性能/安全加固 → 0.6.4，模板/doctor/docs → 0.6.5，H19 弹性位不排期）。
 > v0.6.1：tag → b1aea06；**Release 已撤下**（GTK4 SNI 托盘 4 缺陷，Linux 产物请用 0.6.2），tag 仅作历史标记。
 > 上一 tag：v0.6.0 → 370cf39（CI run **46120751655** 全绿；GitHub Release 已发布 zip + setup.exe）。
 > 上一版：v0.5.11（tag v0.5.11 → a20483c，2026-11-27；CI run **46032448049** 全绿）。
@@ -202,6 +204,12 @@ GTK4 后端三个**长期存在**的真实缺陷（1x 下也复现，只是此�
   `killChild` 对已回收子进程幂等（0.17 `Child.kill` 会置空 id，再 wait 会 panic）。
 - 验证：Linux 1x 冒烟 **96/96 全过**（含新截图断言）；HiDPI gnome/kde 双 PASS；
   SNI 探针 7 项 PASS；driver 4/4。
+
+> **为什么是 0.6.3（编号决策）**：0.6.2 已 tag + Release，不可回改；`flavor_merge.validateSemver`
+> 只接受恰好三段（`0.6.2.1` 判非法），`0.6.2-1` 是 pre-release（语义低于 0.6.2）——对已发布版本
+> 做修复，唯一合法号就是 0.6.3。此前 ROADMAP / spec 里**从未**把 0.6.3 指派给功能切片
+> （仅 create-web-view 记过「v0.6.x 排期」），因此不存在既有内容被延后；本版起把编号约定写死，
+> v0.6 剩余功能切片顺位为 **0.6.4（性能/安全加固）/ 0.6.5（模板·doctor·docs）**。
 
 ## 0. 差距分析结论
 

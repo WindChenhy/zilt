@@ -6,12 +6,14 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.6.3（2026-11-29，GTK4 真机问题收口 + WebDriver/HiDPI 自动化）** ——
+**当前状态：v0.6.3（2026-11-29，补丁版：GTK4 真机问题收口 + WebDriver/HiDPI 自动化）** ——
 WSL2 Ubuntu 24.04 上按 GNOME/KDE 缩放 profile 验证时抓出 GTK4 后端三个真实缺陷并修复：
 内容区缺 `vexpand` 导致 WebView 高度恒为 0、`setSize` 未按 scale 换算（2x 下少一半）、
 截图 GBytes 提前释放导致整串 `0xAA`（`screenshot` 断言改为校验 PNG 签名）；
 `create-web-view` 收口（automation 视图 + `is-controlled-by-automation` 构造属性，
 driver 4/4，CI 转硬门禁）；新增 `scripts/linux/dev-hidpi-e2e.sh`（GNOME/KDE profile）。
+> 编号约定：`0.6.x` 是补丁号，不是功能切片号；v0.6 剩余功能切片从 **0.6.4** 起
+> （性能/安全加固 → 0.6.4，模板/doctor/docs → 0.6.5）。
 v0.6.2（2026-11-28，WML + codegen 类型化）—— 声明式 HTML 绑定
 （`data-zilt-event/window/target-window/openurl/confirm`，委托 click、默认 opt-in，
 规格见 [docs/WML.md](docs/WML.md)）＋ 绑定 codegen：`ZiltWmlApi` / 窗口动作联合 /
