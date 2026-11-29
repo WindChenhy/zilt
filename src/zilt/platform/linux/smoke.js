@@ -1472,12 +1472,19 @@ function runSecondWindowProbe() {
     try {
       // 先定到一个已知逻辑尺寸并确保可见（前面的窗口检查可能 hide 过主窗口；
       // 隐藏时 CSS 视口高度为 0，断言会假红）
-      await Z().window.show();
-      await Z().window.setSize(640, 480);
+      // 每一步都限时：CI 上 2x + 无合成器时 WebKit 快照可能永不返回，
+      // 没有超时会把整个步骤拖到 240s 且日志里什么都没有（run 46229858911）。
+      const withTimeout = (p, ms, what) =>
+        Promise.race([
+          p,
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout ' + what)), ms)),
+        ]);
+      await withTimeout(Z().window.show(), 8000, 'show');
+      await withTimeout(Z().window.setSize(640, 480), 8000, 'setSize');
       await wait(300);
       const dpr = window.devicePixelRatio;
-      const st = await Z().window.state();
-      const shot = await Z().webview.captureScreenshot({ format: 'png' });
+      const st = await withTimeout(Z().window.state(), 8000, 'state');
+      const shot = await withTimeout(Z().webview.captureScreenshot({ format: 'png' }), 15000, 'screenshot');
       const b64 = String(shot).split(',')[1] || '';
       const bin = atob(b64);
       const u32 = (o) =>

@@ -19,7 +19,7 @@ set -uo pipefail
 WHICH="${1:-all}"
 APP="${2:-./zig-out/bin/zilt-app}"
 EXPECT_DPR="${ZILT_HIDPI_DPR:-2}"
-DISPLAY_NUM="${ZILT_HIDPI_DISPLAY:-:98}"
+DISPLAY_NUM="${ZILT_HIDPI_DISPLAY:-:97}"
 
 command -v Xvfb >/dev/null 2>&1 || { echo "SKIP: 缺少 Xvfb"; exit 3; }
 command -v openbox >/dev/null 2>&1 || { echo "SKIP: 缺少 openbox"; exit 3; }
@@ -35,12 +35,14 @@ cleanup() {
 trap cleanup EXIT
 
 export DISPLAY="$DISPLAY_NUM"
-if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
-  # 2x 下 900x640 逻辑窗口 = 1800x1280 物理像素，屏幕要装得下
-  Xvfb "$DISPLAY" -screen 0 2400x1800x24 >/dev/null 2>&1 &
-  XVFB_PID=$!
-  for _ in $(seq 1 50); do xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 && break; sleep 0.1; done
-fi
+# 不复用别的步骤留下的 display：WebDriver E2E 的 Xvfb 是 1280x800，
+# 2x 下窗口（1280x960 物理）装不下，布局/快照会挂住（CI 46229858911 两个 profile 均 124）。
+pkill -f "Xvfb ${DISPLAY}" 2>/dev/null || true
+sleep 0.3
+rm -f "/tmp/.X${DISPLAY#:}-lock" 2>/dev/null || true
+Xvfb "$DISPLAY" -screen 0 2400x1800x24 >/dev/null 2>&1 &
+XVFB_PID=$!
+for _ in $(seq 1 50); do xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 && break; sleep 0.1; done
 openbox >/dev/null 2>&1 &
 OB_PID=$!
 sleep 0.5
