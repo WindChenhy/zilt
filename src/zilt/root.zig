@@ -86,6 +86,9 @@ test {
         _ = @import("platform/linux/sysinfo_linux.zig");
         _ = @import("platform/linux/window_state.zig");
     }
+    // v0.7.0：插件 manifest（纯逻辑——解析/校验/ACL 装载层）+ 宿主协议纯逻辑
+    _ = @import("plugin_manifest.zig");
+    _ = @import("plugin_host.zig");
     _ = @import("security.zig");
     _ = @import("asset_routes.zig");
     _ = @import("builtin.zig");
