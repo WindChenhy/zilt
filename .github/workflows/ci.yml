@@ -431,9 +431,10 @@ jobs:
           test -f /tmp/zilt-ts-e2e/frontend/tsconfig.json
           grep -q "vue-tsc" /tmp/zilt-ts-e2e/frontend/package.json
           # upgrade 往返：目标伪装旧版本 → --check 报告差异 → 升级 → vendored 与框架一致、
-          # 应用自有 project.zig 不动
+          # 应用自有 project.zig 不动（zilt 输出走 stderr——管道前必须 2>&1，
+          # 46257689631 实测 stdout 空输入 grep 失败）
           sed -i 's/pub const version = "[^"]*"/pub const version = "0.0.1"/' /tmp/zilt-ts-e2e/src/project.zig
-          ZILT_ROOT="$PWD" ./zig-out/bin/zilt upgrade /tmp/zilt-ts-e2e --check | grep -q "0.0.1 → "
+          ZILT_ROOT="$PWD" ./zig-out/bin/zilt upgrade /tmp/zilt-ts-e2e --check 2>&1 | grep -q "0.0.1 → "
           ZILT_ROOT="$PWD" ./zig-out/bin/zilt upgrade /tmp/zilt-ts-e2e
           grep -q 'pub const version = "0.0.1"' /tmp/zilt-ts-e2e/src/project.zig
           diff -r src/zilt /tmp/zilt-ts-e2e/src/zilt --exclude '*.zig-cache' > /dev/null
