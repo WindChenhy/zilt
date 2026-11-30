@@ -1420,7 +1420,7 @@ function runSecondWindowProbe() {
       width: 320, height: 200, label: 'v04-probe-' + Date.now(),
     });
     let st = null;
-    for (let i = 0; i < 20 && pw && pw.id; i++) {
+    for (let i = 0; i < 40 && pw && pw.id; i++) {
       st = await Z().window.state(pw.id);
       if (st && st.physical_size && st.physical_size.width > 0) break;
       await wait(50);
