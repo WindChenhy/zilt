@@ -597,7 +597,11 @@ pub fn generateMasPackageScript(alloc: std.mem.Allocator, opts: MasPackageOption
         \\APP_IDENTITY="${{ZILT_MAS_APP_IDENTITY:--}}"
         \\INSTALLER_IDENTITY="${{ZILT_MAS_INSTALLER_IDENTITY:--}}"
         \\# MAS 不走 hardened runtime；仅 App Sandbox entitlements。
-        \\codesign --force --entitlements {s} --sign "$APP_IDENTITY" {s}
+        \\if [ "$APP_IDENTITY" = "-" ]; then
+        \\  echo "warning: ZILT_MAS_APP_IDENTITY 未设置——跳过 codesign（未签名 pkg 仅本地/CI 校验）"
+        \\else
+        \\  codesign --force --entitlements {s} --sign "$APP_IDENTITY" {s}
+        \\fi
         \\if [ "$INSTALLER_IDENTITY" = "-" ]; then
         \\  echo "warning: ZILT_MAS_INSTALLER_IDENTITY 未设置——生成未签名 pkg（仅本地/CI 校验）"
         \\  productbuild --component {s} /Applications {s}
