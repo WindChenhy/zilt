@@ -73,7 +73,9 @@ jobs:
           screencapture -x shot.png 2>> smoke.log || true
           # 锁文件权限位：mode 传错时这里是随机值，后续 open 会 EACCES
           ls -l "$HOME/Library/Application Support/app.zilt" || true
-          if ! wait "$pid"; then
+          wait "$pid"; app_code=$?
+          echo "zilt-app exit=$app_code"
+          if [ "$app_code" -ne 0 ]; then
             echo "::error::zilt-app exited non-zero（见 smoke.log）"
             cat smoke.log
             exit 1

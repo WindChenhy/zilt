@@ -153,7 +153,9 @@ fn Backend(comptime config: Config) type {
                 return;
             }
             try inst.smokeLoop();
+            log.print("[macos] smoke cleanup start", .{});
             inst.stopPlugins();
+            log.print("[macos] smoke cleanup done", .{});
         }
 
         // ------------------------------------------------------------------

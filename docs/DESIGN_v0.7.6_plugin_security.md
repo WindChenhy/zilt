@@ -42,7 +42,8 @@
 ### 1.2 `zilt/http`
 - 仅 `http`/`https`；URL 必须匹配 manifest `permissions.http` 任一 glob（授权前先做 scheme/长度校验）。
 - 方法 GET/POST/PUT/PATCH/DELETE/HEAD；请求头/体大小与响应大小上限（8 MiB）。
-- 传输：平台同步 fetch 回调（Windows WinHTTP / Linux libsoup3 / macOS NSURLSession）；
+- 传输：平台同步 fetch 回调（Windows WinHTTP / Linux libsoup3 / macOS NSURLConnection
+  同步请求——不依赖手写 block；NSURLSession + 信号量留后续）；
   全部失败返回结构化错误，不把宿主异常抛给插件。
 - **v0.7.6 限制（文档化）**：同步执行占用插件 reader 线程，http 超时上限 15s；
   异步/流式留后续。HTTP 代理不继承应用的系统代理/自定义证书配置。
@@ -89,6 +90,7 @@
   守规插件；恶意插件需 OS 级沙箱（不在本切片）。威胁模型必须写明，不得宣称“已隔离”。
 - **R-0.7.6b reader 线程阻塞**：http 同步执行期间后续 MCP 响应延迟；15s 上限 + 文档，
   异步化列 v0.7.7 候选。
-- **R-0.7.6c macOS 同步 HTTP**：NSURLSession 需信号量桥接；失败降级结构化错误，不崩宿主。
+- **R-0.7.6c macOS 同步 HTTP**：NSURLConnection 同步请求（deprecated 但无 block 依赖）；
+  失败降级结构化错误，不崩宿主；NSURLSession/异步化留后续。
 - **R-0.7.6d 事件风暴**：宿主事件全量转发可能放大开销；仅 `subscribes` 命中项 + 现有
   `onHostEvent` 的 fire-and-forget 语义，必要时后续加节流。

@@ -44,7 +44,7 @@ bash scripts/macos/bundle-mas.sh
 | fs 写（任意路径） | ✅ | ⚠️ 仅用户选择/下载目录 | `downloads_folder` 可选开启 |
 | `shell.openUrl` / `openPath` / `reveal` | ✅ | ✅ | NSWorkspace；reveal 受 TCC 提示 |
 | `shell.spawn`（任意子进程） | ✅ | ❌ | Sandbox 禁止；文档化限制（v0.7.x 不提供降级路径） |
-| 插件（进程外 MCP 子进程） | — | ❌ | macOS 后端尚未接插件宿主；MAS 下不可实现（子进程携带 `inherit` 也需同 Team 签名） |
+| 插件（进程外 MCP 子进程） | ✅（v0.7.6 起） | ❌ | 非 MAS 已接插件宿主；MAS 沙箱下不可实现（子进程携带 `inherit` 也需同 Team 签名） |
 | 更新器（下载 + 替换 .app） | ✅ | ❌ | MAS 必须走 App Store 更新；自更新器在沙箱内不可写应用束 |
 | 本地 HTTP 服务器（如启用） | ✅ | ⚠️ | 需追加 `network.server`；默认关闭 |
 | 全局快捷键 | ✅ | ⚠️ | 受 Accessibility 授权影响，与沙箱无关 |
@@ -81,5 +81,6 @@ MAS 不启用 hardened runtime 的 `cs.allow-jit` / `cs.allow-unsigned-executabl
 
 - 沙箱内的绝对路径 fs scope 需要应用改用“用户选择”语义（`dialog`/拖放获取路径）；
   v0.7.4 只交付矩阵与打包路径，不自动改写应用配置。
-- macOS 后端暂无插件宿主；即使未来接入，MAS 下插件子进程也不可运行。
+- 非 MAS 的 macOS 后端已在 v0.7.6 接入插件宿主；MAS 沙箱下插件子进程仍不可运行
+  （应用需在 MAS 变体关闭 `Config.plugins`）。
 - CI 的 macOS 产物为未签名 pkg（无 Apple 证书 secrets）；签名/上传由用户侧完成。

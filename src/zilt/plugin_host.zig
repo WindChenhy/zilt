@@ -427,8 +427,10 @@ pub const Host = struct {
                 t.join();
                 inst.reader_thread = null;
             }
-            for (inst.lines.items) |l| self.alloc.free(l);
-            inst.lines.deinit(self.alloc);
+            // 行缓冲由 readerMain 的 page_allocator 分配（queueLine 同款）——
+            // 必须用同一分配器释放（macOS c_allocator 释放 mmap 指针会 abort）
+            for (inst.lines.items) |l| std.heap.page_allocator.free(l);
+            inst.lines.deinit(std.heap.page_allocator);
         }
         self.instances.deinit(self.alloc);
     }
