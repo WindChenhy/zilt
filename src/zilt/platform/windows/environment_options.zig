@@ -10,6 +10,9 @@ const environment = @import("../../environment.zig");
 const custom_scheme = @import("custom_scheme.zig");
 
 pub const IID_ICoreWebView2EnvironmentOptions: com.GUID = .parse("{2FDE08A8-1E9A-4766-8C05-95A9CEB9D1C5}");
+/// v0.7.3 H19：WebExtensions 开关（`AreBrowserExtensionsEnabled`）。
+/// IID 取自 WebView2 1.0.2210+ 稳定接口（实验探针，advisory）。
+pub const IID_ICoreWebView2EnvironmentOptions6: com.GUID = .parse("{57D29CC3-C84F-42A0-B0E2-EFFBD5E179DE}");
 /// CORE_WEBVIEW_TARGET_PRODUCT_VERSION in the matching official helper header.
 pub const target_compatible_browser_version = "156.0.4314.35";
 const E_OUTOFMEMORY: com.HRESULT = @bitCast(@as(u32, 0x8007000E));
@@ -94,6 +97,9 @@ pub const EnvironmentOptions = extern struct {
     allow_sso: win32.BOOL = 0,
     /// v0.3.2：Options4 分片（QI 懒创建；生命周期由 owner 引用计数保证）
     opts4: ?*custom_scheme.Options4Part = null,
+    /// v0.7.3 H19：WebExtensions 开关（Options6 分片懒创建）
+    opts6: ?*Options6Part = null,
+    browser_extensions: win32.BOOL = 0,
 
     pub const VTable = extern struct {
         QueryInterface: *const fn (*EnvironmentOptions, *const com.GUID, ?*?*anyopaque) callconv(.winapi) com.HRESULT,
@@ -145,6 +151,19 @@ pub const EnvironmentOptions = extern struct {
     /// SetCustomSchemeRegistrations`）。懒创建 Options4 分片（聚合语义：分片的
     /// 引用计数/查询都委托本对象），注册对象引用归本对象持有，随最后一个引用
     /// 一起释放。注册名与允许来源在此处校验（非法即报错，避免带病进环境创建）。
+    /// v0.7.3 H19：启用 WebExtensions（须在创建环境前设置；运行时 QI Options6 读取）。
+    pub fn setBrowserExtensionsEnabled(self: *EnvironmentOptions, enabled: bool) void {
+        self.browser_extensions = if (enabled) 1 else 0;
+    }
+
+    fn ensureOptions6(self: *EnvironmentOptions, alloc: std.mem.Allocator) !*Options6Part {
+        if (self.opts6) |part| return part;
+        const part = try alloc.create(Options6Part);
+        part.* = .{ .owner = self };
+        self.opts6 = part;
+        return part;
+    }
+
     pub fn setCustomSchemes(
         self: *EnvironmentOptions,
         alloc: std.mem.Allocator,
@@ -228,6 +247,13 @@ pub const EnvironmentOptions = extern struct {
             result.* = part;
             return com.S_OK;
         }
+        // v0.7.3 H19：WebExtensions 开关（Options6 分片）
+        if (iid.eql(IID_ICoreWebView2EnvironmentOptions6)) {
+            const part = self.ensureOptions6(self.allocator()) catch return E_OUTOFMEMORY;
+            _ = addRef(self);
+            result.* = part;
+            return com.S_OK;
+        }
         return com.E_NOINTERFACE;
     }
     fn addRef(self: *EnvironmentOptions) callconv(.winapi) u32 {
@@ -243,6 +269,10 @@ pub const EnvironmentOptions = extern struct {
                 if (part.registrations_len > 0) alloc.free(part.registrations_ptr[0..part.registrations_len]);
                 alloc.destroy(part);
                 self.opts4 = null;
+            }
+            if (self.opts6) |part| {
+                alloc.destroy(part);
+                self.opts6 = null;
             }
             // （len=0 时列表无分配，free 跳过）
             if (self.arguments) |s| alloc.free(std.mem.span(s));
@@ -296,6 +326,51 @@ pub const EnvironmentOptions = extern struct {
     }
     fn putSso(self: *EnvironmentOptions, value: win32.BOOL) callconv(.winapi) com.HRESULT {
         self.allow_sso = value;
+        return com.S_OK;
+    }
+};
+
+/// v0.7.3 H19：`ICoreWebView2EnvironmentOptions6` 聚合分片。
+/// 只把 `AreBrowserExtensionsEnabled` 暴露给运行时；身份/引用计数委托 owner。
+pub const Options6Part = extern struct {
+    lpVtbl: *const VTable = &vtable,
+    owner: *EnvironmentOptions,
+    pub const VTable = extern struct {
+        QueryInterface: *const fn (*Options6Part, *const com.GUID, ?*?*anyopaque) callconv(.winapi) com.HRESULT,
+        AddRef: *const fn (*Options6Part) callconv(.winapi) u32,
+        Release: *const fn (*Options6Part) callconv(.winapi) u32,
+        get_AreBrowserExtensionsEnabled: *const fn (*Options6Part, ?*win32.BOOL) callconv(.winapi) com.HRESULT,
+        put_AreBrowserExtensionsEnabled: *const fn (*Options6Part, win32.BOOL) callconv(.winapi) com.HRESULT,
+    };
+    const vtable: VTable = .{
+        .QueryInterface = queryInterface,
+        .AddRef = addRef,
+        .Release = release,
+        .get_AreBrowserExtensionsEnabled = getEnabled,
+        .put_AreBrowserExtensionsEnabled = putEnabled,
+    };
+    fn queryInterface(self: *Options6Part, iid: *const com.GUID, out: ?*?*anyopaque) callconv(.winapi) com.HRESULT {
+        const result = out orelse return com.E_POINTER;
+        result.* = null;
+        if (iid.eql(IID_ICoreWebView2EnvironmentOptions6) or iid.eql(com.IID_IUnknown)) {
+            result.* = self;
+            _ = self.owner.lpVtbl.AddRef(self.owner);
+            return com.S_OK;
+        }
+        return com.E_NOINTERFACE;
+    }
+    fn addRef(self: *Options6Part) callconv(.winapi) u32 {
+        return self.owner.lpVtbl.AddRef(self.owner);
+    }
+    fn release(self: *Options6Part) callconv(.winapi) u32 {
+        return self.owner.lpVtbl.Release(self.owner);
+    }
+    fn getEnabled(self: *Options6Part, out: ?*win32.BOOL) callconv(.winapi) com.HRESULT {
+        (out orelse return com.E_POINTER).* = self.owner.browser_extensions;
+        return com.S_OK;
+    }
+    fn putEnabled(self: *Options6Part, value: win32.BOOL) callconv(.winapi) com.HRESULT {
+        self.owner.browser_extensions = value;
         return com.S_OK;
     }
 };
@@ -405,6 +480,39 @@ test "COM QueryInterface identity and reference lifetime" {
     try std.testing.expectEqual(@as(u32, 2), vt.AddRef(obj));
     try std.testing.expectEqual(@as(u32, 1), vt.Release(obj));
     try std.testing.expectEqual(@as(u32, 0), vt.Release(obj));
+}
+
+test "v0.7.3 H19: Options6 WebExtensions 开关 QI 往返 + 聚合引用" {
+    const obj = try EnvironmentOptions.create(std.testing.allocator, .{});
+    defer obj.dropRef();
+    var out: ?*anyopaque = null;
+    try std.testing.expectEqual(com.S_OK, obj.lpVtbl.QueryInterface(obj, &IID_ICoreWebView2EnvironmentOptions6, &out));
+    const part: *Options6Part = @ptrCast(@alignCast(out.?));
+    var enabled: win32.BOOL = -1;
+    try std.testing.expectEqual(com.S_OK, part.lpVtbl.get_AreBrowserExtensionsEnabled(part, &enabled));
+    try std.testing.expectEqual(@as(win32.BOOL, 0), enabled); // 默认关闭
+    obj.setBrowserExtensionsEnabled(true);
+    try std.testing.expectEqual(com.S_OK, part.lpVtbl.get_AreBrowserExtensionsEnabled(part, &enabled));
+    try std.testing.expectEqual(@as(win32.BOOL, 1), enabled);
+    try std.testing.expectEqual(com.S_OK, part.lpVtbl.put_AreBrowserExtensionsEnabled(part, 0));
+    try std.testing.expectEqual(com.S_OK, part.lpVtbl.get_AreBrowserExtensionsEnabled(part, &enabled));
+    try std.testing.expectEqual(@as(win32.BOOL, 0), enabled);
+    try std.testing.expectEqual(com.E_POINTER, part.lpVtbl.get_AreBrowserExtensionsEnabled(part, null));
+    // 分片身份：Options6 / IUnknown 命中，其他 IID 拒绝
+    var again: ?*anyopaque = null;
+    try std.testing.expectEqual(com.S_OK, part.lpVtbl.QueryInterface(part, &IID_ICoreWebView2EnvironmentOptions6, &again));
+    try std.testing.expect(again.? == @as(*anyopaque, @ptrCast(part)));
+    _ = part.lpVtbl.Release(part); // QI 引用（计数在 owner）
+    var iunknown: ?*anyopaque = null;
+    try std.testing.expectEqual(com.S_OK, part.lpVtbl.QueryInterface(part, &com.IID_IUnknown, &iunknown));
+    _ = part.lpVtbl.Release(part);
+    const unsupported: com.GUID = .{ .data1 = 0, .data2 = 0, .data3 = 0, .data4 = @splat(0) };
+    try std.testing.expectEqual(com.E_NOINTERFACE, part.lpVtbl.QueryInterface(part, &unsupported, &again));
+    try std.testing.expect(again == null);
+    try std.testing.expect(obj.opts6 != null);
+    try std.testing.expectEqual(@as(u32, 2), obj.refs); // caller + 初始 QI
+    _ = part.lpVtbl.Release(part); // 归还初始 QI 引用；defer dropRef 释放最后一个
+    try std.testing.expectEqual(@as(u32, 1), obj.refs);
 }
 
 fn createWithFailures(alloc: std.mem.Allocator) !void {

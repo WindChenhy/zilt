@@ -19,6 +19,7 @@ const com = @import("com.zig");
 const win32 = @import("win32.zig");
 const wv2 = @import("webview2.zig");
 const loader = @import("loader.zig");
+const web_extensions = @import("web_extensions.zig"); // v0.7.3 H19（advisory）
 const tray_mod = @import("tray.zig");
 const toast_mod = @import("toast.zig");
 const patch = @import("../../patch.zig");
@@ -343,10 +344,15 @@ pub fn run(comptime config: Config) !void {
         eo.additional_browser_arguments = browser_args;
         log.print("[env] ZILT_WEBVIEW2_ARGS={s}", .{browser_args});
     }
+    // v0.7.3 H19：WebExtensions 实验探针（advisory；ZILT_WEBEXT_PROBE=1）
+    const webext_probe = if (win32.getEnvUtf8(alloc, "ZILT_WEBEXT_PROBE")) |v| blk: {
+        defer alloc.free(v);
+        break :blk v.len > 0 and v[0] == '1';
+    } else false;
     // v0.3.2：真 scheme 注册需要 options 对象（EnvironmentOptions4）
     const need_env_opts = eo.language != null or eo.proxy_server != null or eo.additional_browser_arguments != null or
         eo.channel != .evergreen or eo.browser_directory != null or !eo.background_throttling or
-        config.protocols.len > 0;
+        config.protocols.len > 0 or webext_probe;
     if (need_env_opts) {
         env_opts = env_options.EnvironmentOptions.create(alloc, eo) catch |err| blk: {
             log.print("[env] environment options unavailable: {s}", .{@errorName(err)});
@@ -360,6 +366,10 @@ pub fn run(comptime config: Config) !void {
         // v0.3.2：真 scheme 注册（`media://localhost/…`）；老运行时 QI 失败仅日志，
         // 路径式 `/__proto/<name>/` 仍然可用。
         if (env_opts) |opts_ptr| {
+            if (webext_probe) {
+                opts_ptr.setBrowserExtensionsEnabled(true);
+                log.print("[webext] probe: AreBrowserExtensionsEnabled=true", .{});
+            }
             if (config.protocols.len > 0) {
                 const iso_extra: []const []const u8 = if (config.isolation != null) &.{"ziltiso"} else &.{};
                 opts_ptr.setCustomSchemes(alloc, config.protocols, originOf(config.url), iso_extra) catch |err| {
@@ -2220,6 +2230,16 @@ fn Backend(comptime config: Config) type {
                 log.print("[webview] driver attached (devtools={}, downloads={}, new_window={s}, recover={})", .{
                     wv_opts.settings.devtools, wv_opts.downloads.enabled, @tagName(wv_opts.new_window), wv_opts.recover_renderer,
                 });
+                // v0.7.3 H19：WebExtensions 实验探针（advisory，失败只日志）
+                if (win32.getEnvUtf8(self.allocator, "ZILT_WEBEXT_PROBE")) |probe_env| {
+                    defer self.allocator.free(probe_env);
+                    if (probe_env.len > 0 and probe_env[0] == '1') {
+                        const path_env = win32.getEnvUtf8(self.allocator, "ZILT_WEBEXT_PATH");
+                        defer if (path_env) |p| self.allocator.free(p);
+                        const ext_path: ?[]const u8 = if (path_env) |p| (if (p.len > 0) p else null) else null;
+                        _ = web_extensions.probe(self.allocator, webview, ext_path);
+                    }
+                }
             } else |err| {
                 log.print("[webview] driver unavailable: {s} (legacy handlers remain)", .{@errorName(err)});
             }
@@ -4722,11 +4742,33 @@ fn Backend(comptime config: Config) type {
         /// WebMessageReceived 回调内同步调用会重入（与 v0.1.17 ExecuteScript
         /// 实测同款陷阱）→ WM_ZILT_BINARY marshal 到消息循环再执行。
         /// v0.7.0：Context.plugin_fn 垫片——backend → self.plugins 的路由。
+        /// UI 线程回调内**不做**子进程管道 I/O（v0.3.6 SharedBuffer 同款教训——
+        /// WebMessageReceived 回调里阻塞式 spawn/pipe 实测挂死）：marshal 到工作
+        /// 线程执行，UI 线程仅阻塞等结果（JS 侧本就是 await 语义）。
         fn pluginRouteDispatch(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
             _ = window_id;
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
             const h = self.plugins orelse return null;
-            return h.invoke(alloc, method, args_json);
+            const Job = struct {
+                h: *plugin_host.Host,
+                alloc: std.mem.Allocator,
+                method: []const u8,
+                args_json: []const u8,
+                result: ?[]u8 = null,
+                err: ?anyerror = null,
+                fn run(j: *@This()) void {
+                    if (j.h.invoke(j.alloc, j.method, j.args_json)) |r| {
+                        j.result = r;
+                    } else |e| {
+                        j.err = e;
+                    }
+                }
+            };
+            var job = Job{ .h = h, .alloc = alloc, .method = method, .args_json = args_json };
+            var t = std.Thread.spawn(.{}, Job.run, .{&job}) catch return error.OutOfMemory;
+            t.join();
+            if (job.err) |e| return e;
+            return job.result;
         }
 
         fn postBinaryFromBackend(backend_ptr: *anyopaque, window_id: u32, bytes: []const u8, additional_json: []const u8) anyerror!void {
