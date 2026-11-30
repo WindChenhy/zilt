@@ -169,7 +169,8 @@ pub fn generateTs(comptime Commands: type, comptime Events: type) []const u8 {
             .{ .name = "hotkey", .ts = "{ id: string }" },
             .{ .name = "trayMenu", .ts = "{ id: string }" },
             .{ .name = "dropFiles", .ts = "{ files: string[] }" },
-            .{ .name = "deepLink", .ts = "{ url?: string; files: string[] }" },
+            // v0.7.3：parsed 与 launch_args.toJson 逐字段对齐（H20 解析器）
+            .{ .name = "deepLink", .ts = "{ url?: string; files: string[]; parsed?: { positional: string[]; flags: { key: string; value: string | null }[]; subcommand: string | null } }" },
             .{ .name = "windowMoved", .ts = "{ id: number; x: number; y: number }" },
             .{ .name = "windowResized", .ts = "{ id: number; width: number; height: number }" },
             .{ .name = "windowFocus", .ts = "{ id: number }" },
@@ -505,7 +506,7 @@ test "v0.3.8 C3: generateTs 命名参数形态 + 事件表" {
     // 内置事件（v0.1.6）
     try testing.expect(std.mem.indexOf(u8, ts, "\"menu\": { id: string },") != null);
     try testing.expect(std.mem.indexOf(u8, ts, "\"dropFiles\": { files: string[] },") != null);
-    try testing.expect(std.mem.indexOf(u8, ts, "\"deepLink\": { url?: string; files: string[] },") != null);
+    try testing.expect(std.mem.indexOf(u8, ts, "\"deepLink\": { url?: string; files: string[]; parsed?: { positional: string[]; flags: { key: string; value: string | null }[]; subcommand: string | null } },") != null);
     try testing.expect(std.mem.indexOf(u8, ts, "\"__reload\": null,") != null);
 }
 
@@ -553,7 +554,7 @@ test "v0.3.8 C3: 命名形态边界（可选全在尾部 / jsonName 映射 / 空
 
 test "v0.3.8 C3: 非法标识符/必填跟在可选后 → 回退对象形态" {
     const Bad = struct {
-        pub fn f(_: ipc.Context, args: struct { @"class": []const u8 }) !void {
+        pub fn f(_: ipc.Context, args: struct { class: []const u8 }) !void {
             _ = args;
         }
     };

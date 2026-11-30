@@ -213,6 +213,11 @@ fn cmdAdd(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     };
 
     const io = toolIo();
+    // v0.7.3：默认 plugins/ 可能不存在；git clone 不会为临时目标创建父目录。
+    Io.Dir.cwd().createDirPath(io, dest_root) catch |err| {
+        print("zilt add: 创建目录 '{s}' 失败：{s}\n", .{ dest_root, @errorName(err) });
+        return 1;
+    };
     // 先 clone 到临时目录读 manifest.name → 再落到 plugins/<name>
     const tmp = std.fmt.allocPrint(alloc, "{s}/.zilt-add-tmp", .{dest_root}) catch return 1;
     defer {
