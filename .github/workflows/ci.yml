@@ -454,10 +454,11 @@ jobs:
           cd /tmp/zilt-plugin-e2e && git init -q . && git add -A
           git -c user.email=ci@zilt -c user.name=ci commit -qm init
           mkdir /tmp/zilt-add-e2e && cd /tmp/zilt-add-e2e
+          # --dir=. → 落位 ./<name>（默认 plugins/ 需目标父目录已存在；v0.7.3 补 makePath）
           ZILT_ROOT="$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin add /tmp/zilt-plugin-e2e --dir=. 2>&1 | grep -q "已安装"
-          test -f plugins/ci-plugin/zilt-plugin.json
-          grep -q '"name": "ci-plugin"' plugins/ci-plugin/zilt-plugin.json
-          "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin check plugins/ci-plugin 2>&1 | grep -q "all passed"
+          test -f ci-plugin/zilt-plugin.json
+          grep -q '"name": "ci-plugin"' ci-plugin/zilt-plugin.json
+          "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin check ci-plugin 2>&1 | grep -q "all passed"
           echo "plugin toolchain E2E PASS"
 
       - name: Packaging (deb / AppDir / squashfs / flatpak / rpm spec)
