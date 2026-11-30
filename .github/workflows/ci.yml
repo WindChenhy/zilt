@@ -444,18 +444,20 @@ jobs:
       # v0.7.1：插件工具链 E2E（new → check → 协议回环 → add git-based → 安装校验）
       - name: Plugin toolchain E2E
         run: |
+          # 注意：zilt CLI 输出走 stderr（std.debug.print）——管道前必须 2>&1，
+          # 否则 grep 读到空 stdout 恒失败（v0.7.1 首跑取证）。
           ./zig-out/bin/zilt plugin new ci-plugin --dir=/tmp/zilt-plugin-e2e
-          ./zig-out/bin/zilt plugin check /tmp/zilt-plugin-e2e | grep -q "all passed"
+          ./zig-out/bin/zilt plugin check /tmp/zilt-plugin-e2e 2>&1 | grep -q "all passed"
           # 生成的 Node 插件协议回环（initialize/tools-list/tools-call）
           printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hello","arguments":{"name":"zilt"}}}\n' | node /tmp/zilt-plugin-e2e/bin/demo2.mjs | grep -q 'hello'
           # add：本地 git 仓库（无网络）→ clone → 落位 → 权限注入提示
           cd /tmp/zilt-plugin-e2e && git init -q . && git add -A
           git -c user.email=ci@zilt -c user.name=ci commit -qm init
           mkdir /tmp/zilt-add-e2e && cd /tmp/zilt-add-e2e
-          ZILT_ROOT="$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin add /tmp/zilt-plugin-e2e --dir=. | grep -q "已安装"
+          ZILT_ROOT="$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin add /tmp/zilt-plugin-e2e --dir=. 2>&1 | grep -q "已安装"
           test -f plugins/ci-plugin/zilt-plugin.json
           grep -q '"name": "ci-plugin"' plugins/ci-plugin/zilt-plugin.json
-          "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin check plugins/ci-plugin | grep -q "all passed"
+          "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin check plugins/ci-plugin 2>&1 | grep -q "all passed"
           echo "plugin toolchain E2E PASS"
 
       - name: Packaging (deb / AppDir / squashfs / flatpak / rpm spec)
