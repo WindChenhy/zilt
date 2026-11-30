@@ -169,7 +169,7 @@ pub const ICoreWebView2Environment10 = extern struct {
     }
 
     pub fn release(self: *ICoreWebView2Environment10) void {
-        const f: *const fn (*ICoreWebView2Environment10) callconv(.c) u32 = @ptrCast(self.lpVtbl.base[2] orelse return);
+        const f: *const fn (*ICoreWebView2Environment10) callconv(.c) u32 = @ptrCast(@alignCast(self.lpVtbl.base[2] orelse return));
         _ = f(self);
     }
 
@@ -222,7 +222,7 @@ pub const ICoreWebView2Environment12 = extern struct {
     }
 
     pub fn release(self: *ICoreWebView2Environment12) void {
-        const f: *const fn (*ICoreWebView2Environment12) callconv(.c) u32 = @ptrCast(self.lpVtbl.base[2] orelse return);
+        const f: *const fn (*ICoreWebView2Environment12) callconv(.c) u32 = @ptrCast(@alignCast(self.lpVtbl.base[2] orelse return));
         _ = f(self);
     }
 
@@ -282,7 +282,7 @@ pub const ICoreWebView2_17 = extern struct {
     }
 
     pub fn release(self: *ICoreWebView2_17) void {
-        const f: *const fn (*ICoreWebView2_17) callconv(.c) u32 = @ptrCast(self.lpVtbl.base[2] orelse return);
+        const f: *const fn (*ICoreWebView2_17) callconv(.c) u32 = @ptrCast(@alignCast(self.lpVtbl.base[2] orelse return));
         _ = f(self);
     }
 
@@ -400,7 +400,7 @@ pub const ICoreWebView2Controller2 = extern struct {
     }
 
     pub fn release(self: *ICoreWebView2Controller2) void {
-        const f: *const fn (*ICoreWebView2Controller2) callconv(.c) u32 = @ptrCast(self.lpVtbl.base[2] orelse return);
+        const f: *const fn (*ICoreWebView2Controller2) callconv(.c) u32 = @ptrCast(@alignCast(self.lpVtbl.base[2] orelse return));
         _ = f(self);
     }
 };
@@ -624,7 +624,7 @@ pub const ICoreWebView2Profile6 = extern struct {
     }
 
     pub fn release(self: *ICoreWebView2Profile6) void {
-        const f: *const fn (*ICoreWebView2Profile6) callconv(.c) u32 = @ptrCast(self.lpVtbl.base[2] orelse return);
+        const f: *const fn (*ICoreWebView2Profile6) callconv(.c) u32 = @ptrCast(@alignCast(self.lpVtbl.base[2] orelse return));
         _ = f(self);
     }
 };

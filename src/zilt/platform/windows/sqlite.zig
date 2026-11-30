@@ -30,14 +30,16 @@ const ColumnBytesFn = *const fn (stmt: StmtHandle, i: SqlInt) callconv(.c) SqlIn
 const ColumnNameFn = *const fn (stmt: StmtHandle, i: SqlInt) callconv(.c) ?[*:0]const u8;
 const BindIntFn = *const fn (stmt: StmtHandle, i: SqlInt, v: i64) callconv(.c) SqlInt;
 const BindDoubleFn = *const fn (stmt: StmtHandle, i: SqlInt, v: f64) callconv(.c) SqlInt;
-const BindTextFn = *const fn (stmt: StmtHandle, i: SqlInt, v: [*]const u8, n: SqlInt, destructor: ?*const fn (?*anyopaque) callconv(.c) void) callconv(.c) SqlInt;
+// destructor 只作为 SQLITE_TRANSIENT（-1）哨兵传给 SQLite，从不调用；
+// 声明成 anyopaque 可让 -1 通过 ARM64 的函数指针对齐检查（ABI 不变）。
+const BindTextFn = *const fn (stmt: StmtHandle, i: SqlInt, v: [*]const u8, n: SqlInt, destructor: ?*const anyopaque) callconv(.c) SqlInt;
 const BindNullFn = *const fn (stmt: StmtHandle, i: SqlInt) callconv(.c) SqlInt;
 const ChangesFn = *const fn (db: SqlHandle) callconv(.c) SqlInt;
 const LastInsertRowidFn = *const fn (db: SqlHandle) callconv(.c) i64;
 const ErrMsgFn = *const fn (db: SqlHandle) callconv(.c) ?[*:0]const u8;
 
 /// SQLITE_TRANSIENT：sqlite 自拷贝绑定串
-const transient: ?*const fn (?*anyopaque) callconv(.c) void =
+const transient: ?*const anyopaque =
     @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
 
 pub const Lib = struct {

@@ -118,8 +118,11 @@ fn api() ?*const Api {
         return null;
     };
     const p = struct {
-        fn get(l: win32.HMODULE, comptime name: [:0]const u8) ?*anyopaque {
-            return win32.GetProcAddress(l, name);
+        // ARM64 的函数指针要求 4 字节对齐；GetProcAddress 返回 align(1)。
+        // 在此统一 @alignCast，调用点的 @ptrCast 即可通过检查。
+        fn get(l: win32.HMODULE, comptime name: [:0]const u8) ?*align(4) anyopaque {
+            const raw = win32.GetProcAddress(l, name) orelse return null;
+            return @alignCast(raw);
         }
     };
     const a = Api{
@@ -554,7 +557,7 @@ test "v0.1.20: error mapping is stable" {
     try testing.expectEqualStrings("CannotConnect", errorNameFor(12029));
     try testing.expectEqualStrings("SecureFailure", errorNameFor(12175));
     try testing.expectEqualStrings("WinHttpError", errorNameFor(99999));
-    try testing.expectEqual(@as(u32, 4), @intFromEnum(WebSocketBuffer.close));
+    try testing.expectEqual(@as(u32, 4), @backingInt(WebSocketBuffer.close));
     _ = testing;
 }
 

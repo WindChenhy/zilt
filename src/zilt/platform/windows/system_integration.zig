@@ -40,7 +40,7 @@ const WIDE_EXPLORER: [:0]const u16 = std.unicode.utf8ToUtf16LeStringLiteral("exp
 fn verbWide(verb: shell.Verb) [:0]const u16 {
     return switch (verb) {
         .open => VERB_OPEN,
-        .@"runas" => VERB_RUNAS,
+        .runas => VERB_RUNAS,
         else => VERB_OPEN,
     };
 }
@@ -72,7 +72,7 @@ pub fn open(alloc: std.mem.Allocator, target: shell.Target) !void {
 
 /// 管理员重启：UAC 提权拉起当前 exe 后由调用方退出当前进程。
 pub fn restartAsAdmin(alloc: std.mem.Allocator, exe_path: []const u8, args: ?[]const u8) !void {
-    try shellExecute(alloc, .@"runas", exe_path, args);
+    try shellExecute(alloc, .runas, exe_path, args);
 }
 
 /// 注册开机自启（HKCU Run）。返回写入的命令行（调用方 free）。
@@ -144,14 +144,15 @@ pub const AppearResult = struct {
 /// 进程内一次加载）。
 fn setWindowCompositionAttribute() ?*const fn (win32.HWND, *const theme.WindowCompositionAttribData) callconv(.c) win32.BOOL {
     const user32 = win32.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("user32.dll")) orelse return null;
-    return @ptrCast(win32.GetProcAddress(user32, "SetWindowCompositionAttribute"));
+    const p = win32.GetProcAddress(user32, "SetWindowCompositionAttribute") orelse return null;
+    return @ptrCast(@alignCast(p));
 }
 
 /// v0.3.9 A12：窗口底色 tint——ACCENT_ENABLE_ACRYLICBLURBEHIND + GradientColor。
 pub fn applyTint(hwnd: win32.HWND, tint: u32) bool {
     const setAttr = setWindowCompositionAttribute() orelse return false;
     var policy = theme.AccentPolicy{
-        .accent_state = @intFromEnum(theme.AccentState.enable_acrylic_blur_behind),
+        .accent_state = @backingInt(theme.AccentState.enable_acrylic_blur_behind),
         .gradient_color = tint,
     };
     var data = theme.WindowCompositionAttribData{
@@ -164,7 +165,7 @@ pub fn applyTint(hwnd: win32.HWND, tint: u32) bool {
 
 /// v0.3.9 A12：Win11 窗口圆角偏好（DWMWA_WINDOW_CORNER_PREFERENCE；旧系统静默失败）。
 pub fn applyCornerPreference(hwnd: win32.HWND, pref: theme.CornerPreference) bool {
-    return setDwmAttr(hwnd, theme.DWMWA_WINDOW_CORNER_PREFERENCE, @intFromEnum(pref));
+    return setDwmAttr(hwnd, theme.DWMWA_WINDOW_CORNER_PREFERENCE, @backingInt(pref));
 }
 
 /// 应用暗色标题栏与背景效果。Win10（无 backdrop 属性）会静默跳过
@@ -177,7 +178,7 @@ pub fn applyAppearance(hwnd: win32.HWND, appearance: theme.Appearance) AppearRes
             setDwmAttr(hwnd, theme.DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, v);
     }
     if (appearance.backdrop) |b| {
-        result.backdrop = setDwmAttr(hwnd, theme.DWMWA_SYSTEMBACKDROP_TYPE, @intFromEnum(b));
+        result.backdrop = setDwmAttr(hwnd, theme.DWMWA_SYSTEMBACKDROP_TYPE, @backingInt(b));
     }
     // v0.1.18：标题栏配色（Win11 22H2+；旧系统静默失败）
     if (appearance.caption_color) |c| {

@@ -5,7 +5,6 @@
 //! Callback slices are borrowed; callbacks may destroy their target, but must not
 //! recursively invoke its drag methods. No WM_DROPFILES fallback is installed.
 const std = @import("std");
-const builtin = @import("builtin");
 const com = @import("com.zig");
 const win32 = @import("win32.zig");
 const shared = @import("../../drag_drop.zig");
@@ -14,9 +13,10 @@ const HR = com.HRESULT;
 const GUID = com.GUID;
 const Point = win32.POINT; // POINTL and POINT both contain two LONGs.
 
-// Existing com.zig/win32.zig use .c, which is the Windows x64 ABI, not x86 stdcall.
+// com.zig/win32.zig 用 .c 声明 Win32 入口：x64/ARM64 都是标准 C ABI（非 32 位
+// stdcall），指针与 COM vtable 槽宽一致。仅 32 位缺少对应绑定。
 comptime {
-    if (builtin.cpu.arch != .x86_64) @compileError("OLE drag/drop currently requires Windows x64 bindings");
+    if (@sizeOf(usize) != 8) @compileError("OLE drag/drop requires 64-bit Windows (x64 / ARM64)");
 }
 
 // Verified against Zig 0.17.1's any-windows-any/oleidl.h and objidl.h.

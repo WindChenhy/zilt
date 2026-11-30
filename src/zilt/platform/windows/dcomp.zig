@@ -113,8 +113,8 @@ pub const Api = struct {
             const create2 = p.get(lib, "DCompositionCreateDevice2");
             const create = p.get(lib, "DCompositionCreateDevice") orelse return null;
             api_state = .{
-                .createDevice2 = @ptrCast(create2 orelse create),
-                .createDevice = @ptrCast(create),
+                .createDevice2 = @ptrCast(@alignCast(create2 orelse create)),
+                .createDevice = @ptrCast(@alignCast(create)),
             };
         }
         return &api_state.?;

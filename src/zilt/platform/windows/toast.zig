@@ -218,7 +218,7 @@ const EventRegistrationToken = extern struct { value: i64 };
 /// Only use with the documented SDK interface and slot at each call site.
 fn method(obj: *anyopaque, comptime slot: usize, comptime F: type) F {
     const header: *const extern struct { vtable: [*]const *const anyopaque } = @ptrCast(@alignCast(obj));
-    return @ptrCast(header.vtable[slot]);
+    return @ptrCast(@alignCast(header.vtable[slot]));
 }
 const GetObjectFn = *const fn (*anyopaque, *?*anyopaque) callconv(.c) HRESULT;
 const GetStringFn = *const fn (*anyopaque, *HSTRING) callconv(.c) HRESULT;
@@ -771,12 +771,12 @@ pub const Toast = struct {
                 return win32.GetProcAddress(h, name);
             }
         }.f;
-        const ro_gaf: RoGetActivationFactoryFn = @ptrCast(get_proc(combase, "RoGetActivationFactory") orelse return error.RoMissing);
-        const create_str: WindowsCreateStringFn = @ptrCast(get_proc(combase, "WindowsCreateString") orelse return error.RoMissing);
-        const delete_str: WindowsDeleteStringFn = @ptrCast(get_proc(combase, "WindowsDeleteString") orelse return error.RoMissing);
-        const ro_init: RoInitializeFn = @ptrCast(get_proc(combase, "RoInitialize") orelse return error.RoMissing);
-        const ro_uninit: RoUninitializeFn = @ptrCast(get_proc(combase, "RoUninitialize") orelse return error.RoMissing);
-        const get_buffer: WindowsGetStringRawBufferFn = @ptrCast(get_proc(combase, "WindowsGetStringRawBuffer") orelse return error.RoMissing);
+        const ro_gaf: RoGetActivationFactoryFn = @ptrCast(@alignCast(get_proc(combase, "RoGetActivationFactory") orelse return error.RoMissing));
+        const create_str: WindowsCreateStringFn = @ptrCast(@alignCast(get_proc(combase, "WindowsCreateString") orelse return error.RoMissing));
+        const delete_str: WindowsDeleteStringFn = @ptrCast(@alignCast(get_proc(combase, "WindowsDeleteString") orelse return error.RoMissing));
+        const ro_init: RoInitializeFn = @ptrCast(@alignCast(get_proc(combase, "RoInitialize") orelse return error.RoMissing));
+        const ro_uninit: RoUninitializeFn = @ptrCast(@alignCast(get_proc(combase, "RoUninitialize") orelse return error.RoMissing));
+        const get_buffer: WindowsGetStringRawBufferFn = @ptrCast(@alignCast(get_proc(combase, "WindowsGetStringRawBuffer") orelse return error.RoMissing));
 
         // UI 线程已 CoInitializeEx(STA)；RO_INIT_SINGLETHREADED → S_FALSE（已初始化）属正常。
         // RPC_E_CHANGED_MODE 亦不阻断（线程已初始化即可用）。
@@ -1222,7 +1222,9 @@ const EventMock = struct {
         }
         return t;
     }
-    fn unused(_: *Object) callconv(.c) HRESULT { return com.E_NOTIMPL; }
+    fn unused(_: *Object) callconv(.c) HRESULT {
+        return com.E_NOTIMPL;
+    }
     fn query(self: *Object, iid: *const GUID, out: *?*anyopaque) callconv(.c) HRESULT {
         out.* = null;
         var target: ?*Object = null;
@@ -1237,15 +1239,31 @@ const EventMock = struct {
         }
         return com.E_NOINTERFACE;
     }
-    fn addRef(self: *Object) callconv(.c) u32 { self.refs += 1; return self.refs; }
-    fn release(self: *Object) callconv(.c) u32 { self.refs -= 1; return self.refs; }
+    fn addRef(self: *Object) callconv(.c) u32 {
+        self.refs += 1;
+        return self.refs;
+    }
+    fn release(self: *Object) callconv(.c) u32 {
+        self.refs -= 1;
+        return self.refs;
+    }
     fn get(self: *Object, out: *?*anyopaque) callconv(.c) HRESULT {
         const f = self.fixture;
         switch (self.kind) {
             .args => out.* = &f.arguments,
-            .args2 => { out.* = &f.map; _ = addRef(&f.map); },
-            .map => { f.position = 0; out.* = &f.iterator; _ = addRef(&f.iterator); },
-            .iterator => { out.* = &f.pair; _ = addRef(&f.pair); },
+            .args2 => {
+                out.* = &f.map;
+                _ = addRef(&f.map);
+            },
+            .map => {
+                f.position = 0;
+                out.* = &f.iterator;
+                _ = addRef(&f.iterator);
+            },
+            .iterator => {
+                out.* = &f.pair;
+                _ = addRef(&f.pair);
+            },
             .pair => out.* = &f.keys[f.position],
             .property => out.* = &f.values[f.position],
             else => return com.E_FAIL,
@@ -1270,9 +1288,11 @@ const EventMock = struct {
         len.* = @intCast(s.value.len);
         return s.value.ptr;
     }
-    fn delete(_: HSTRING) callconv(.c) HRESULT { return com.S_OK; }
+    fn delete(_: HSTRING) callconv(.c) HRESULT {
+        return com.S_OK;
+    }
     fn addEvent(self: *Object, handler: *Handler, token: *EventRegistrationToken) callconv(.c) HRESULT {
-        const index = @intFromEnum(handler.kind);
+        const index = @backingInt(handler.kind);
         if (self.fixture.fail_add == index) return com.E_FAIL;
         token.* = .{ .value = @intCast(index) }; // zero is a valid token
         self.fixture.handlers[index] = handler;
@@ -1312,8 +1332,12 @@ test "toast: activation map iteration, delegate QI and safe disconnected late de
     pair_table[7] = @ptrCast(&EventMock.pairValue);
     fixture.pair.vtable = &pair_table;
     var owner = Toast{
-        .allocator = testing.allocator, .aumid = undefined, .exe_path_w = undefined, .shortcut_name = undefined,
-        .get_string_buffer = EventMock.buffer, .delete_string = EventMock.delete,
+        .allocator = testing.allocator,
+        .aumid = undefined,
+        .exe_path_w = undefined,
+        .shortcut_name = undefined,
+        .get_string_buffer = EventMock.buffer,
+        .delete_string = EventMock.delete,
         .callback = .{ .context = &capture, .function = Capture.callback },
     };
     var registration = try Registration.init(&owner, &fixture.toast, .{ .title = "", .body = "", .tag = "job" });
@@ -1341,8 +1365,12 @@ test "toast: partially registered handlers unwind including token zero" {
     var fixture = EventMock{ .fail_add = 2 };
     fixture.init();
     var owner = Toast{
-        .allocator = testing.allocator, .aumid = undefined, .exe_path_w = undefined, .shortcut_name = undefined,
-        .get_string_buffer = EventMock.buffer, .delete_string = EventMock.delete,
+        .allocator = testing.allocator,
+        .aumid = undefined,
+        .exe_path_w = undefined,
+        .shortcut_name = undefined,
+        .get_string_buffer = EventMock.buffer,
+        .delete_string = EventMock.delete,
     };
     try testing.expectError(error.EventRegistrationFailed, Registration.init(&owner, &fixture.toast, .{ .title = "", .body = "" }));
     try testing.expectEqual(@as(u32, 2), fixture.revoked);

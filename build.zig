@@ -546,7 +546,8 @@ pub fn build(b: *std.Build) void {
     // ---- TS 绑定生成 → frontend/bindings/zilt.ts ----
     const gen_mod = b.createModule(.{
         .root_source_file = b.path("src/tools/gen_bindings.zig"),
-        .target = target,
+        // v0.7.3：生成器在构建期执行 → 必须保持 HOST（ARM64 交叉构建时也跑 x64）
+        .target = b.graph.host,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "zilt", .module = zilt_mod },
@@ -564,7 +565,8 @@ pub fn build(b: *std.Build) void {
     // ---- capability 清单（v0.1.11）：构建时由编译期 security 配置生成 ----
     const cap_mod = b.createModule(.{
         .root_source_file = b.path("src/tools/gen_capabilities.zig"),
-        .target = target,
+        // v0.7.3：构建期执行 → HOST
+        .target = b.graph.host,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "zilt", .module = zilt_mod },
@@ -788,7 +790,9 @@ pub fn build(b: *std.Build) void {
 
     const bundle_mod = b.createModule(.{
         .root_source_file = b.path("src/tools/bundle.zig"),
-        .target = target,
+        // v0.7.3：打包工具保持 HOST（与 Linux pack 同款约束）——ARM64 交叉构建时
+        // 工具本身必须是宿主可执行的 x64 exe，产物架构由 argv[2] 传入。
+        .target = b.graph.host,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "zilt", .module = zilt_mod },
@@ -803,6 +807,7 @@ pub fn build(b: *std.Build) void {
         bundle_mod.linkSystemLibrary("shell32", .{}); // CommandLineToArgvW
         const bundle_run = b.addRunArtifact(bundle_exe);
         bundle_run.addArtifactArg(rel_app); // argv[1] = Release exe 路径
+        bundle_run.addArg(@tagName(target.result.cpu.arch)); // argv[2] = 产物架构
         const bundle_step = b.step("bundle", "Package distributables into dist/");
         bundle_step.dependOn(&bundle_run.step);
     } else {
@@ -842,7 +847,8 @@ pub fn build(b: *std.Build) void {
     // ---- 跨平台打包编排（msi/macos/appimage/deb/rpm/sign）----
     const pack_mod = b.createModule(.{
         .root_source_file = b.path("src/tools/pack.zig"),
-        .target = target,
+        // v0.7.3：同 bundle——工具保持 HOST，产物架构走 argv[2]
+        .target = b.graph.host,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "zilt", .module = zilt_mod },
@@ -871,6 +877,7 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(pack_exe);
         const pack_run = b.addRunArtifact(pack_exe);
         pack_run.addArtifactArg(rel_app); // argv[1] = Release exe
+        pack_run.addArg(@tagName(target.result.cpu.arch)); // argv[2] = 产物架构
         const pack_step = b.step("pack", "Cross-platform packaging (ZILT_PACK_TARGET=msi|macos|appimage|deb|rpm|sign)");
         pack_step.dependOn(&pack_run.step);
 
