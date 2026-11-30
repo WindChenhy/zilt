@@ -389,10 +389,13 @@ fn writeAll(io: Io, root: []const u8, files: []const FileSpec) !void {
 }
 
 fn setExecBit(io: Io, path: []const u8) void {
+    // v0.7.1 补丁：Zig 0.17 无 Io.File.Stat.mode / posix.fchmodat —— chmod 走 std.c
+    // （libc 已链接；Linux 构建失败修复，随 v0.7.1 tag 重推）
+    _ = io;
     if (@import("builtin").os.tag == .windows) return;
-    const st = Io.Dir.cwd().statFile(io, path, .{}) catch return;
-    const new_mode = st.mode | 0o111;
-    std.posix.fchmodat(std.posix.AT.FDCWD, path, @intCast(new_mode & 0o7777), 0) catch {};
+    if (std.c.chmod(@ptrCast(path), 0o755) != 0) {
+        print("zilt plugin new: chmod failed (manual chmod +x {s})\n", .{path});
+    }
 }
 
 // ---------------------------------------------------------------------------
