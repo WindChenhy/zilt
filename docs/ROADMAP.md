@@ -2,8 +2,10 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.7.4**（macOS App Store——MAS Universal .app + App Sandbox entitlements +
-> productbuild pkg + 合规清单/能力降级矩阵；2026-11-30，开发中未发版）。
+> 当前：**v0.7.5**（GTK3 窗口销毁加固——聚焦窗口销毁前迁移焦点 + GDK error trap，
+> 修复 BadWindow/QueryTree → exit 133；2026-11-30，开发中未发版）。
+> 上一版：**v0.7.4**（macOS App Store——MAS Universal .app + App Sandbox entitlements +
+> productbuild pkg + 合规清单/能力降级矩阵）。
 > 上一版：**v0.7.3**（Windows 分发面——ARM64 交叉构建/CI + WebView2 四模式 +
 > deepLink.parsed 类型化 + H19 探针；2026-11-30，开发中未发版）。
 > 上一版：**v0.7.2**（插件化试点与开发指南——pilot-store 试点 + PLUGINS.md + 插件 E2E）。
@@ -362,6 +364,7 @@ grep` 接不到（stdout 空）——与 doctor --json 初版同款问题 | doct
 | v0.7.2 | 试点与文档 | `plugins/pilot-store` 内置 store 插件化试点（保留内置默认）；`docs/PLUGINS.md` 开发/权限/分发指南；宿主/前端 pilot 接线；冒烟 plugin 回环（pilot 计数） |
 | v0.7.3 | Windows 分发面 | `-Dtarget=aarch64-windows-gnu` 交叉构建 + ARM64 NSIS/zip（PE machine 断言）+ CI `windows-11-arm` 原生构建/单测；WebView2 供应四模式（download/embed/offline/skip，per-arch 安装器）；`deepLink.parsed` TS 类型化；H19 WebExtensions 探针（advisory）；`plugin add` 默认目录自动创建 |
 | v0.7.4 | macOS App Store | `ZILT_MAS=1`：Universal `.app` + App Sandbox entitlements（无 hardened JIT 例外）+ `productbuild` pkg（`ZILT_MAS_APP_IDENTITY` / `ZILT_MAS_INSTALLER_IDENTITY`）+ `ITSAppUsesNonExemptEncryption=false`；[MACOS_MAS.md](MACOS_MAS.md) 能力降级矩阵/提交清单；CI macOS arm64 产出未签名 pkg 工件 |
+| v0.7.5 | GTK3 加固 | 聚焦窗口销毁前迁移焦点（X 请求有序消解 focus revert 竞争）+ GDK error trap 包住 destroy/焦点链 XQueryTree；修复 v0.7.3 tag CI 的 `BadWindow` exit 133；WSL 20 轮 GTK3 smoke 压测无崩溃 |
 
 **v0.7.1 / v0.7.2 tag 重推（2026-11-30）**：首版 tag（4706861 / 6332bbe）的 tag CI 被四处 CI 缺陷拦住
 （多行 printf 破坏 YAML、grep 未算 JSON 转义、zilt stderr 管道空输入、`plugin add --dir=.` 落位路径），

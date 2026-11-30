@@ -6,7 +6,10 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.7.4（2026-11-30，macOS App Store 打包，开发中）** —— MAS 变体
+**当前状态：v0.7.5（2026-11-30，GTK3 窗口销毁加固，开发中）** —— 修复 GTK3 legacy
+销毁聚焦窗口时的 `Gdk-ERROR BadWindow`（XQueryTree → exit 133）：销毁前把焦点迁移到
+存活窗口，并用 GDK error trap 包住销毁与焦点链查询；WSL 20 轮 GTK3 smoke 压测无崩溃。
+v0.7.4（2026-11-30，macOS App Store 打包）—— MAS 变体
 （`ZILT_MAS=1`）：Universal `.app` + App Sandbox entitlements + `productbuild` pkg +
 出口合规声明（`ITSAppUsesNonExemptEncryption=false`）；能力降级矩阵与提交清单见
 [docs/MACOS_MAS.md](docs/MACOS_MAS.md)。账号/证书侧由用户走 App Store Connect。
