@@ -6,11 +6,15 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.7.3（2026-11-30，Windows 分发面，开发中）** —— Windows ARM64 交叉构建 +
-NSIS/zip ARM64 产物 + CI `windows-11-arm` 原生构建/单测；WebView2 供应四模式
-（download/embed/offline/skip，`ZILT_WEBVIEW2_MODE` / `ZILT_WEBVIEW2_OFFLINE` /
-`ZILT_WEBVIEW2_INSTALLER`）；`deepLink.parsed` TS 类型化；H19 WebExtensions 最小探针
-（advisory）；`zilt plugin add` 默认 `plugins/` 父目录自动创建。
+**当前状态：v0.7.4（2026-11-30，macOS App Store 打包，开发中）** —— MAS 变体
+（`ZILT_MAS=1`）：Universal `.app` + App Sandbox entitlements + `productbuild` pkg +
+出口合规声明（`ITSAppUsesNonExemptEncryption=false`）；能力降级矩阵与提交清单见
+[docs/MACOS_MAS.md](docs/MACOS_MAS.md)。账号/证书侧由用户走 App Store Connect。
+v0.7.3（2026-11-30，Windows 分发面）—— Windows ARM64 交叉构建 + NSIS/zip ARM64 产物 +
+CI `windows-11-arm` 原生构建/单测；WebView2 供应四模式（download/embed/offline/skip，
+`ZILT_WEBVIEW2_MODE` / `ZILT_WEBVIEW2_OFFLINE` / `ZILT_WEBVIEW2_INSTALLER`）；
+`deepLink.parsed` TS 类型化；H19 WebExtensions 最小探针（advisory）；
+`zilt plugin add` 默认 `plugins/` 父目录自动创建。
 v0.7.2（2026-11-30，插件化试点与开发指南）—— `plugins/pilot-store` 试点（保留内置默认）+
 [docs/PLUGINS.md](docs/PLUGINS.md) + 插件 E2E。tag `v0.7.2` → `3cdf235`，Release
 `Zilt-0.7.2-x64-setup.exe` + zip 已标记 **Latest**。

@@ -256,6 +256,8 @@ pub const PlistOptions = struct {
     min_system: []const u8 = "10.13",
     /// CFBundleDevelopmentRegion。
     development_region: []const u8 = "en",
+    /// v0.7.4：ITSAppUsesNonExemptEncryption（null = 不写；MAS 提交建议 false）。
+    non_exempt_encryption: ?bool = null,
 };
 
 /// Info.plist（CFBundle* 由 meta 填充；exe 名去 .exe 后缀）。默认 opts 的薄包装。
@@ -294,6 +296,12 @@ pub fn generateInfoPlistOpt(alloc: std.mem.Allocator, meta: PackMeta, opts: Plis
     if (opts.category) |cat| try appendKeyString(&buf, alloc, "LSApplicationCategoryType", cat);
     try buf.appendSlice(alloc, "  <key>NSHighResolutionCapable</key><true/>\n");
     try buf.appendSlice(alloc, "  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>\n");
+    if (opts.non_exempt_encryption) |flag| {
+        try buf.appendSlice(alloc, if (flag)
+            "  <key>ITSAppUsesNonExemptEncryption</key><true/>\n"
+        else
+            "  <key>ITSAppUsesNonExemptEncryption</key><false/>\n");
+    }
     if (opts.camera_usage) |s| try appendKeyString(&buf, alloc, "NSCameraUsageDescription", s);
     if (opts.microphone_usage) |s| try appendKeyString(&buf, alloc, "NSMicrophoneUsageDescription", s);
     if (opts.url_schemes.len > 0) {
@@ -445,6 +453,8 @@ fn appendShellEscaped(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []co
 
 /// v0.5.4：hardened runtime 下的 entitlements（WKWebView 需 JIT/无符号可执行内存）。
 pub const EntitlementsOptions = struct {
+    /// v0.7.4：App Sandbox（MAS 必需；Developer ID 分发保持 false）。
+    app_sandbox: bool = false,
     allow_jit: bool = true,
     allow_unsigned_executable_memory: bool = true,
     disable_library_validation: bool = false,
@@ -453,6 +463,8 @@ pub const EntitlementsOptions = struct {
     camera: bool = false,
     audio_input: bool = false,
     user_selected_files: bool = true,
+    /// v0.7.4：下载目录读写（App Sandbox 下默认只能用户选择；按需开启）。
+    downloads_folder: bool = false,
 };
 
 /// v0.5.4：生成 entitlements.plist（hardened runtime 下按开关授予 WebView 必需例外）。
@@ -466,6 +478,7 @@ pub fn generateEntitlements(alloc: std.mem.Allocator, opts: EntitlementsOptions)
         \\<dict>
         \\
     );
+    if (opts.app_sandbox) try appendEntKey(&buf, alloc, "com.apple.security.app-sandbox");
     if (opts.allow_jit) try appendEntKey(&buf, alloc, "com.apple.security.cs.allow-jit");
     if (opts.allow_unsigned_executable_memory) try appendEntKey(&buf, alloc, "com.apple.security.cs.allow-unsigned-executable-memory");
     if (opts.disable_library_validation) try appendEntKey(&buf, alloc, "com.apple.security.cs.disable-library-validation");
@@ -474,6 +487,7 @@ pub fn generateEntitlements(alloc: std.mem.Allocator, opts: EntitlementsOptions)
     if (opts.camera) try appendEntKey(&buf, alloc, "com.apple.security.device.camera");
     if (opts.audio_input) try appendEntKey(&buf, alloc, "com.apple.security.device.audio-input");
     if (opts.user_selected_files) try appendEntKey(&buf, alloc, "com.apple.security.files.user-selected.read-write");
+    if (opts.downloads_folder) try appendEntKey(&buf, alloc, "com.apple.security.files.downloads.read-write");
     try buf.appendSlice(alloc, "</dict>\n</plist>\n");
     return buf.toOwnedSlice(alloc);
 }
@@ -548,6 +562,67 @@ pub fn generateCodesignScript(alloc: std.mem.Allocator, opts: CodesignScriptOpti
     try buf.appendSlice(alloc, "\ncodesign --verify --deep --strict \"");
     try appendShellEscaped(&buf, alloc, opts.app_name);
     try buf.appendSlice(alloc, "\"\necho \"CODESIGN=ok\"\n");
+    return buf.toOwnedSlice(alloc);
+}
+
+/// v0.7.4：MAS 打包脚本选项。
+pub const MasPackageOptions = struct {
+    app_name: []const u8, // "Zilt.app"
+    entitlements_name: []const u8, // "mas-entitlements.plist"
+    pkg_name: []const u8, // "Zilt.pkg"
+};
+
+/// v0.7.4：生成 MAS 打包脚本（sandbox codesign + productbuild）。
+/// 身份由环境注入：ZILT_MAS_APP_IDENTITY / ZILT_MAS_INSTALLER_IDENTITY（"-" = 未签名，
+/// 供 CI 与本地校验；真正提交 App Store 必须用 Apple Distribution / 3rd Party Mac
+/// Developer Application + Installer 证书）。
+pub fn generateMasPackageScript(alloc: std.mem.Allocator, opts: MasPackageOptions) ![]u8 {
+    var buf: std.ArrayList(u8) = .empty;
+    errdefer buf.deinit(alloc);
+    try buf.appendSlice(alloc,
+        \\#!/usr/bin/env bash
+        \\# v0.7.4: MAS packaging — sandbox entitlements + productbuild .pkg.
+        \\# 环境（可选）：ZILT_MAS_APP_IDENTITY / ZILT_MAS_INSTALLER_IDENTITY；"-" = 未签名。
+        \\set -eu
+        \\cd "$(dirname "$0")"
+        \\
+    );
+    const app = try shellQuote(alloc, opts.app_name);
+    defer alloc.free(app);
+    const ent = try shellQuote(alloc, opts.entitlements_name);
+    defer alloc.free(ent);
+    const pkg = try shellQuote(alloc, opts.pkg_name);
+    defer alloc.free(pkg);
+    const cmd = try std.fmt.allocPrint(alloc,
+        \\APP_IDENTITY="${{ZILT_MAS_APP_IDENTITY:--}}"
+        \\INSTALLER_IDENTITY="${{ZILT_MAS_INSTALLER_IDENTITY:--}}"
+        \\# MAS 不走 hardened runtime；仅 App Sandbox entitlements。
+        \\codesign --force --entitlements {s} --sign "$APP_IDENTITY" {s}
+        \\if [ "$INSTALLER_IDENTITY" = "-" ]; then
+        \\  echo "warning: ZILT_MAS_INSTALLER_IDENTITY 未设置——生成未签名 pkg（仅本地/CI 校验）"
+        \\  productbuild --component {s} /Applications {s}
+        \\else
+        \\  productbuild --component {s} /Applications --sign "$INSTALLER_IDENTITY" {s}
+        \\fi
+        \\echo "MAS_PKG={s}"
+    , .{ ent, app, app, pkg, app, pkg, opts.pkg_name });
+    defer alloc.free(cmd);
+    try buf.appendSlice(alloc, cmd);
+    try buf.append(alloc, '\n');
+    return buf.toOwnedSlice(alloc);
+}
+
+/// 单引号包裹（脚本内参数均为固定文件名，不接受 shell 元字符注入）。
+fn shellQuote(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
+    var buf: std.ArrayList(u8) = .empty;
+    errdefer buf.deinit(alloc);
+    try buf.append(alloc, '\'');
+    for (s) |c| {
+        if (c == '\'') try buf.append(alloc, '\''); // 关闭再转义
+        try buf.append(alloc, c);
+        if (c == '\'') try buf.append(alloc, '\'');
+    }
+    try buf.append(alloc, '\'');
     return buf.toOwnedSlice(alloc);
 }
 
@@ -739,18 +814,32 @@ pub fn parseLddLine(line_in: []const u8) ?LddEntry {
 pub fn lddExcluded(soname: []const u8) bool {
     const exact = [_][]const u8{
         "linux-vdso.so.1",
-        "libc.so.6",         "libm.so.6",           "libdl.so.2",
-        "libpthread.so.0",   "librt.so.1",          "libresolv.so.2",
-        "libnsl.so.1",       "libutil.so.1",        "libanl.so.1",
-        "libgcc_s.so.1",     "libstdc++.so.6",      "libz.so.1",
-        "libGL.so.1",        "libEGL.so.1",         "libGLX.so.0",
-        "libGLdispatch.so.0", "libOpenGL.so.0",     "libgbm.so.1",
-        "libdrm.so.2",       "libvulkan.so.1",      "libglapi.so.0",
+        "libc.so.6",
+        "libm.so.6",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "librt.so.1",
+        "libresolv.so.2",
+        "libnsl.so.1",
+        "libutil.so.1",
+        "libanl.so.1",
+        "libgcc_s.so.1",
+        "libstdc++.so.6",
+        "libz.so.1",
+        "libGL.so.1",
+        "libEGL.so.1",
+        "libGLX.so.0",
+        "libGLdispatch.so.0",
+        "libOpenGL.so.0",
+        "libgbm.so.1",
+        "libdrm.so.2",
+        "libvulkan.so.1",
+        "libglapi.so.0",
     };
     for (exact) |e| if (std.mem.eql(u8, soname, e)) return true;
     const prefixes = [_][]const u8{
-        "ld-linux",   "libnvidia-", "libcuda.so",     "libX11-xcb.so",
-        "libxcb-dri", "libxcb-glx",  "libxcb-shm.so",
+        "ld-linux",   "libnvidia-", "libcuda.so",    "libX11-xcb.so",
+        "libxcb-dri", "libxcb-glx", "libxcb-shm.so",
     };
     for (prefixes) |p| if (std.mem.startsWith(u8, soname, p)) return true;
     return false;
@@ -774,7 +863,6 @@ pub fn patchCStringInPlace(buf: []u8, needle: []const u8, replacement: []const u
     }
     return count;
 }
-
 
 /// .desktop（AppImage AppDir / deb 共用）。
 pub fn generateDesktopFile(alloc: std.mem.Allocator, meta: PackMeta) ![]u8 {
@@ -1507,6 +1595,52 @@ test "buildCodesignCommand: ad-hoc 默认 + hardened runtime + Developer ID 时�
     try testing.expect(std.mem.indexOf(u8, devid, "--sign \"Developer ID Application: Zilt (TEAMID)\"") != null);
     try testing.expect(std.mem.indexOf(u8, devid, "--timestamp") != null);
     try testing.expect(std.mem.indexOf(u8, devid, "--entitlements") == null);
+}
+
+test "v0.7.4: MAS sandbox entitlements + 加密合规声明 + productbuild 脚本" {
+    const alloc = testing.allocator;
+    const meta = PackMeta{ .name = "Zilt", .version = "0.7.4", .app_id = "app.zilt.desktop", .exe_name = "zilt-app" };
+    // App Sandbox + 下载目录 + 相机/麦克风
+    const ent = try generateEntitlements(alloc, .{
+        .app_sandbox = true,
+        .allow_jit = false,
+        .allow_unsigned_executable_memory = false,
+        .camera = true,
+        .audio_input = true,
+        .downloads_folder = true,
+    });
+    defer alloc.free(ent);
+    try testing.expect(std.mem.indexOf(u8, ent, "com.apple.security.app-sandbox") != null);
+    try testing.expect(std.mem.indexOf(u8, ent, "com.apple.security.files.downloads.read-write") != null);
+    try testing.expect(std.mem.indexOf(u8, ent, "com.apple.security.device.camera") != null);
+    try testing.expect(std.mem.indexOf(u8, ent, "allow-jit") == null);
+    // Developer ID 默认不含 sandbox
+    const ent_default = try generateEntitlements(alloc, .{});
+    defer alloc.free(ent_default);
+    try testing.expect(std.mem.indexOf(u8, ent_default, "app-sandbox") == null);
+
+    // ITSAppUsesNonExemptEncryption=false（系统 TLS / ed25519 签名不属于非豁免加密）
+    const plist = try generateInfoPlistOpt(alloc, meta, .{
+        .non_exempt_encryption = false,
+        .camera_usage = "cam",
+    });
+    defer alloc.free(plist);
+    try testing.expect(std.mem.indexOf(u8, plist, "<key>ITSAppUsesNonExemptEncryption</key><false/>") != null);
+    const plist_default = try generateInfoPlistOpt(alloc, meta, .{});
+    defer alloc.free(plist_default);
+    try testing.expect(std.mem.indexOf(u8, plist_default, "ITSAppUsesNonExemptEncryption") == null);
+
+    // productbuild 脚本：sandbox 签名 + installer 身份可选
+    const script = try generateMasPackageScript(alloc, .{
+        .app_name = "Zilt.app",
+        .entitlements_name = "mas-entitlements.plist",
+        .pkg_name = "Zilt.pkg",
+    });
+    defer alloc.free(script);
+    try testing.expect(std.mem.indexOf(u8, script, "--entitlements 'mas-entitlements.plist'") != null);
+    try testing.expect(std.mem.indexOf(u8, script, "productbuild --component 'Zilt.app' /Applications 'Zilt.pkg'") != null);
+    try testing.expect(std.mem.indexOf(u8, script, "ZILT_MAS_INSTALLER_IDENTITY") != null);
+    try testing.expect(std.mem.indexOf(u8, script, "--sign \"$INSTALLER_IDENTITY\"") != null);
 }
 
 test "generateCodesignScript: 自定位 + ad-hoc 签名 + verify（v0.5.4）" {

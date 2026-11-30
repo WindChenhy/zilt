@@ -87,6 +87,13 @@ pub fn main(init: std.process.Init) !u8 {
     const out_dir = getEnv(alloc, "ZILT_PACK_OUT") orelse "dist";
     mkDirs(alloc, out_dir);
 
+    // v0.7.4：MAS（App Store）变体——沙箱 entitlements + productbuild 脚本
+    const is_mas = blk: {
+        const v = getEnv(alloc, "ZILT_MAS") orelse break :blk false;
+        defer alloc.free(v);
+        break :blk v.len > 0 and v[0] == '1';
+    };
+
     const meta = PackMeta{
         .name = app_meta.app_name,
         .version = app_meta.version,
@@ -125,6 +132,8 @@ pub fn main(init: std.process.Init) !u8 {
         .camera_usage = "Zilt needs camera access for web video features.",
         .microphone_usage = "Zilt needs microphone access for web audio features.",
         .category = "public.app-category.developer-tools",
+        // v0.7.4：MAS 提交的出口合规声明（系统 TLS / ed25519 签名不属于非豁免加密）
+        .non_exempt_encryption = if (is_mas) false else null,
     });
     if (!writeFile(alloc, try pathJoin(alloc, app_dir, pf.macos_info_plist_rel), plist, 0o644)) return 1;
     if (!writeFile(alloc, try pathJoin(alloc, app_dir, pf.macos_pkg_info_rel), pf.macos_pkg_info_bytes, 0o644)) return 1;
@@ -168,6 +177,32 @@ pub fn main(init: std.process.Init) !u8 {
     });
     const notar_dst = try pathJoin(alloc, out_dir, "notarize.sh");
     if (!writeFile(alloc, notar_dst, notar_script, 0o755)) return 1;
+
+    // v0.7.4：MAS 变体——App Sandbox entitlements（无 hardened runtime JIT 例外）
+    // + productbuild 打包脚本。证书由 ZILT_MAS_*_IDENTITY 注入；缺省未签名 pkg 供 CI。
+    if (is_mas) {
+        const mas_ent = try pf.generateEntitlements(alloc, .{
+            .app_sandbox = true,
+            .allow_jit = false,
+            .allow_unsigned_executable_memory = false,
+            .network_client = true,
+            .camera = true,
+            .audio_input = true,
+            .user_selected_files = true,
+        });
+        const mas_ent_dst = try pathJoin(alloc, out_dir, "mas-entitlements.plist");
+        if (!writeFile(alloc, mas_ent_dst, mas_ent, 0o644)) return 1;
+
+        const pkg_name = try std.fmt.allocPrint(alloc, "{s}.pkg", .{meta.name});
+        const mas_script = try pf.generateMasPackageScript(alloc, .{
+            .app_name = try std.fmt.allocPrint(alloc, "{s}.app", .{meta.name}),
+            .entitlements_name = "mas-entitlements.plist",
+            .pkg_name = pkg_name,
+        });
+        const mas_dst = try pathJoin(alloc, out_dir, "package-mas.sh");
+        if (!writeFile(alloc, mas_dst, mas_script, 0o755)) return 1;
+        std.debug.print("[pack] MAS: {s} + {s} -> {s}\n", .{ mas_ent_dst, mas_dst, pkg_name });
+    }
 
     std.debug.print("[pack] .app bundle -> {s}\n", .{app_dir});
     std.debug.print("[pack] DMG 脚本 -> {s}（bash 它产出 {s}.dmg）\n", .{ script_dst, meta.name });

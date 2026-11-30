@@ -89,10 +89,13 @@ Config.plugins = .{
 - **Windows ARM64**：`zig build -Dtarget=aarch64-windows-gnu` 交叉构建 + NSIS/zip 产物 +
   CI 矩阵 job + WebView2 ARM64 运行时验证（ Evergreen on ARM64 已支持；
   `WebView2Loader.dll` arm64 取自官方 SDK NuGet，沿用 v0.3.2 提取方法）。
-- **macOS App Store**：MAS 打包路径——App Sandbox entitlements 评估（能力降级矩阵：
-  fs/http/shell/插件子进程在 sandbox 下的边界）、`pkg` 产物（productbuild）、合规清单
-  （Info.plist 用途字符串、加密声明 ITSEncrypts/出口合规）。**前置依赖**：Apple 开发者
-  账号（用户侧提供）；本切片交付「可提交的 pkg + 合规文档」，账号侧由用户走 App Store Connect。
+- **macOS App Store**（v0.7.4 实现）：`ZILT_MAS=1` → Universal `.app` + App Sandbox
+  entitlements（`app-sandbox` / `network.client` / 相机/麦克风 / 用户选择文件）+
+  `productbuild` pkg（`ZILT_MAS_APP_IDENTITY` / `ZILT_MAS_INSTALLER_IDENTITY`，缺省未签名
+  供 CI）+ `ITSAppUsesNonExemptEncryption=false`；能力降级矩阵与提交清单见
+  [MACOS_MAS.md](MACOS_MAS.md)（fs 任意路径→用户选择；shell.spawn/插件/自更新器在
+  sandbox 不可用，主分发渠道仍是 GitHub + DMG）。**前置依赖**：Apple 开发者账号
+  （用户侧提供）；本切片交付「可提交的 pkg + 合规文档」。
 - **WebView2 离线安装**（v0.7.3 实现为四模式）：`ZILT_WEBVIEW2_MODE=download|embed|offline|skip`
   ——download 下载官方安装器（ARM64 用通用 bootstrapper `linkid=2124703`）、embed 把
   `ZILT_WEBVIEW2_INSTALLER` 指向的离线安装器嵌入 setup.exe（`$PLUGINSDIR`，store 不压缩）、

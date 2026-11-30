@@ -160,3 +160,20 @@ jobs:
           name: macos-dmg
           path: .zilt-out/macos-dist/*.dmg
           if-no-files-found: warn
+
+      # v0.7.4：MAS（App Store）变体——Universal .app + App Sandbox entitlements +
+      # productbuild pkg。无证书时产出未签名 pkg（结构校验），证书由 secrets/环境注入。
+      - name: MAS pkg (unsigned, sandbox entitlements)
+        if: matrix.arch == 'arm64'
+        run: bash scripts/macos/bundle-mas.sh
+
+      - name: Upload MAS pkg
+        if: always() && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-mas-pkg
+          path: |
+            .zilt-out/macos-mas/*.pkg
+            .zilt-out/macos-mas/mas-entitlements.plist
+            .zilt-out/macos-mas/package-mas.sh
+          if-no-files-found: warn
