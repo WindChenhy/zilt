@@ -292,7 +292,7 @@ fn updaterFetchLinux(backend_ptr: *anyopaque, alloc: std.mem.Allocator, url: []c
         .response_writer = &aw.writer,
     });
     if (result.status != .ok) {
-        log.print("[updater] http {s} -> status {d}", .{ url, @intFromEnum(result.status) });
+        log.print("[updater] http {s} -> status {d}", .{ url, @backingInt(result.status) });
         return error.HttpRequestFailed;
     }
     return aw.toOwnedSlice();
@@ -870,12 +870,12 @@ pub fn run(comptime config: Config) !void {
         }
     }
     // v0.2.1：下载事件（分区 context 在 createPartitionContext 里同样注册）
-            if (comptime gtk_compat.isGtk4()) {
-                const session = gtk_compat.networkSessionDefault();
-                _ = c.g_signal_connect_data(session, "download-started", @ptrCast(&Self.onDownloadStarted), self, null, 0);
-            } else {
-                _ = c.g_signal_connect_data(wc, "download-started", @ptrCast(&Self.onDownloadStarted), self, null, 0);
-            }
+    if (comptime gtk_compat.isGtk4()) {
+        const session = gtk_compat.networkSessionDefault();
+        _ = c.g_signal_connect_data(session, "download-started", @ptrCast(&Self.onDownloadStarted), self, null, 0);
+    } else {
+        _ = c.g_signal_connect_data(wc, "download-started", @ptrCast(&Self.onDownloadStarted), self, null, 0);
+    }
 
     // v0.2.2：GApplication 宿主 = 通知 + 单实例 + 深链转交三合一。
     // **先注册再建窗口**：第二实例在远端检测命中后立即转交退出（不建窗口、
@@ -1584,6 +1584,30 @@ fn Backend(comptime config: Config) type {
             return null;
         }
 
+        /// v0.7.5：GTK3 窗口销毁加固。
+        /// 复现（v0.7.3 tag CI，Xvfb+openbox）：销毁聚焦窗口后约 5ms，GDK 收到
+        /// `BadWindow`（request_code 15 = XQueryTree）并 abort（exit 133）。
+        /// 两道防线：
+        ///  1) 先 present 另一个存活窗口——同一 X 连接内请求有序，焦点迁移在
+        ///     DestroyWindow 之前被处理，避免 focus revert 查询濒死 XID；
+        ///  2) GDK error trap 包住 destroy，吞掉销毁期残留请求触发的 X 错误。
+        fn destroyWindowSafe(self: *Self, st: *WinState) void {
+            if (comptime gtk_compat.isGtk3()) {
+                if (st.win != null and windowFocused(st)) {
+                    for (self.windows.items) |other| {
+                        if (other == st or other.win == null) continue;
+                        c.gtk_window_present(other.win);
+                        break;
+                    }
+                }
+                c.gdk_error_trap_push();
+                gtk_compat.windowDestroy(st.win);
+                _ = c.gdk_error_trap_pop();
+                return;
+            }
+            gtk_compat.windowDestroy(st.win);
+        }
+
         /// 释放窗口记录（从注册表摘除 + 脚本/子 WebView/字符串）。
         /// **不销毁 GTK 控件**——调用方是窗口的 destroy 信号（GTK 自己销毁控件树）
         /// 或进程收尾（无需销毁）。
@@ -1916,14 +1940,14 @@ fn Backend(comptime config: Config) type {
         /// message_json 的所有权转移给后端（emit_fn 契约：用 msg_allocator 分配、
         /// 后端用同一分配器释放——包括窗口已销毁的路径）。
         /// v0.7.0：Context.plugin_fn 垫片——self.plugins 的路由。
-    fn pluginRouteEntry(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
-        _ = window_id;
-        const self: *Self = @ptrCast(@alignCast(backend_ptr));
-        const h = self.plugins orelse return null;
-        return h.invoke(alloc, method, args_json);
-    }
+        fn pluginRouteEntry(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
+            _ = window_id;
+            const self: *Self = @ptrCast(@alignCast(backend_ptr));
+            const h = self.plugins orelse return null;
+            return h.invoke(alloc, method, args_json);
+        }
 
-    fn emitEntry(backend: *anyopaque, window_id: u32, message_json: []const u8) void {
+        fn emitEntry(backend: *anyopaque, window_id: u32, message_json: []const u8) void {
             const self: *Self = @ptrCast(@alignCast(backend));
             const task = self.allocator.create(EmitTask) catch {
                 self.allocator.free(@constCast(message_json));
@@ -2772,7 +2796,7 @@ fn Backend(comptime config: Config) type {
                 // destroy：强制销毁（绕过 delete-event 请求链；对齐 Tauri destroy()）
                 // GTK3 无 gtk_window_destroy（GTK4 才有）——用 gtk_widget_destroy
                 .destroy_win => {
-                    gtk_compat.windowDestroy(win);
+                    self.destroyWindowSafe(st);
                     return true;
                 },
                 // setScreen：移动到目标显示器工作区（gdk_display 枚举序，与
@@ -5940,7 +5964,7 @@ fn Backend(comptime config: Config) type {
                 // GBytes 非 GObject；生命周期交给函数级 keep_bytes
                 keep_bytes = bytes;
                 var bsize: c.gsize = 0;
-                raw = @constCast(@ptrCast(c.g_bytes_get_data(bytes, &bsize)));
+                raw = @ptrCast(@constCast(c.g_bytes_get_data(bytes, &bsize)));
                 size = @intCast(bsize);
             } else {
                 var surf_err: [*c]c.GError = null;
@@ -6586,7 +6610,6 @@ fn Backend(comptime config: Config) type {
             try self.writeFileAtomic(path, text);
             log.print("[autostart] enabled: {s}", .{path});
         }
-
 
         // ------------------------------------------------------------------
         // 存储 / 受限 fs / 运行时授权（v0.2.3，对齐 Windows v0.1.16–v0.1.21）
@@ -7278,7 +7301,8 @@ fn Backend(comptime config: Config) type {
                     defer alloc.free(url_json);
                     const ver_json = try std.json.Stringify.valueAlloc(alloc, env.current_version, .{});
                     defer alloc.free(ver_json);
-                    return .{ .json = try std.fmt.allocPrint(alloc,
+                    return .{ .json = try std.fmt.allocPrint(
+                        alloc,
                         "{{\"configured\":true,\"manifest_url\":{s},\"current_version\":{s},\"channel\":\"{s}\",\"restart_required\":{s}}}",
                         .{ url_json, ver_json, @tagName(env.channel), if (restart_required) "true" else "false" },
                     ) };
@@ -7551,9 +7575,10 @@ fn Backend(comptime config: Config) type {
         /// modified/created Linux 侧无 mtime 暴露给该通道，恒 0）。
         fn fsStatJson(alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
             const st = std.Io.Dir.cwd().statFile(sharedIo(), path, .{}) catch return null;
-            return std.fmt.allocPrint(alloc,
+            return std.fmt.allocPrint(
+                alloc,
                 "{{\"dir\":{s},\"size\":{d},\"modified\":{d},\"created\":{d},\"attributes\":{d}}}",
-                .{ boolStr(st.kind == .directory), st.size, 0, 0, @intFromEnum(st.kind) },
+                .{ boolStr(st.kind == .directory), st.size, 0, 0, @backingInt(st.kind) },
             ) catch null;
         }
 
@@ -8116,7 +8141,6 @@ fn Backend(comptime config: Config) type {
             return .{ .json = out };
         }
 
-
         // ------------------------------------------------------------------
         // http / ws（v0.2.3，libsoup3；与 WebKit 共享 TLS 信任链/代理栈）
         // 事件与 Windows 对齐：httpResponse {id,status,body,err?} /
@@ -8272,7 +8296,7 @@ fn Backend(comptime config: Config) type {
                 defer c.g_object_unref(@ptrCast(sess_i));
                 var gierr: [*c]c.GError = null;
                 const gbi_raw = soup_session_send_and_read(@ptrCast(sess_i), @ptrCast(msg_i), null, @ptrCast(&gierr));
-                                if (gierr != null) {
+                if (gierr != null) {
                     c.g_error_free(gierr);
                     self.emitHttpResponse(job.id, 0, "", "CannotConnect");
                     return;
@@ -8341,7 +8365,7 @@ fn Backend(comptime config: Config) type {
                 defer c.g_object_unref(@ptrCast(session));
                 var gerr: [*c]c.GError = null;
                 const gbytes_raw = soup_session_send_and_read(@ptrCast(session), @ptrCast(msg), null, @ptrCast(&gerr));
-                                if (gerr != null) {
+                if (gerr != null) {
                     const reason = a.dupe(u8, std.mem.span(gerr.*.message)) catch "";
                     defer if (reason.len > 0) a.free(reason);
                     log.print("[upload] id={d} chunk {d} failed: {s} (state kept at {d})", .{ job.id, idx, reason, offset });
@@ -8514,7 +8538,7 @@ fn Backend(comptime config: Config) type {
             if (job.session == null) return error.SoupUnavailable;
 
             log.print("[http] {s} {s} (id={d}, stream={s}, proxy={s}{s})", .{
-                req.method, req.url, id, boolStr(req.stream), req.proxy orelse "-",
+                req.method,                                  req.url, id, boolStr(req.stream), req.proxy orelse "-",
                 if (req.upload_progress) ", upload" else "",
             });
             // v0.3.8 E6：粗粒度上传进度（0/total 起始帧；soup 无字节级上传进度）
@@ -9247,10 +9271,9 @@ fn Backend(comptime config: Config) type {
                         if (!ok_seal) {
                             const err_name: []const u8 = if (inv.seal == null) "IsolationRequired" else "IsoTampered";
                             log.print("[iso] invoke rejected ({s}) id={d} method={s} args={s} nonce={s} sig={s}", .{
-                                err_name,                inv.id,
-                                inv.method,              inv.args_json,
-                                if (inv.seal) |sl| sl.nonce_hex else "",
-                                if (inv.seal) |sl| sl.sig_hex else "",
+                                err_name,                                inv.id,
+                                inv.method,                              inv.args_json,
+                                if (inv.seal) |sl| sl.nonce_hex else "", if (inv.seal) |sl| sl.sig_hex else "",
                             });
                             const rej = try ipc.encodeReject(self.allocator, inv.id, err_name);
                             defer self.allocator.free(rej);
@@ -9476,7 +9499,8 @@ fn Backend(comptime config: Config) type {
                 const redirected = c.webkit_navigation_action_is_redirect(action) != 0;
                 if (jsonStr(self.allocator, url)) |uj| {
                     defer self.allocator.free(uj);
-                    const payload = std.fmt.allocPrint(self.allocator,
+                    const payload = std.fmt.allocPrint(
+                        self.allocator,
                         "{{\"url\":{s},\"id\":0,\"redirected\":{},\"policy\":\"{s}\"}}",
                         .{ uj, redirected, @tagName(policy) },
                     ) catch null;
@@ -9506,7 +9530,8 @@ fn Backend(comptime config: Config) type {
                 const policy = config.webview.new_window;
                 if (jsonStr(self.allocator, url)) |uj| {
                     defer self.allocator.free(uj);
-                    const payload = std.fmt.allocPrint(self.allocator,
+                    const payload = std.fmt.allocPrint(
+                        self.allocator,
                         "{{\"url\":{s},\"policy\":\"{s}\"}}",
                         .{ uj, @tagName(policy) },
                     ) catch null;
@@ -9583,7 +9608,8 @@ fn Backend(comptime config: Config) type {
                 .allow => c.webkit_permission_request_allow(req),
                 else => c.webkit_permission_request_deny(req),
             }
-            const payload = std.fmt.allocPrint(self.allocator,
+            const payload = std.fmt.allocPrint(
+                self.allocator,
                 "{{\"url\":\"\",\"kind\":\"{s}\",\"policy\":\"{s}\"}}",
                 .{ @tagName(kind), @tagName(policy) },
             ) catch return 1;
@@ -10074,7 +10100,7 @@ fn Backend(comptime config: Config) type {
             // 父销毁级联关子窗口（子窗口的 destroy 会重入本回调并自行摘除）
             while (self.findWindowByParent(closed_id)) |child| {
                 log.print("[linux] cascade close window #{d} (parent #{d} gone)", .{ child.id, closed_id });
-                gtk_compat.windowDestroy(child.win);
+                self.destroyWindowSafe(child);
             }
             // 全部窗口都销毁才退出主循环（primary / 降级两种主循环形态统一走这里）
             if (self.windows.items.len == 0) {
@@ -10267,6 +10293,12 @@ fn Backend(comptime config: Config) type {
                 const display = c.gdk_window_get_display(gdk_win) orelse return null;
                 const xdisplay = c.gdk_x11_display_get_xdisplay(display);
                 if (xdisplay == null) return null;
+                // v0.7.5：窗口销毁后 X 焦点可能短暂指向已销毁的 XID（focus
+                // revert 与 DestroyWindow 竞争），XQueryTree 触发 BadWindow；
+                // GDK 默认错误处理器直接 abort（CI exit 133）。GTK3 用 error trap
+                // 包住查询链，错误按“未聚焦”处理（回退 GTK 焦点属性）。
+                c.gdk_error_trap_push();
+                defer _ = c.gdk_error_trap_pop();
                 var focus: c.Window = 0;
                 var revert: c_int = 0;
                 _ = c.XGetInputFocus(xdisplay, &focus, &revert);
@@ -10701,9 +10733,9 @@ test "v0.4.3 L6: FFM 桌面判定（令牌匹配，不做子串误命中）" {
 
 test "gdkCursorName: 14 种 CursorKind 全部映射到 GDK 标准光标名" {
     const kinds = [_]ipc.CursorKind{
-        .default, .arrow,     .ibeam,     .crosshair,
-        .hand,    .wait,      .help,      .not_allowed,
-        .size_ns, .size_ew,   .size_nwse, .size_nesw,
+        .default, .arrow,    .ibeam,     .crosshair,
+        .hand,    .wait,     .help,      .not_allowed,
+        .size_ns, .size_ew,  .size_nwse, .size_nesw,
         .move,    .up_arrow,
     };
     for (kinds) |kind| {
@@ -10848,7 +10880,6 @@ test "windowEventPayloadJson: 字段名带引号、多字段与空字段" {
         try testing.expectEqualStrings("{\"width\":9007199254740993}", json);
     }
 }
-
 
 /// v0.3.16 G20：GPU 策略环境变量（必须在 WebKit 首次实例化之前 setenv）。
 /// 显式 never → WEBKIT_DISABLE_COMPOSITING_MODE=1；auto + NVIDIA（/proc/driver/
