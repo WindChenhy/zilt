@@ -2,7 +2,13 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.6.5**（功能切片：模板/doctor/docs——doctor 增强 + zilt upgrade + create-zilt-app
+> 当前：**v0.7.2**（插件化试点与开发指南——pilot-store 试点 + PLUGINS.md + 插件 E2E；2026-11-30）。
+> 发版：tag `v0.7.2` → `3cdf235`，CI run **46407704347** 全绿（Windows/GTK4/GTK3/arm64/打包），
+> Release `Zilt-0.7.2-x64-setup.exe` + zip，已标记 **Latest**。
+> 上一版：**v0.7.1**（插件工具链——`zilt plugin new/add/check` + git-based 分发；tag `v0.7.1` → `23aafed`，
+> CI run **46409585025**；Release `Zilt-0.7.1-x64-setup.exe` + zip；含 Zig 0.17 chmod 构建修复）。
+> 上一版：**v0.7.0**（插件核心——进程外 MCP 宿主 + ACL 三层 + demo 回环；tag → 9dd839d，Release 已发布）。
+> 上一功能面：**v0.6.5**（功能切片：模板/doctor/docs——doctor 增强 + zilt upgrade + create-zilt-app
 > 深化 + 模板一致性门禁；**v0.6 功能面就此收口**，H19 维持弹性位不排期；2026-11-29）。
 > 发版：tag `v0.6.5` → `f0d3d10`，CI run **46261269392** 全绿（Windows/GTK4/GTK3/arm64/打包），
 > Release 已发布并标记 Latest（`Zilt-0.6.5-x64-setup.exe` + zip）。
@@ -339,6 +345,25 @@ grep` 接不到（stdout 空）——与 doctor --json 初版同款问题 | doct
 > 受 openbox 二次摆放（150,120 → 197,133）与 configure 事件合并影响：位置容差统一 ±64、
 > state 加 1s 收敛轮询、尺寸改为「事件或 state 任一精确命中」。不改库代码，故 tag 与 Release
 > 产物不受影响。
+
+### v0.7.x 逐版本交付（2026-11-29 → 2026-11-30，插件生态）
+
+> spec：[DESIGN_v0.7_plugins.md](DESIGN_v0.7_plugins.md)；ADR：[ADR_v0.7_plugin_loading.md](ADR_v0.7_plugin_loading.md)
+> （加载机制 = 进程外 MCP stdio；分发 = git-based）。
+
+| 版本 | 主题 | 交付 |
+|---|---|---|
+| v0.7.0 | 插件核心 | `zilt-plugin.json` manifest 解析/校验（未知字段报错 / provides 命令与事件面 / 权限声明）；进程外 MCP stdio 宿主（懒启动 / 空闲回收 / 握手超时 / SIGTERM→SIGKILL）；宿主 dispatch 钩子 + Windows/Linux/headless 接线；ACL 三层（deny 优先 / 装载校验 / 运行时 glob）；demo 回环插件 + 冒烟 `c-plugin`；跨分配器 free 修复 |
+| v0.7.1 | 工具链与分发 | `zilt plugin new/add/check`；Node MCP 插件模板 + 双平台 shim + chmod；git-based `plugin add`（owner/repo / 本地路径 / git URL、`--rev`、`.git` 剔除、权限注入提示）；CI 插件工具链 E2E |
+| v0.7.2 | 试点与文档 | `plugins/pilot-store` 内置 store 插件化试点（保留内置默认）；`docs/PLUGINS.md` 开发/权限/分发指南；宿主/前端 pilot 接线；冒烟 plugin 回环（pilot 计数） |
+
+**v0.7.1 / v0.7.2 tag 重推（2026-11-30）**：首版 tag（4706861 / 6332bbe）的 tag CI 被四处 CI 缺陷拦住
+（多行 printf 破坏 YAML、grep 未算 JSON 转义、zilt stderr 管道空输入、`plugin add --dir=.` 落位路径），
+且 v0.7.1 在 Linux 上有 Zig 0.17 `Io.File.Stat.mode` 编译错误。处理：
+① CI 修复收敛到 main（148faed / b8fb861 / 34c3859 / 53dde54 / 3cdf235）；
+② v0.7.1 tag 移到 4706861 + 同批 CI 修复 + `std.c.chmod` 构建修复（23aafed；App 代码仅该 chmod 差异）；
+③ v0.7.2 tag 移到 3cdf235（含全部 CI 修复，应用代码不变）。
+发版：v0.7.1 → run **46409585025**；v0.7.2 → run **46407704347**；**Latest = v0.7.2**。
 
 ## 0. 差距分析结论
 

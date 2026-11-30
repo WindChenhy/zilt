@@ -6,7 +6,16 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.6.5（2026-11-29，模板/doctor/docs）** —— v0.6 功能切片收口：
+**当前状态：v0.7.2（2026-11-30，插件化试点与开发指南）** —— v0.7 插件生态三片收口：
+v0.7.0 插件核心（`zilt-plugin.json` manifest + 进程外 MCP stdio 宿主 + ACL 三层 + demo 回环）、
+v0.7.1 工具链（`zilt plugin new/add/check` + git-based `plugin add` + 权限注入提示）、
+v0.7.2 `plugins/pilot-store` 试点（保留内置默认）+ [docs/PLUGINS.md](docs/PLUGINS.md) +
+插件 E2E。tag `v0.7.2` → `3cdf235`，Release `Zilt-0.7.2-x64-setup.exe` + zip 已标记 **Latest**。
+v0.7.1（2026-11-30，插件工具链）—— tag `v0.7.1` → `23aafed`，Release `Zilt-0.7.1-x64-setup.exe` + zip；
+tag 重推时补 Zig 0.17 `Io.File.Stat.mode` 移除后的 `std.c.chmod` 构建修复（Linux CLI 可编译）。
+v0.7.0（2026-11-29，插件核心）—— manifest 校验 + 进程外宿主（懒启动/空闲回收/握手超时）+
+dispatch 钩子 + ACL 三层 + demo 插件；tag → 9dd839d，Release 已发布。
+v0.6.5（2026-11-29，模板/doctor/docs）—— v0.6 功能切片收口：
 `zilt doctor` 增强（`--json` 机器可读门禁 / `--gtk=gtk3|gtk4` 变体感知 /
 macOS 独立分支 / WebKitWebDriver 探针；检查项全单测）+ `zilt upgrade`
 （升级已有项目的 vendored 框架源码，应用自有文件不动，旧树自动备份）+
