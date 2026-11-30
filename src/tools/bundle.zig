@@ -1,9 +1,12 @@
 //! 打包工具：`zig build bundle` → dist/ 下产出
-//!   1) <name>-<ver>-x64.zip          便携版（exe + README）
-//!   2) <name>-<ver>-x64-setup.nsi    NSIS 安装脚本
-//!   3) <name>-<ver>-x64-setup.exe    安装器（本机有 makensis 时；含 WebView2 引导）
+//!   1) <name>-<ver>-<arch>.zip          便携版（exe + README）
+//!   2) <name>-<ver>-<arch>-setup.nsi    NSIS 安装脚本
+//!   3) <name>-<ver>-<arch>-setup.exe    安装器（本机有 makensis 时；含 WebView2 引导）
 //!
 //! argv[1] = 待打包 exe 路径（build 系统经 addArtifactArg 注入 Release 构建）。
+//! argv[2] = 目标架构（可选：x86_64 / aarch64；缺省按宿主）。
+//! v0.7.3：跨构建（ARM64 目标、x64 宿主）时工具本身仍为宿主原生，产物按 argv[2]
+//! 命名并选择 WebView2 安装器架构。
 
 const std = @import("std");
 const zilt = @import("zilt");
@@ -41,10 +44,22 @@ pub fn main() !void {
     const exe_path = try std.unicode.utf16LeToUtf8Alloc(alloc, std.mem.span(argv_w[1]));
     defer alloc.free(exe_path);
 
+    // argv[2] 可选：目标架构（交叉构建时 build.zig 注入）
+    var target_arch_buf: ?[]u8 = null;
+    defer if (target_arch_buf) |v| alloc.free(v);
+    const target_arch: []const u8 = blk: {
+        if (argc >= 3) {
+            target_arch_buf = std.unicode.utf16LeToUtf8Alloc(alloc, std.mem.span(argv_w[2])) catch null;
+            if (target_arch_buf) |v| break :blk v;
+        }
+        break :blk @tagName(@import("builtin").cpu.arch);
+    };
+    const arch = archLabel(target_arch);
+
     // dist/ 输出目录
     mkdirW(alloc, "dist");
 
-    const dir_name = try std.fmt.allocPrint(alloc, "{s}-{s}-x64", .{ meta.app_name, meta.version });
+    const dir_name = try std.fmt.allocPrint(alloc, "{s}-{s}-{s}", .{ meta.app_name, meta.version, arch });
     defer alloc.free(dir_name);
 
     // ---- 1) 便携 zip ----
@@ -111,6 +126,38 @@ pub fn main() !void {
     const env_ext = win32.getEnvUtf8(alloc, "ZILT_INSTALLER_EXT");
     defer if (env_ext) |v| alloc.free(v);
 
+    // v0.7.3：WebView2 供应模式。显式 ZILT_WEBVIEW2_MODE 优先；
+    // ZILT_WEBVIEW2_OFFLINE=1 等价于 embed（捆绑离线安装器）。
+    const env_wv_mode = win32.getEnvUtf8(alloc, "ZILT_WEBVIEW2_MODE");
+    defer if (env_wv_mode) |v| alloc.free(v);
+    const env_wv_offline = win32.getEnvUtf8(alloc, "ZILT_WEBVIEW2_OFFLINE");
+    defer if (env_wv_offline) |v| alloc.free(v);
+    const env_wv_installer = win32.getEnvUtf8(alloc, "ZILT_WEBVIEW2_INSTALLER");
+    defer if (env_wv_installer) |v| alloc.free(v);
+
+    var wv_mode: bundler.WebView2Mode = .download;
+    if (env_wv_mode) |v| {
+        if (std.mem.eql(u8, v, "download")) {
+            wv_mode = .download;
+        } else if (std.mem.eql(u8, v, "embed")) {
+            wv_mode = .embed;
+        } else if (std.mem.eql(u8, v, "offline")) {
+            wv_mode = .offline;
+        } else if (std.mem.eql(u8, v, "skip")) {
+            wv_mode = .skip;
+        } else if (v.len > 0) {
+            log.print("[bundle] 未知 ZILT_WEBVIEW2_MODE='{s}'（download/embed/offline/skip），回退 download", .{v});
+        }
+    } else if (env_wv_offline) |v| {
+        if (v.len > 0 and v[0] == '1') wv_mode = .embed;
+    }
+    const wv_installer: ?[]const u8 = if (env_wv_installer) |v| (if (v.len > 0) v else null) else null;
+    if (wv_mode == .embed and wv_installer == null) {
+        log.print("[bundle] embed 模式缺少 ZILT_WEBVIEW2_INSTALLER，回退 download", .{});
+        wv_mode = .download;
+    }
+    log.print("[bundle] target arch={s}, WebView2 mode={s}", .{ arch, @tagName(wv_mode) });
+
     var scheme_buf: [1][]const u8 = undefined;
     const schemes: []const []const u8 = if (env_scheme) |v| blk: {
         if (v.len == 0) break :blk &.{};
@@ -146,6 +193,12 @@ pub fn main() !void {
         // 内容直插 Section "Install" 的 pre/post 占位）
         .pre_hook_nsh = readHookFile(alloc, "ZILT_INSTALLER_HOOK_PRE"),
         .post_hook_nsh = readHookFile(alloc, "ZILT_INSTALLER_HOOK_POST"),
+        // v0.7.3：WebView2 安装模式与目标架构
+        .webview2 = .{
+            .mode = wv_mode,
+            .arch = arch,
+            .installer_path = wv_installer,
+        },
     });
     // makensis 以 UTF-8 BOM 识别编码（脚本含非 ASCII 注释）
     // v0.3.11 E1b：{SIDECAR_DIR} = exe 所在目录（sidecar 与 exe 同目录分发）
@@ -198,6 +251,14 @@ pub fn main() !void {
 }
 
 // ---- 小工具 ----
+
+/// Zig 架构名 → 分发命名（NSIS/zip 目录/WebView2 安装器共用）。
+fn archLabel(raw: []const u8) []const u8 {
+    if (std.mem.eql(u8, raw, "aarch64") or std.mem.eql(u8, raw, "arm64")) return "arm64";
+    if (std.mem.eql(u8, raw, "x86_64") or std.mem.eql(u8, raw, "x64")) return "x64";
+    if (std.mem.eql(u8, raw, "x86")) return "x86";
+    return "x64";
+}
 
 fn mkdirW(alloc: std.mem.Allocator, path_u8: []const u8) void {
     const w = std.unicode.utf8ToUtf16LeAllocZ(alloc, path_u8) catch return;

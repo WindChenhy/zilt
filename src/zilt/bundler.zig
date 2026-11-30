@@ -106,6 +106,42 @@ fn appendU32(alloc: std.mem.Allocator, out: *std.ArrayList(u8), v: u32) !void {
 // NSIS 安装器脚本生成
 // ---------------------------------------------------------------------------
 
+/// v0.7.3：WebView2 供应模式。
+///   download —— 安装时检测缺失 → 下载官方安装器并静默安装（默认）
+///   embed    —— 把离线安装器嵌入 setup.exe（`$PLUGINSDIR`），安装时执行
+///   offline  —— 不嵌入；从 setup.exe 同目录查找离线安装器执行
+///   skip     —— 完全跳过程序化供应（企业镜像预装运行时）
+pub const WebView2Mode = enum { download, embed, offline, skip };
+
+pub const WebView2Config = struct {
+    mode: WebView2Mode = .download,
+    /// Windows PE 架构名："x64" / "arm64" / "x86"
+    arch: []const u8 = "x64",
+    /// embed 模式：离线安装器本机路径（makensis 可访问）
+    installer_path: ?[]const u8 = null,
+    /// 覆盖下载地址（默认按 arch 选官方链接）
+    download_url: ?[]const u8 = null,
+};
+
+/// 官方离线安装器文件名（offline 模式按 `$EXEDIR\<name>` 查找）。
+pub fn webview2InstallerName(arch: []const u8) []const u8 {
+    if (std.mem.eql(u8, arch, "arm64") or std.mem.eql(u8, arch, "aarch64"))
+        return "MicrosoftEdgeWebView2RuntimeInstallerARM64.exe";
+    if (std.mem.eql(u8, arch, "x86"))
+        return "MicrosoftEdgeWebView2RuntimeInstallerX86.exe";
+    return "MicrosoftEdgeWebView2RuntimeInstallerX64.exe";
+}
+
+/// 默认下载地址：x64 沿用既有独立安装器链接；ARM64 用通用 Evergreen
+/// bootstrapper（按设备架构下载运行时）。实测 2026-11-30：
+/// linkid=2124701 → MicrosoftEdgeWebView2RuntimeInstallerX64.exe
+/// linkid=2124703 → MicrosoftEdgeWebview2Setup.exe（1.8MB，通用）
+pub fn webview2DefaultUrl(arch: []const u8) []const u8 {
+    if (std.mem.eql(u8, arch, "arm64") or std.mem.eql(u8, arch, "aarch64"))
+        return "https://go.microsoft.com/fwlink/?linkid=2124703";
+    return "https://go.microsoft.com/fwlink/?linkid=2124701";
+}
+
 pub const InstallerConfig = struct {
     app_name: []const u8,
     version: []const u8,
@@ -138,6 +174,8 @@ pub const InstallerConfig = struct {
     pre_hook_nsh: ?[]const u8 = null,
     /// post-hook：插在注册表写入之后、SectionEnd 之前
     post_hook_nsh: ?[]const u8 = null,
+    /// v0.7.3：WebView2 供应模式与目标架构
+    webview2: WebView2Config = .{},
 };
 
 /// NSIS 字符串转义（$\ = 双引号，$$ = 字面 $）。
@@ -196,29 +234,10 @@ pub fn generateNsis(alloc: std.mem.Allocator, cfg: InstallerConfig) ![]u8 {
         \\UninstPage uninstConfirm
         \\UninstPage instfiles
         \\
-        \\; ---- WebView2 Runtime（Evergreen）检测与引导 ----
-        \\; NSIS 为 32 位进程，HKLM 读取自动落在 32 位视图（WOW6432Node）。
-        \\Function MaybeInstallWebView2
-        \\  ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-        \\  ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-        \\  ${If} $R0 == ""
-        \\  ${AndIf} $R1 == ""
-        \\    DetailPrint "WebView2 runtime not found; downloading Evergreen bootstrapper..."
-        \\    NSISdl::download /TIMEOUT=60000 "https://go.microsoft.com/fwlink/?linkid=2124701" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        \\    Pop $R2
-        \\    ${If} $R2 == "success"
-        \\      ExecWait '"$TEMP\MicrosoftEdgeWebview2Setup.exe" /silent /install' $R3
-        \\      DetailPrint "WebView2 bootstrapper exit code: $R3"
-        \\    ${Else}
-        \\      MessageBox MB_ICONEXCLAMATION "无法下载 WebView2 运行时，请手动安装后重试。$\n错误: $R2"
-        \\    ${EndIf}
-        \\  ${Else}
-        \\    DetailPrint "WebView2 runtime found ($R0$R1)"
-        \\  ${EndIf}
-        \\FunctionEnd
+        \\{WEBVIEW2_FUNC}
         \\
         \\Section "Install"
-        \\  Call MaybeInstallWebView2
+        \\{WEBVIEW2_CALL}
         \\{HOOK_PRE}
         \\{UPGRADE_CHECK}
         \\  SetOutPath "$INSTDIR"
@@ -252,6 +271,7 @@ pub fn generateNsis(alloc: std.mem.Allocator, cfg: InstallerConfig) ![]u8 {
     ;
 
     var cur: []u8 = try replaceAll(alloc, tpl, "{NAME}", name);
+    errdefer alloc.free(cur); // 后续任一步报错（如 embed 缺安装器）不留半成品
     cur = try repStep(alloc, cur, "{VER}", version);
     cur = try repStep(alloc, cur, "{PUB}", publisher);
     cur = try repStep(alloc, cur, "{EXENAME}", exe_name);
@@ -261,6 +281,14 @@ pub fn generateNsis(alloc: std.mem.Allocator, cfg: InstallerConfig) ![]u8 {
     // v0.4.1 H13：安装钩子（NSIS 片段直插；null = 移除占位）
     cur = try repStep(alloc, cur, "{HOOK_PRE}", cfg.pre_hook_nsh orelse "");
     cur = try repStep(alloc, cur, "{HOOK_POST}", cfg.post_hook_nsh orelse "");
+
+    // v0.7.3：WebView2 供应（download/embed/offline/skip）
+    {
+        const wv_func = try buildWebView2Func(alloc, cfg.webview2);
+        defer alloc.free(wv_func);
+        cur = try repStep(alloc, cur, "{WEBVIEW2_FUNC}", wv_func);
+        cur = try repStep(alloc, cur, "{WEBVIEW2_CALL}", if (cfg.webview2.mode == .skip) "" else "  Call MaybeInstallWebView2");
+    }
 
     // v0.1.15：per-machine / License / 图标 / 协议与文件关联 / 升级检测
     {
@@ -341,6 +369,85 @@ pub fn generateNsis(alloc: std.mem.Allocator, cfg: InstallerConfig) ![]u8 {
         cur = try repStep(alloc, cur, "@UNINST_ROOT@", if (cfg.per_machine) "HKLM" else "HKCU");
     }
     return cur;
+}
+
+/// v0.7.3：生成 WebView2 供应的 NSIS 函数体。
+/// 检测部分对所有非 skip 模式一致（HKLM+HKCU 的 EdgeUpdate Clients pv）；
+/// 缺失时的动作由模式决定。
+fn buildWebView2Func(alloc: std.mem.Allocator, cfg: WebView2Config) ![]u8 {
+    const arch_comment = cfg.arch;
+    if (cfg.mode == .skip) {
+        return std.fmt.allocPrint(alloc,
+            \\; ---- WebView2 Runtime：skip（目标架构 {s}，企业镜像预装）----
+            \\Function MaybeInstallWebView2
+            \\  DetailPrint "WebView2 provisioning skipped (ZILT_WEBVIEW2_MODE=skip)"
+            \\FunctionEnd
+        , .{arch_comment});
+    }
+
+    const installer_name = webview2InstallerName(cfg.arch);
+    const body: []u8 = switch (cfg.mode) {
+        .download => blk: {
+            const url = cfg.download_url orelse webview2DefaultUrl(cfg.arch);
+            const url_esc = try nsisEscape(alloc, url);
+            defer alloc.free(url_esc);
+            break :blk try std.fmt.allocPrint(alloc,
+                \\    DetailPrint "WebView2 runtime not found; downloading installer..."
+                \\    NSISdl::download /TIMEOUT=60000 "{s}" "$TEMP\{s}"
+                \\    Pop $R2
+                \\    ${{If}} $R2 == "success"
+                \\      ExecWait '"$TEMP\{s}" /silent /install' $R3
+                \\      DetailPrint "WebView2 installer exit code: $R3"
+                \\    ${{Else}}
+                \\      MessageBox MB_ICONEXCLAMATION "无法下载 WebView2 运行时，请手动安装后重试。$\n错误: $R2"
+                \\    ${{EndIf}}
+            , .{ url_esc, installer_name, installer_name });
+        },
+        .embed => blk: {
+            const path = cfg.installer_path orelse return error.MissingWebView2Installer;
+            const path_esc = try nsisEscape(alloc, path);
+            defer alloc.free(path_esc);
+            break :blk try std.fmt.allocPrint(alloc,
+                \\    DetailPrint "WebView2 runtime not found; installing bundled offline installer..."
+                \\    InitPluginsDir
+                \\    SetCompress off
+                \\    File /oname=$PLUGINSDIR\{s} "{s}"
+                \\    SetCompress auto
+                \\    ExecWait '"$PLUGINSDIR\{s}" /silent /install' $R3
+                \\    DetailPrint "WebView2 offline installer exit code: $R3"
+                \\    ${{If}} $R3 != 0
+                \\      MessageBox MB_ICONEXCLAMATION "WebView2 离线安装失败（exit $R3），请手动安装后重试。"
+                \\    ${{EndIf}}
+            , .{ installer_name, path_esc, installer_name });
+        },
+        .offline => try std.fmt.allocPrint(alloc,
+            \\    DetailPrint "WebView2 runtime not found; looking for offline installer next to setup.exe..."
+            \\    IfFileExists "$EXEDIR\{s}" 0 wv2_missing
+            \\      ExecWait '"$EXEDIR\{s}" /silent /install' $R3
+            \\      DetailPrint "WebView2 offline installer exit code: $R3"
+            \\      Goto wv2_done
+            \\    wv2_missing:
+            \\      MessageBox MB_ICONEXCLAMATION "未找到 WebView2 离线安装器 $\"$EXEDIR\{s}$\"，请将其与安装器放在同一目录后重试。"
+            \\    wv2_done:
+        , .{ installer_name, installer_name, installer_name }),
+        .skip => unreachable,
+    };
+    defer alloc.free(body);
+
+    return std.fmt.allocPrint(alloc,
+        \\; ---- WebView2 Runtime（Evergreen）检测与引导（v0.7.3 模式：{s}，架构：{s}）----
+        \\; NSIS 为 32 位进程，HKLM 读取自动落在 32 位视图（WOW6432Node）。
+        \\Function MaybeInstallWebView2
+        \\  ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\{{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}}" "pv"
+        \\  ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}}" "pv"
+        \\  ${{If}} $R0 == ""
+        \\  ${{AndIf}} $R1 == ""
+        \\{s}
+        \\  ${{Else}}
+        \\    DetailPrint "WebView2 runtime found ($R0$R1)"
+        \\  ${{EndIf}}
+        \\FunctionEnd
+    , .{ @tagName(cfg.mode), arch_comment, body });
 }
 
 /// 安装段：URL 协议注册（v0.1.15）。每个 scheme 生成 4 条 WriteRegStr。
@@ -556,6 +663,101 @@ test "generateNsis: 关键指令与插值" {
     try testing.expect(std.mem.indexOf(u8, script, "WriteUninstaller") != null);
     // 快捷方式
     try testing.expect(std.mem.indexOf(u8, script, "CreateShortCut") != null);
+}
+
+test "v0.7.3: WebView2 供应模式（arm64 download / embed / offline / skip）" {
+    const alloc = testing.allocator;
+    const base: InstallerConfig = .{
+        .app_name = "Zilt",
+        .version = "0.7.3",
+        .publisher = "Zilt",
+        .exe_name = "zilt-app.exe",
+        .app_id = "app.zilt.desktop",
+        .out_path = "dist/setup.exe",
+        .exe_path = "C:\\build\\zilt-app.exe",
+    };
+
+    // arm64 + download：通用 bootstrapper（linkid=2124703），不再用 x64 链接
+    const arm = try generateNsis(alloc, .{
+        .app_name = base.app_name,
+        .version = base.version,
+        .publisher = base.publisher,
+        .exe_name = base.exe_name,
+        .app_id = base.app_id,
+        .out_path = base.out_path,
+        .exe_path = base.exe_path,
+        .webview2 = .{ .arch = "arm64" },
+    });
+    defer alloc.free(arm);
+    try testing.expect(std.mem.indexOf(u8, arm, "linkid=2124703") != null);
+    try testing.expect(std.mem.indexOf(u8, arm, "linkid=2124701") == null);
+    try testing.expect(std.mem.indexOf(u8, arm, "架构：arm64") != null);
+    try testing.expect(std.mem.indexOf(u8, arm, "MicrosoftEdgeWebView2RuntimeInstallerARM64.exe") != null);
+
+    // embed 缺安装器 → 明确报错（不是静默降级）
+    try testing.expectError(error.MissingWebView2Installer, generateNsis(alloc, .{
+        .app_name = base.app_name,
+        .version = base.version,
+        .publisher = base.publisher,
+        .exe_name = base.exe_name,
+        .app_id = base.app_id,
+        .out_path = base.out_path,
+        .exe_path = base.exe_path,
+        .webview2 = .{ .mode = .embed, .arch = "arm64" },
+    }));
+
+    // embed：离线安装器嵌入 $PLUGINSDIR（store 不压缩）
+    const emb = try generateNsis(alloc, .{
+        .app_name = base.app_name,
+        .version = base.version,
+        .publisher = base.publisher,
+        .exe_name = base.exe_name,
+        .app_id = base.app_id,
+        .out_path = base.out_path,
+        .exe_path = base.exe_path,
+        .webview2 = .{
+            .mode = .embed,
+            .arch = "arm64",
+            .installer_path = "C:\\cache\\wv2\\MicrosoftEdgeWebView2RuntimeInstallerARM64.exe",
+        },
+    });
+    defer alloc.free(emb);
+    try testing.expect(std.mem.indexOf(u8, emb, "File /oname=$PLUGINSDIR\\MicrosoftEdgeWebView2RuntimeInstallerARM64.exe \"C:\\cache\\wv2\\MicrosoftEdgeWebView2RuntimeInstallerARM64.exe\"") != null);
+    try testing.expect(std.mem.indexOf(u8, emb, "SetCompress off") != null);
+    try testing.expect(std.mem.indexOf(u8, emb, "NSISdl::download") == null);
+
+    // offline：从 $EXEDIR 查找，不嵌入、不下载
+    const off = try generateNsis(alloc, .{
+        .app_name = base.app_name,
+        .version = base.version,
+        .publisher = base.publisher,
+        .exe_name = base.exe_name,
+        .app_id = base.app_id,
+        .out_path = base.out_path,
+        .exe_path = base.exe_path,
+        .webview2 = .{ .mode = .offline, .arch = "arm64" },
+    });
+    defer alloc.free(off);
+    try testing.expect(std.mem.indexOf(u8, off, "IfFileExists \"$EXEDIR\\MicrosoftEdgeWebView2RuntimeInstallerARM64.exe\"") != null);
+    try testing.expect(std.mem.indexOf(u8, off, "NSISdl::download") == null);
+    try testing.expect(std.mem.indexOf(u8, off, "File /oname=$PLUGINSDIR") == null);
+
+    // skip：不检测、不下载、不安装
+    const skip = try generateNsis(alloc, .{
+        .app_name = base.app_name,
+        .version = base.version,
+        .publisher = base.publisher,
+        .exe_name = base.exe_name,
+        .app_id = base.app_id,
+        .out_path = base.out_path,
+        .exe_path = base.exe_path,
+        .webview2 = .{ .mode = .skip },
+    });
+    defer alloc.free(skip);
+    try testing.expect(std.mem.indexOf(u8, skip, "provisioning skipped") != null);
+    try testing.expect(std.mem.indexOf(u8, skip, "NSISdl::download") == null);
+    try testing.expect(std.mem.indexOf(u8, skip, "ReadRegStr $R0 HKLM \"SOFTWARE\\Microsoft\\EdgeUpdate") == null);
+    try testing.expect(std.mem.indexOf(u8, skip, "Call MaybeInstallWebView2") == null);
 }
 
 test "replaceAll" {

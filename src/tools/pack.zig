@@ -2,11 +2,13 @@
 //! （exe 输入由 build.zig 注入 argv[1]，meta 来自 src/app_meta.zig）
 //!
 //! 产物：
-//!   msi      → <name>-<version>-x64.wxs（本机有 WiX 时自动构建 .msi，否则输出构建说明）
+//!   msi      → <name>-<version>-<arch>.wxs（本机有 WiX 时自动构建 .msi，否则输出构建说明）
 //!   macos    → <name>.app/（Info.plist + exe）+ bundle-dmg.sh（hdiutil，仅 macOS 可执行）
 //!   appimage → AppDir/（AppRun + usr/… + .desktop）+ build-appimage.sh（mksquashfs，仅 Linux）
-//!   deb      → <pkg>_<version>_amd64.deb（真实 ar+tar+gz 产物，可直接安装）
+//!   deb      → <pkg>_<version>_<debarch>.deb（真实 ar+tar+gz 产物，可直接安装）
 //!   rpm      → <pkg>.spec（rpmbuild 可构建）
+//!
+//! argv[1] = exe 输入；argv[2] = 目标架构（v0.7.3：x86_64 / aarch64，缺省宿主）。
 //!
 //! Windows 代码签名（ Authenticode）：`ZILT_PACK_SIGN=<file> ZILT_SIGN_PFX=<pfx>
 //! ZILT_SIGN_PASS=<pass> ZILT_SIGN_TS=<url>` 调用 signtool；未安装时输出指引。
@@ -110,6 +112,28 @@ fn getFullPathW(alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
     return std.unicode.utf16LeToUtf8Alloc(alloc, buf[0..n]) catch null;
 }
 
+/// 输入架构名 → Zig 规范名（PackMeta.arch 语义）。
+fn normalizeArch(raw: []const u8) []const u8 {
+    if (std.mem.eql(u8, raw, "aarch64") or std.mem.eql(u8, raw, "arm64")) return "aarch64";
+    if (std.mem.eql(u8, raw, "x86_64") or std.mem.eql(u8, raw, "x64")) return "x86_64";
+    if (std.mem.eql(u8, raw, "x86")) return "x86";
+    return "x86_64";
+}
+
+/// 分发命名（zip/NSIS 惯例）：x64 / arm64 / x86。
+fn distArch(arch: []const u8) []const u8 {
+    if (std.mem.eql(u8, arch, "aarch64")) return "arm64";
+    if (std.mem.eql(u8, arch, "x86")) return "x86";
+    return "x64";
+}
+
+/// WiX candle/MSIX ProcessorArchitecture 命名。
+fn wixArch(arch: []const u8) []const u8 {
+    if (std.mem.eql(u8, arch, "aarch64")) return "arm64";
+    if (std.mem.eql(u8, arch, "x86")) return "x86";
+    return "x64";
+}
+
 fn exeBaseName(alloc: std.mem.Allocator, meta: PackMeta) ![]const u8 {
     if (std.mem.endsWith(u8, meta.exe_name, ".exe")) return meta.exe_name[0 .. meta.exe_name.len - 4];
     _ = alloc;
@@ -128,6 +152,11 @@ pub fn main() !void {
     if (argv_raw != null and argc > 1) {
         exe_path = std.unicode.utf16LeToUtf8Alloc(alloc, std.mem.span(argv_raw.?[1])) catch null;
     }
+    // v0.7.3：argv[2] = 目标架构（交叉构建时 build.zig 注入；缺省宿主）
+    const arch: []const u8 = if (argv_raw != null and argc > 2)
+        normalizeArch(std.unicode.utf16LeToUtf8Alloc(alloc, std.mem.span(argv_raw.?[2])) catch @tagName(@import("builtin").cpu.arch))
+    else
+        normalizeArch(@tagName(@import("builtin").cpu.arch));
 
     const out_dir = getEnv(alloc, "ZILT_PACK_OUT") orelse "dist";
     mkDirs(alloc, out_dir);
@@ -139,6 +168,7 @@ pub fn main() !void {
         .exe_name = app_meta.exe_name,
         .maintainer = "Zilt App",
         .description = app_meta.app_name,
+        .arch = arch,
     };
 
     const target = getEnv(alloc, "ZILT_PACK_TARGET") orelse {
@@ -158,7 +188,7 @@ pub fn main() !void {
         };
 
         const wxs = try zilt.pack_formats.generateWxsOpt(alloc, meta, exe_src, .{ .per_machine = per_machine });
-        const out = try pathJoin(alloc, out_dir, try std.fmt.allocPrint(alloc, "{s}-{s}-x64.wxs", .{ meta.name, meta.version }));
+        const out = try pathJoin(alloc, out_dir, try std.fmt.allocPrint(alloc, "{s}-{s}-{s}.wxs", .{ meta.name, meta.version, distArch(arch) }));
         if (!writeFile(alloc, out, wxs)) return error.WriteFailed;
         std.debug.print("[pack] wxs -> {s}\n", .{out});
 
@@ -168,8 +198,8 @@ pub fn main() !void {
                 "[pack] WiX 供应失败：{s}\n" ++
                     "  · 离线环境可手工放置：解压 wix314-binaries.zip 到 %LOCALAPPDATA%\\zilt\\WixTools\n" ++
                     "  · 或用 ZILT_WIX_TOOLPATH 指向已解压目录（含 candle.exe/light.exe）\n" ++
-                    "  · wxs 已生成，可自行执行：candle -arch x64 -out x.wixobj {s} && light -out x.msi x.wixobj\n",
-                .{ @errorName(err), out },
+                    "  · wxs 已生成，可自行执行：candle -arch {s} -out x.wixobj {s} && light -out x.msi x.wixobj\n",
+                .{ @errorName(err), wixArch(arch), out },
             );
             return;
         };
@@ -185,8 +215,8 @@ pub fn main() !void {
         const wix = prepared.?;
         std.debug.print("[pack] using WiX from {s} (source={s})\n", .{ wix.dir, @tagName(wix.source) });
 
-        const msi = try pathJoin(alloc, out_dir, try std.fmt.allocPrint(alloc, "{s}-{s}-x64.msi", .{ meta.name, meta.version }));
-        wix_tool.buildMsi(alloc, wix.dir, out, msi, "x64") catch |err| {
+        const msi = try pathJoin(alloc, out_dir, try std.fmt.allocPrint(alloc, "{s}-{s}-{s}.msi", .{ meta.name, meta.version, distArch(arch) }));
+        wix_tool.buildMsi(alloc, wix.dir, out, msi, wixArch(arch)) catch |err| {
             std.debug.print("[pack] MSI 构建失败：{s}（wxs 见 {s}）\n", .{ @errorName(err), out });
             return err;
         };
@@ -218,7 +248,7 @@ pub fn main() !void {
             .identity_name = meta.app_id,
             .publisher = publisher,
             .version = mver,
-            .arch = "x64",
+            .arch = wixArch(arch),
             .display_name = meta.name,
             .publisher_display_name = meta.maintainer,
             .description = meta.description,
@@ -235,7 +265,7 @@ pub fn main() !void {
         });
         std.debug.print("[pack] manifest -> {s}\\AppxManifest.xml (Publisher={s}, {s})\n", .{ staging, publisher, mver });
 
-        const out_msix = try pathJoin(alloc, out_dir, try std.fmt.allocPrint(alloc, "{s}-{s}-x64.msix", .{ meta.name, meta.version }));
+        const out_msix = try pathJoin(alloc, out_dir, try std.fmt.allocPrint(alloc, "{s}-{s}-{s}.msix", .{ meta.name, meta.version, distArch(arch) }));
         msix_tool.pack(alloc, staging, out_msix) catch |err| {
             std.debug.print(
                 "[pack] MSIX 打包失败：{s}\n" ++
@@ -301,7 +331,7 @@ pub fn main() !void {
         const exe_bytes = readFileAlloc(alloc, exe_src) orelse return error.ExeReadFailed;
         const pkg = try zilt.pack_formats.debianName(alloc, meta.app_id);
         const deb = try zilt.pack_formats.buildDeb(alloc, meta, exe_bytes);
-        const out = try pathJoin(alloc, out_dir, try std.fmt.allocPrint(alloc, "{s}_{s}_amd64.deb", .{ pkg, meta.version }));
+        const out = try pathJoin(alloc, out_dir, try std.fmt.allocPrint(alloc, "{s}_{s}_{s}.deb", .{ pkg, meta.version, zilt.pack_formats.debArch(meta.arch) }));
         if (!writeFile(alloc, out, deb)) return error.WriteFailed;
         std.debug.print("[pack] deb -> {s}（{d} bytes）\n", .{ out, deb.len });
     } else if (std.mem.eql(u8, target, "rpm")) {
