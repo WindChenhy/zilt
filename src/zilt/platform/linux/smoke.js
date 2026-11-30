@@ -1683,7 +1683,30 @@ function runSecondWindowProbe() {
     await Z().invoke('pilot-store.set', { key: 'smoke', value: { n: 5 } });
     const got = await Z().invoke('pilot-store.get', { key: 'smoke' });
     const pilotOk = got.value && got.value.n === 5;
-    check('plugin', echoOk && failOk && hackOk && pilotOk, `echo=${JSON.stringify(echo.echo)} failOk=${failOk} hackOk=${hackOk} pilot=${JSON.stringify(got.value)}`);
+    // v0.7.6：宿主 fs 代理（允许：appData 写→读回环；拒绝：未授权 scope + 路径逃逸）
+    const fsw = await Z().invoke('demo.hostFs', { op: 'write', scope: 'appData', path: 'plugin-smoke/host-fs.txt', data_b64: btoa('host-fs-ok') });
+    const fsr = await Z().invoke('demo.hostFs', { op: 'read', scope: 'appData', path: 'plugin-smoke/host-fs.txt' });
+    const fsOk = !!(fsw.fs && fsw.fs.written === 10 && fsr.fs && fsr.fs.data_b64 && atob(fsr.fs.data_b64) === 'host-fs-ok');
+    const fsDeny = await Z().invoke('demo.hostFs', { op: 'read', scope: 'documents', path: 'host-fs-deny.txt' });
+    const fsEsc = await Z().invoke('demo.hostFs', { op: 'read', scope: 'appData', path: '../escape.txt' });
+    const proxyOk = fsDeny.error === 'ScopeDenied' && fsEsc.error === 'PathEscape';
+    // v0.7.6：宿主 http 代理（允许：127.0.0.1:8788 echo；拒绝：未授权 URL）
+    const http = await Z().invoke('demo.hostHttp', { method: 'GET', url: 'http://127.0.0.1:8788/hello' });
+    const httpDeny = await Z().invoke('demo.hostHttp', { method: 'GET', url: 'http://127.0.0.1:8787/hello' });
+    const httpOk = !!(http.http && http.http.status === 200 && atob(http.http.body_b64) === 'hello');
+    const httpDenyOk = httpDeny.error === 'Blocked';
+    // v0.7.6：双向事件（插件→宿主 demoEvent；宿主 windowMoved → 插件回显）
+    const pluginEvents = [];
+    const offPlugin = Z().on('pluginEvent', (p) => { pluginEvents.push(p); });
+    await Z().invoke('demo.emit', {});
+    await wait(200);
+    const emitSeen = pluginEvents.some((p) => p && p.event === 'demoEvent' && p.payload && p.payload.plugin === 'demo');
+    await Z().window.setPosition(140, 120);
+    for (let t = 0; t < 30 && !pluginEvents.some((p) => p && p.event === 'demoEvent' && p.payload && p.payload.event === 'windowMoved'); t++) await wait(100);
+    offPlugin();
+    const echoSeen = pluginEvents.some((p) => p && p.event === 'demoEvent' && p.payload && p.payload.event === 'windowMoved');
+    const eventsOk = emitSeen && echoSeen;
+    check('plugin', echoOk && failOk && hackOk && pilotOk && fsOk && proxyOk && httpOk && httpDenyOk && eventsOk, `echo=${JSON.stringify(echo.echo)} failOk=${failOk} hackOk=${hackOk} pilot=${JSON.stringify(got.value)} fsOk=${fsOk} proxyOk=${proxyOk} httpOk=${httpOk} httpDenyOk=${httpDenyOk} eventsOk=${eventsOk}`);
   } catch (e) { check('plugin', false, String(e.message || e)); }
 
   const failed = results.filter((r) => !r.ok).map((r) => r.name);

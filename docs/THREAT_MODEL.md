@@ -4,7 +4,8 @@
 > 定位：**内部自查**（决策 D-0.6.4：solo 维护，对标 Tauri 外部审计项做自审，外审为弹性项）。
 > 方法：按信任边界枚举攻击面 → 逐项对照缓解措施与**证据**（单测/冒烟/E2E 名称）→ 残余风险显式记录。
 > 配套逐项核对表见 [SECURITY_CHECKLIST.md](SECURITY_CHECKLIST.md)（每条带实现位置与验证证据）。
-> 基线：v0.6.3。本文描述的是 v0.6.4 时点的实际实现，不是目标状态。
+> 基线：v0.6.3。本文描述的是 v0.6.4 时点的实际实现，不是目标状态；v0.7.6 增补 B8
+>（插件进程 ↔ 宿主）与 R-8。
 
 ## 0. 系统概述与假设
 
@@ -32,6 +33,7 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 | B5 | 本机其他进程 ↔ 应用 | 任意本机进程 ↔ 单实例/深链入口 | 第二实例参数（WM_COPYDATA / argv）→ 首实例 |
 | B6 | 构建/分发 ↔ 运行时 | 构建期配置（flavor/capabilities） ↔ 运行时 | 编译期嵌入的资产与安全配置 |
 | B7 | 自动化/无头面 ↔ dispatch | MCP 客户端 / 浏览器（server 模式） ↔ 同一 dispatch | headless HTTP（仅 127.0.0.1）/ WS 会话 / MCP stdio |
+| B8 | 插件进程 ↔ 宿主 | 第三方插件子进程 ↔ plugin_host / 宿主代理 | MCP stdio 行协议 + 反向 `zilt/fs`/`zilt/http` + 事件面（v0.7.6） |
 
 ## 2. 攻击者画像
 
@@ -43,6 +45,7 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 | A4 恶意更新服务器/被攻破 CDN | 控制更新清单或产物 | 持久化任意代码执行 | B4 |
 | A5 构建期注入者 | 能影响构建配置/依赖（供应链上游） | 经 flavor/资产/依赖夹带行为 | B6 |
 | A6 本机自动化调用者 | 能连 127.0.0.1 的 MCP/WS 端口的本地进程 | 经 headless 面越权 dispatch | B7 |
+| A7 恶意/被攻破插件（v0.7.6） | 插件进程内任意代码（与宿主同用户权限） | 读任意文件、访问任意网络目标、伪造事件/命令 | B8 |
 
 ## 3. 威胁与缓解对照
 
@@ -117,6 +120,18 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 | T7.3 server 模式 WS 会话串扰 | 每会话独立路由 + 迟到 emit 墓地（上限 16 槽不销毁）；服务端帧无掩码（RFC 6455 正确性） | v0.3.7/v0.3.13 修复记录；python/浏览器 E2E 双会话独立路由断言 |
 | T7.4 WebDriver 面滥用 | `ZILT_AUTOMATION=1` env 门（默认关）；automation 视图经 `is-controlled-by-automation` 构造属性创建 | v0.2.9/v0.6.3 |
 
+### B8：插件进程 ↔ 宿主（v0.7.6）
+
+| 威胁 | 缓解 | 证据 |
+|---|---|---|
+| T8.1 恶意插件绕过宿主代理直接访问文件/网络 | **不设防**：同用户权限子进程，代理是协作式边界（R-8）；需 OS 级沙箱才可阻断 | 显式文档（PLUGINS §4/§6）；不在 v0.7.6 范围 |
+| T8.2 经 `zilt/fs` 越权读文件 | 宿主三层校验：`Scope.fromName` → `isSafeRelative`（`..`/绝对路径/盘符/冒号/NUL）→ `scope/path` 命中 manifest `permissions.fs` glob；读写 32 MiB 上限 | `plugin_host.zig` 单测 "zilt/fs 拒绝集" / "write base64 解码 + 上限"；Windows/Linux/macOS 冒烟 allow+deny |
+| T8.3 经 `zilt/http` SSRF/任意目标 | 仅 http(s)；完整 URL 命中 `permissions.http` glob；方法白名单；请求/响应 8 MiB、超时 ≤15s、重定向关闭；宿主异常一律结构化错误 | 单测 "zilt/http 授权 + 响应形状 + 超时/体上限"；本地 echo E2E（allow+deny） |
+| T8.4 插件伪造事件（冒充宿主/其它插件） | 事件名必须 ∈ manifest `provides.events`；只转 JS `pluginEvent`（不进入 Zig 事件分发 / 不触发命令） | `plugin_host.parsePluginEvent` 白名单单测；冒烟双向事件（emit/windowMoved 回显） |
+| T8.5 插件命令冒充/未声明工具 | `provides.commands` 白名单 + `tools/list` ⊆ provides 装载校验 + `deny_commands` 装载/调用两层 | v0.7.0 冒烟 `c-plugin`（demo.hack → NotProvided） |
+| T8.6 插件协议帧洪泛/超长行 | reader 队列上限 8 行（丢最旧）；单行上限 48 MiB；调用超时 10s；空闲回收 120s；退出 SIGTERM→kill | `plugin_host.zig` `readLineAlloc` 单测；lifecycle 日志 |
+| T8.7 插件 stdout 注入宿主请求 | 宿主只按 JSON-RPC 帧解析；反向请求 method 白名单（fs/http），未知 method 回 `MethodNotFound`；响应 id 只回给发起行，不执行插件代码 | `buildProxyResponse` 单测（未知 method / 畸形帧） |
+
 ## 4. 密码学使用清单
 
 | 用途 | 算法 | 实现 | 备注 |
@@ -141,6 +156,7 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 | R-5 | AppImage 随包 WebKit 时沙箱取决于发行版构建（Ubuntu 无 bwrapinfo → WebKit 静默无沙箱） | L3 实测记录：E2E 显式探测 `SANDBOX_SUPPORT/SANDBOX_ACTIVE` | 高安全场景用发行版包（deb/rpm 走系统 WebKit 与其沙箱） |
 | R-6 | 单实例未配置 key 时参数明文转发 | opt-in 文档化：暴露深链/多实例面时必须配置 `single_instance_key` | doctor/README 提示 |
 | R-7 | 外部安全审计未做 | D-0.6.4：内部自查（本文 + 清单）；外审为弹性项（资金/协调） | 若进入更大规模分发再评估 |
+| R-8 | 插件宿主代理是**协作式边界**：插件进程与宿主同用户权限，可绕过 `zilt/fs`/`zilt/http` 直接 syscall | 明确声明（PLUGINS §4/§6），不得宣称"已隔离" | 只安装可信插件；需要强隔离时用 OS 沙箱/容器（后续切片评估）；MAS 下不运行插件 |
 
 ## 6. 明确不设防（超范围声明）
 
@@ -151,5 +167,8 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 
 ## 7. 变更记录
 
+- 2026-11-30 v0.7.6：新增 B8（插件进程 ↔ 宿主）边界与 A7 攻击者画像；登记 T8.1–T8.7
+  （代理三层校验 / http 目标与限额 / 事件白名单 / 协议帧）；残余风险 R-8 明确
+  "代理是协作式边界，不等于隔离"。
 - 2026-11-29 v0.6.4：初版——七条信任边界 × 六类攻击者画像 × 30+ 威胁条目，全部条目带实现位置
   与测试/冒烟证据；顺手修复 T1.8（channel credit 控制帧泄漏进无界通道 onmessage，bench 探针实测暴露）。

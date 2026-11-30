@@ -117,8 +117,8 @@ fn manifestText(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
         \\  "description": "{s} — Zilt 插件（MCP stdio）",
         \\  "platforms": ["windows", "linux", "macos"],
         \\  "entry": {{"windows": "bin/demo2.mjs", "linux": "bin/demo2.mjs", "macos": "bin/demo2.mjs"}},
-        \\  "provides": {{"commands": ["hello"], "events": []}},
-        \\  "subscribes": [],
+        \\  "provides": {{"commands": ["hello"], "events": ["echoEvent"]}},
+        \\  "subscribes": ["windowMoved"],
         \\  "permissions": {{}}
         \\}}
     , .{ name, name });
@@ -140,7 +140,8 @@ fn readmeText(name: []const u8) []const u8 {
         \\  **每个响应必须单行**（宿主按 \\n 分帧）
         \\- manifest 的 `provides.commands` 必须覆盖 tools/list 返回的全部工具名
         \\  （宿主装载时校验，多出即拒绝）
-        \\- 权限：manifest `permissions.fs/http` 声明 scope（宿主代理执行点，deny 优先）
+        \\- 权限：manifest `permissions.fs/http` 声明 scope；fs/http 经宿主代理
+        \\  （反向 `zilt/fs` / `zilt/http` 请求）执行，scope/路径逃逸/大小上限在宿主校验
         \\
         \\## 接入
         \\应用 `Config.plugins` 增 `.( .path = "<本目录>" )` 形态（Zig：.{{ .path = "<本目录>" }}）；

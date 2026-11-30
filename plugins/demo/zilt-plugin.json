@@ -1,10 +1,10 @@
 {
   "name": "demo",
   "version": "1.0.0",
-  "description": "v0.7.0 demo plugin (echo/fail/emit) — 进程外插件回环冒烟用",
+  "description": "v0.7.0 demo plugin (echo/fail/emit + v0.7.6 hostFs/hostHttp) — 进程外插件回环冒烟用",
   "platforms": ["windows", "linux", "macos"],
   "entry": {"windows": "bin/demo-plugin.exe", "linux": "bin/demo-plugin", "macos": "bin/demo-plugin"},
-  "provides": {"commands": ["echo", "fail", "emit"], "events": ["demoEvent"]},
-  "subscribes": [],
-  "permissions": {}
+  "provides": {"commands": ["echo", "fail", "emit", "hostFs", "hostHttp"], "events": ["demoEvent"]},
+  "subscribes": ["windowMoved"],
+  "permissions": {"fs": ["appData/**"], "http": ["http://127.0.0.1:8788/**"]}
 }

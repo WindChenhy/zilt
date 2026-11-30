@@ -57,9 +57,9 @@ jobs:
         run: |
           set -euo pipefail
           rm -f smoke.log shot.png zilt.log
-          # 10s 后退出（WebKit 冷启动留余量）；stderr 是断言来源（std.debug.print），zilt.log 一并留档
+          # 15s 后退出（WebKit 冷启动 + v0.7.6 插件握手留余量）；stderr 是断言来源（std.debug.print），zilt.log 一并留档
           rm -f second.log
-          ZILT_SMOKE_TEST_MS=10000 ./zig-out/bin/zilt-app > /dev/null 2> smoke.log &
+          ZILT_SMOKE_TEST_MS=15000 ./zig-out/bin/zilt-app > /dev/null 2> smoke.log &
           pid=$!
           # v0.5.8 单实例：首实例存活期间（第 6 秒）拉起第二实例，它必须在建窗口前退出。
           # 锁是 flock、随首实例退出而释放——首实例 10 秒退出，第二实例此时必须已经跑完。
@@ -125,6 +125,8 @@ jobs:
           grep -qF "[macos] webview drop ok=true" smoke.log
           grep -qF "[macos] store ok=true" smoke.log
           grep -qF "[macos] updater ok=true" smoke.log
+          # v0.7.6：进程外插件（demo 回环 + hostFs 允许/拒绝）
+          grep -qF "[macos] plugin ok=true" smoke.log
           # v0.5.8：系统信息 / 光标 / Shell / 系统事件观察者 / Accessibility 标签
           grep -qF "[macos] sysinfo ok=true" smoke.log
           grep -qF "[macos] cursor ok=true" smoke.log

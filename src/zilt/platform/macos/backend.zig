@@ -26,6 +26,8 @@ const power = @import("../../power.zig");
 const shell_mod = @import("../../shell.zig");
 const sysinfo_mod = @import("../../sysinfo.zig");
 const macos_sysinfo = @import("sysinfo.zig");
+const plugin_host = @import("../../plugin_host.zig");
+const fs_api = @import("../../fs_api.zig");
 const builtin = @import("builtin");
 
 const Id = objc.Id;
@@ -108,6 +110,9 @@ fn Backend(comptime config: Config) type {
         theme_notes: u32 = 0,
         sys_probe_posted: bool = false,
         theme_logged: bool = false,
+        /// v0.7.6：进程外插件宿主（Config.plugins 非空时装载）
+        plugins: ?*plugin_host.Host = null,
+        plugin_ok: bool = false,
 
         fn main() !void {
             inst.smoke_ms = parseSmokeMs(env("ZILT_SMOKE_TEST_MS"));
@@ -136,15 +141,19 @@ fn Backend(comptime config: Config) type {
             try inst.createWebView();
             inst.initStorage();
             inst.initUpdater();
+            // v0.7.6：插件宿主（依赖 storage_root 提供 appData scope 根）
+            inst.initPlugins();
             inst.installSystemObservers();
             inst.last_dark = inst.isDarkAppearance();
 
             if (inst.smoke_ms == 0) {
                 // 正常应用：交给 NSApp runloop（阻塞至退出）
                 msg0(void, inst.app, "run");
+                inst.stopPlugins();
                 return;
             }
             try inst.smokeLoop();
+            inst.stopPlugins();
         }
 
         // ------------------------------------------------------------------
@@ -1337,6 +1346,8 @@ fn Backend(comptime config: Config) type {
                 .notify_fn = notifyEntry,
                 .webview_request_fn = webviewRequestEntry,
                 .system_fn = systemEntry,
+                // v0.7.6：进程外插件路由（plugin.method → tools/call）
+                .plugin_fn = pluginRouteEntry,
             };
         }
 
@@ -1855,6 +1866,11 @@ fn Backend(comptime config: Config) type {
         }
 
         fn emitWindowEvent(self: *Self, window_id: u32, name: []const u8, payload: []const u8) void {
+            // v0.7.6：宿主事件 → 订阅插件（window_id=0 覆盖主窗口/全局事件，避免
+            // emitAllEvent 的每窗重复转发）
+            if (window_id == 0) {
+                if (self.plugins) |h| h.onHostEvent(name, payload);
+            }
             const msg = ipc.encodeEvent(self.alloc, name, payload) catch return;
             defer self.alloc.free(msg);
             self.deliverAsync(window_id, msg);
@@ -2015,6 +2031,8 @@ fn Backend(comptime config: Config) type {
                     self.win_ops_ok = self.runWindowOpsProbe();
                     self.store_ok = self.runStoreProbe();
                     self.updater_ok = self.runUpdaterProbe();
+                    self.plugin_ok = self.runPluginProbe();
+                    log.print("[macos] plugin ok={s}", .{boolStr(self.plugin_ok)});
                     self.win_ops_ok = self.win_ops_ok and self.runSystemProbe();
                     log.print("[macos] probe sent", .{});
                 }
@@ -2035,6 +2053,7 @@ fn Backend(comptime config: Config) type {
             if (!self.ipc_seen) return error.IpcProbeMissing;
             if (!self.ipc_ok) return error.IpcRoundtripFailed;
             if (!self.win_ops_ok) return error.WindowOpsFailed;
+            if (!self.plugin_ok) return error.PluginProbeFailed;
         }
 
         // ------------------------------------------------------------------
@@ -2660,6 +2679,235 @@ fn Backend(comptime config: Config) type {
         fn dialogEntry(backend: *anyopaque, alloc: std.mem.Allocator, req: ipc.DialogRequest) anyerror!ipc.DialogResponse {
             const self: *Self = @ptrCast(@alignCast(backend));
             return self.runDialog(alloc, req);
+        }
+
+        // ------------------------------------------------------------------
+        // v0.7.6：插件宿主（fs/http 代理 + 事件面 + 冒烟探针）
+        // ------------------------------------------------------------------
+
+        fn initPlugins(self: *Self) void {
+            if (config.plugins.len == 0) return;
+            const host = self.alloc.create(plugin_host.Host) catch return;
+            host.* = .{ .alloc = self.alloc, .opts = .{
+                .sources = config.plugins,
+                .deny_commands = config.security.deny_commands,
+                .emit_event = pluginEmitEvent,
+                .emit_user = self,
+                .exec_fs_fn = pluginFsExec,
+                .exec_fs_user = self,
+                .exec_http_fn = pluginHttpExec,
+                .exec_http_user = self,
+            } };
+            host.loadAll();
+            self.plugins = host;
+        }
+
+        fn stopPlugins(self: *Self) void {
+            if (self.plugins) |h| {
+                h.deinit();
+                self.alloc.destroy(h);
+                self.plugins = null;
+            }
+        }
+
+        fn pluginRouteEntry(backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
+            _ = window_id;
+            const self: *Self = @ptrCast(@alignCast(backend));
+            const h = self.plugins orelse return null;
+            return h.invoke(alloc, method, args_json);
+        }
+
+        /// 插件事件（reader 线程）→ JS `pluginEvent`（{event,payload}；deliver 内部转主线程）。
+        fn pluginEmitEvent(user: ?*anyopaque, event_name: []const u8, payload_json: []const u8) void {
+            const self: *Self = @ptrCast(@alignCast(user orelse return));
+            const event_json = std.json.Stringify.valueAlloc(self.alloc, event_name, .{}) catch return;
+            defer self.alloc.free(event_json);
+            const payload = std.fmt.allocPrint(
+                self.alloc,
+                "{{\"event\":{s},\"payload\":{s}}}",
+                .{ event_json, payload_json },
+            ) catch return;
+            defer self.alloc.free(payload);
+            const msg = ipc.encodeEvent(self.alloc, "pluginEvent", payload) catch return;
+            defer self.alloc.free(msg);
+            self.deliver(0, msg);
+        }
+
+        /// 插件 fs 代理的 scope 根（macOS 目录约定；storage_root 来自 initStorage）。
+        fn pluginScopeRoot(self: *Self, scope: fs_api.Scope, alloc: std.mem.Allocator) ?[]u8 {
+            const home_z = std.c.getenv("HOME") orelse return null;
+            const home = std.mem.span(home_z);
+            if (home.len == 0) return null;
+            return switch (scope) {
+                .app_data, .app_config => {
+                    const root = self.storage_root orelse return null;
+                    return alloc.dupe(u8, root) catch null;
+                },
+                .app_cache => std.fmt.allocPrint(alloc, "{s}/Library/Caches/{s}", .{ home, config.app_id }) catch null,
+                .home => alloc.dupe(u8, home) catch null,
+                .desktop => std.fmt.allocPrint(alloc, "{s}/Desktop", .{home}) catch null,
+                .documents => std.fmt.allocPrint(alloc, "{s}/Documents", .{home}) catch null,
+                .downloads => std.fmt.allocPrint(alloc, "{s}/Downloads", .{home}) catch null,
+                .pictures => std.fmt.allocPrint(alloc, "{s}/Pictures", .{home}) catch null,
+                .videos => std.fmt.allocPrint(alloc, "{s}/Movies", .{home}) catch null,
+                .temp => blk: {
+                    if (std.c.getenv("TMPDIR")) |tmp| {
+                        const tv = std.mem.span(tmp);
+                        if (tv.len > 0) break :blk alloc.dupe(u8, tv) catch null;
+                    }
+                    break :blk alloc.dupe(u8, "/tmp") catch null;
+                },
+                .exe => null,
+            };
+        }
+
+        /// zilt/fs 宿主代理执行（插件 reader 线程调用；per-call Io.Threaded）。
+        fn pluginFsExec(user: ?*anyopaque, alloc: std.mem.Allocator, req: *const plugin_host.FsRequest) plugin_host.FsOut {
+            const self: *Self = @ptrCast(@alignCast(user orelse return .{ .failure = .io_failed }));
+            const root = self.pluginScopeRoot(req.scope, alloc) orelse return .{ .failure = .scope_unavailable };
+            defer alloc.free(root);
+            const path = fs_api.joinChecked(alloc, root, req.path) catch return .{ .failure = .io_failed };
+            defer alloc.free(path);
+            var threaded: std.Io.Threaded = .init(alloc, .{});
+            const io = threaded.io();
+            const limits = fs_api.Limits{};
+            switch (req.op) {
+                .write => {
+                    if (std.fs.path.dirname(path)) |dir| self.makeDirPath(dir);
+                    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = req.data }) catch
+                        return .{ .failure = .io_failed };
+                    return .{ .written = req.data.len };
+                },
+                .read => {
+                    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .{ .failure = .not_found };
+                    if (st.kind == .directory) return .{ .failure = .not_found };
+                    if (st.size > limits.max_read) return .{ .failure = .too_large };
+                    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limits.max_read)) catch
+                        return .{ .failure = .io_failed };
+                    return .{ .data = bytes };
+                },
+                .list => {
+                    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch
+                        return .{ .failure = .not_found };
+                    defer dir.close(io);
+                    var list: std.ArrayListUnmanaged(plugin_host.FsEntry) = .empty;
+                    var it = dir.iterate();
+                    while (it.next(io) catch return .{ .failure = .io_failed }) |entry| {
+                        if (std.mem.eql(u8, entry.name, ".") or std.mem.eql(u8, entry.name, "..")) continue;
+                        const is_dir = entry.kind == .directory;
+                        var size: u64 = 0;
+                        if (!is_dir) {
+                            const full = std.fmt.allocPrint(alloc, "{s}/{s}", .{ path, entry.name }) catch
+                                return .{ .failure = .io_failed };
+                            defer alloc.free(full);
+                            size = if (std.Io.Dir.cwd().statFile(io, full, .{})) |s| s.size else |_| 0;
+                        }
+                        const name = alloc.dupe(u8, entry.name) catch return .{ .failure = .io_failed };
+                        list.append(alloc, .{ .name = name, .dir = is_dir, .size = size }) catch {
+                            alloc.free(name);
+                            return .{ .failure = .io_failed };
+                        };
+                    }
+                    const entries = list.toOwnedSlice(alloc) catch return .{ .failure = .io_failed };
+                    return .{ .entries = entries };
+                },
+                .stat => {
+                    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .{ .failure = .not_found };
+                    const is_dir = st.kind == .directory;
+                    return .{ .stat = .{ .dir = is_dir, .size = if (is_dir) 0 else st.size } };
+                },
+            }
+        }
+
+        /// zilt/http 宿主代理执行（NSURLConnection 同步；deprecated 但无 block 依赖）。
+        /// v0.7.6 macOS 限制：响应体下载完成后才按 8 MiB 校验。
+        fn pluginHttpExec(user: ?*anyopaque, alloc: std.mem.Allocator, req: *const plugin_host.HttpRequest) plugin_host.HttpResponse {
+            _ = user;
+            const pool = objc.objc_autoreleasePoolPush();
+            defer objc.objc_autoreleasePoolPop(pool);
+
+            const ns_url = msg1(Id, objc.cls("NSURL"), "URLWithString:", objc.nsString(req.url.ptr, req.url.len));
+            if (@intFromPtr(ns_url) == 0) return .{ .failure = .unsupported };
+            const req_alloc = msg0(Id, objc.cls("NSMutableURLRequest"), "alloc");
+            const nreq = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                req_alloc,
+                objc.sel("initWithURL:"),
+                ns_url,
+            );
+            const method_name = plugin_host.httpMethodName(req.method);
+            msg1(void, nreq, "setHTTPMethod:", objc.nsString(method_name.ptr, method_name.len));
+            objc.msgSend(*const fn (Id, Sel, f64) callconv(.c) void)(
+                nreq,
+                objc.sel("setTimeoutInterval:"),
+                @as(f64, @floatFromInt(req.timeout_ms)) / 1000.0,
+            );
+            for (req.headers) |h| {
+                _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                    nreq,
+                    objc.sel("setValue:forHTTPHeaderField:"),
+                    objc.nsString(h.value.ptr, h.value.len),
+                    objc.nsString(h.name.ptr, h.name.len),
+                );
+            }
+            if (req.body.len > 0) msg1(void, nreq, "setHTTPBody:", objc.nsData(req.body.ptr, req.body.len));
+
+            var resp: ?Id = null;
+            var err: ?Id = null;
+            const data = objc.msgSend(*const fn (Id, Sel, Id, *?Id, *?Id) callconv(.c) ?Id)(
+                objc.cls("NSURLConnection"),
+                objc.sel("sendSynchronousRequest:returningResponse:error:"),
+                nreq,
+                &resp,
+                &err,
+            );
+            if (data == null) {
+                if (err) |e| {
+                    // NSURLErrorTimedOut = -1001
+                    if (msg0(c_long, e, "code") == -1001) return .{ .failure = .timeout };
+                }
+                return .{ .failure = .io_failed };
+            }
+            const len: usize = @intCast(msg0(c_ulong, data.?, "length"));
+            if (len > plugin_host.HTTP_MAX_BODY) return .{ .failure = .too_large };
+            const out = alloc.alloc(u8, len) catch return .{ .failure = .too_large };
+            if (len > 0) {
+                const bytes_ptr = msg0(?*const anyopaque, data.?, "bytes") orelse return .{ .failure = .io_failed };
+                @memcpy(out, @as([*]const u8, @ptrCast(bytes_ptr))[0..len]);
+            }
+            var status: u16 = 0;
+            if (resp) |r| {
+                const sc = msg0(c_long, r, "statusCode");
+                if (sc > 0 and sc <= 65535) status = @intCast(sc);
+            }
+            return .{ .ok = .{ .status = status, .body = out } };
+        }
+
+        /// 冒烟探针：demo 插件回环 + hostFs 允许/拒绝（事件面与 Windows/Linux 共用核心）。
+        fn runPluginProbe(self: *Self) bool {
+            const h = self.plugins orelse return false;
+            var arena = std.heap.ArenaAllocator.init(self.alloc);
+            defer arena.deinit();
+            const a = arena.allocator();
+
+            const echo = (h.invoke(a, "demo.echo", "{\"msg\":\"macos-plugin\"}") catch return false) orelse return false;
+            if (std.mem.indexOf(u8, echo, "macos-plugin") == null) return false;
+
+            const w = (h.invoke(a, "demo.hostFs",
+                "{\"op\":\"write\",\"scope\":\"appData\",\"path\":\"plugin-smoke/host-fs.txt\",\"data_b64\":\"bWFjb3MtZnM=\"}") catch return false) orelse return false;
+            if (std.mem.indexOf(u8, w, "\"written\":8") == null) return false;
+
+            const r = (h.invoke(a, "demo.hostFs",
+                "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"plugin-smoke/host-fs.txt\"}") catch return false) orelse return false;
+            if (std.mem.indexOf(u8, r, "bWFjb3MtZnM=") == null) return false;
+
+            const deny = (h.invoke(a, "demo.hostFs",
+                "{\"op\":\"read\",\"scope\":\"documents\",\"path\":\"x.txt\"}") catch return false) orelse return false;
+            if (std.mem.indexOf(u8, deny, "ScopeDenied") == null) return false;
+
+            const esc = (h.invoke(a, "demo.hostFs",
+                "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"../x\"}") catch return false) orelse return false;
+            if (std.mem.indexOf(u8, esc, "PathEscape") == null) return false;
+            return true;
         }
 
         fn emitEntry(backend: *anyopaque, window_id: u32, message_json: []const u8) void {

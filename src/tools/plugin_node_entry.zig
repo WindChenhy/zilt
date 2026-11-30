@@ -20,7 +20,15 @@ pub const source =
     \\  if (!line.trim()) return;
     \\  let msg;
     \\  try { msg = JSON.parse(line); } catch { return; }
-    \\  if (!msg.id) return; // 通知不回包
+    \\  if (!msg.id) { // 通知不回包
+    \\    // v0.7.6：宿主事件（manifest subscribes 命中）→ 回显为插件事件
+    \\    // （provides.events 白名单；JS 侧收到 pluginEvent {event,payload}）
+    \\    if (msg.method === 'zilt/host-event') {
+    \\      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'zilt/plugin-event',
+    \\        params: { event: 'echoEvent', payload: msg.params } }) + '\n');
+    \\    }
+    \\    return;
+    \\  }
     \\  let resp;
     \\  if (msg.method === 'initialize') {
     \\    resp = { jsonrpc: '2.0', id: msg.id, result: {

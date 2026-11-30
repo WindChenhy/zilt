@@ -820,6 +820,15 @@ pub fn run(comptime config: Config) !void {
         host.* = .{ .alloc = alloc, .opts = .{
             .sources = config.plugins,
             .deny_commands = config.security.deny_commands,
+            // v0.7.6：插件事件 → JS pluginEvent（reader 线程 → g_idle_add marshal）
+            .emit_event = Self.pluginEmitEvent,
+            .emit_user = self,
+            // v0.7.6：zilt/fs 宿主代理（scope 根 + std.Io 文件 IO）
+            .exec_fs_fn = Self.pluginFsExec,
+            .exec_fs_user = self,
+            // v0.7.6：zilt/http 宿主代理（libsoup3 同步）
+            .exec_http_fn = Self.pluginHttpExec,
+            .exec_http_user = self,
         } };
         host.loadAll();
         self.plugins = host;
@@ -1945,6 +1954,155 @@ fn Backend(comptime config: Config) type {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
             const h = self.plugins orelse return null;
             return h.invoke(alloc, method, args_json);
+        }
+
+        /// v0.7.6：zilt/fs 宿主代理执行（插件 reader 线程调用）。
+        /// 传入路径已通过 scope/逃逸/ACL/大小校验（plugin_host.buildProxyResponse）。
+        fn pluginFsExec(user: ?*anyopaque, alloc: std.mem.Allocator, req: *const plugin_host.FsRequest) plugin_host.FsOut {
+            const self: *Self = @ptrCast(@alignCast(user orelse return .{ .failure = .io_failed }));
+            const root = self.scopeRoot(req.scope, alloc) orelse return .{ .failure = .scope_unavailable };
+            defer alloc.free(root);
+            const path = fs_api_mod.joinChecked(alloc, root, req.path) catch return .{ .failure = .io_failed };
+            defer alloc.free(path);
+            const io = sharedIo();
+            const limits = fs_api_mod.Limits{};
+            switch (req.op) {
+                .write => {
+                    if (std.fs.path.dirname(path)) |dir| makeDirPath(self.allocator, dir);
+                    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = req.data }) catch
+                        return .{ .failure = .io_failed };
+                    return .{ .written = req.data.len };
+                },
+                .read => {
+                    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .{ .failure = .not_found };
+                    if (st.kind == .directory) return .{ .failure = .not_found };
+                    if (st.size > limits.max_read) return .{ .failure = .too_large };
+                    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limits.max_read)) catch
+                        return .{ .failure = .io_failed };
+                    return .{ .data = bytes };
+                },
+                .list => {
+                    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch
+                        return .{ .failure = .not_found };
+                    defer dir.close(io);
+                    var list: std.ArrayListUnmanaged(plugin_host.FsEntry) = .empty;
+                    var it = dir.iterate();
+                    while (it.next(io) catch return .{ .failure = .io_failed }) |entry| {
+                        if (std.mem.eql(u8, entry.name, ".") or std.mem.eql(u8, entry.name, "..")) continue;
+                        const is_dir = entry.kind == .directory;
+                        var size: u64 = 0;
+                        if (!is_dir) {
+                            const full = std.fmt.allocPrint(alloc, "{s}/{s}", .{ path, entry.name }) catch
+                                return .{ .failure = .io_failed };
+                            defer alloc.free(full);
+                            size = if (std.Io.Dir.cwd().statFile(io, full, .{})) |s| s.size else |_| 0;
+                        }
+                        const name = alloc.dupe(u8, entry.name) catch return .{ .failure = .io_failed };
+                        list.append(alloc, .{ .name = name, .dir = is_dir, .size = size }) catch {
+                            alloc.free(name);
+                            return .{ .failure = .io_failed };
+                        };
+                    }
+                    const entries = list.toOwnedSlice(alloc) catch return .{ .failure = .io_failed };
+                    return .{ .entries = entries };
+                },
+                .stat => {
+                    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .{ .failure = .not_found };
+                    const is_dir = st.kind == .directory;
+                    return .{ .stat = .{ .dir = is_dir, .size = if (is_dir) 0 else st.size } };
+                },
+            }
+        }
+
+        /// v0.7.6：zilt/http 宿主代理执行（插件 reader 线程调用；libsoup3 同步）。
+        /// 响应体在下载完成后按 8 MiB 校验（超限 TooLarge）。
+        fn pluginHttpExec(user: ?*anyopaque, alloc: std.mem.Allocator, req: *const plugin_host.HttpRequest) plugin_host.HttpResponse {
+            _ = user;
+            const url_z = dupeZ(alloc, req.url) catch return .{ .failure = .io_failed };
+            defer alloc.free(url_z);
+            const method_z = dupeZ(alloc, plugin_host.httpMethodName(req.method)) catch
+                return .{ .failure = .io_failed };
+            defer alloc.free(method_z);
+
+            const session = c.soup_session_new() orelse return .{ .failure = .unavailable };
+            defer c.g_object_unref(session);
+            const msg = c.soup_message_new(method_z.ptr, url_z.ptr) orelse
+                return .{ .failure = .io_failed };
+            defer c.g_object_unref(msg);
+
+            const request_headers = c.soup_message_get_request_headers(msg);
+            for (req.headers) |h| {
+                const nz = dupeZ(alloc, h.name) catch return .{ .failure = .io_failed };
+                defer alloc.free(nz);
+                const vz = dupeZ(alloc, h.value) catch return .{ .failure = .io_failed };
+                defer alloc.free(vz);
+                c.soup_message_headers_append(request_headers, nz.ptr, vz.ptr);
+            }
+            if (req.body.len > 0) {
+                const gb = c.g_bytes_new(req.body.ptr, req.body.len);
+                defer c.g_bytes_unref(gb);
+                c.soup_message_set_request_body_from_bytes(msg, null, gb);
+            }
+            // libsoup3：超时是 SoupSession 属性（秒；SoupMessage 上已无 timeout）
+            const secs: c.guint = @intCast(@max(@as(u32, 1), (req.timeout_ms + 999) / 1000));
+            c.g_object_set(session, "timeout", secs, @as(?*anyopaque, null));
+
+            var gerr: ?*c.GError = null;
+            const bytes = c.soup_session_send_and_read(session, msg, null, &gerr);
+            if (gerr) |e| {
+                c.g_error_free(e);
+                return .{ .failure = .io_failed };
+            }
+            const gb = bytes orelse return .{ .failure = .io_failed };
+            defer c.g_bytes_unref(gb);
+
+            var size: c.gsize = 0;
+            const data_ptr = c.g_bytes_get_data(gb, &size);
+            const len: usize = @intCast(size);
+            if (len > plugin_host.HTTP_MAX_BODY) return .{ .failure = .too_large };
+            const out = alloc.alloc(u8, len) catch return .{ .failure = .too_large };
+            if (len > 0 and data_ptr != null) {
+                @memcpy(out, @as([*]const u8, @ptrCast(data_ptr))[0..len]);
+            }
+            const status = c.soup_message_get_status(msg);
+            return .{ .ok = .{ .status = @intCast(status), .body = out } };
+        }
+
+        /// v0.7.6：插件事件（reader 线程）→ JS `pluginEvent`（{event,payload}；idle marshal）。
+        const PluginEventTask = struct {
+            backend: *Self,
+            payload: []u8,
+        };
+
+        fn pluginEmitEvent(user: ?*anyopaque, event_name: []const u8, payload_json: []const u8) void {
+            const self: *Self = @ptrCast(@alignCast(user orelse return));
+            const event_json = std.json.Stringify.valueAlloc(self.allocator, event_name, .{}) catch return;
+            defer self.allocator.free(event_json);
+            const payload = std.fmt.allocPrint(
+                self.allocator,
+                "{{\"event\":{s},\"payload\":{s}}}",
+                .{ event_json, payload_json },
+            ) catch return;
+            const task = self.allocator.create(PluginEventTask) catch {
+                self.allocator.free(payload);
+                return;
+            };
+            task.* = .{ .backend = self, .payload = payload };
+            if (c.g_idle_add(pluginEventIdle, task) == 0) {
+                self.allocator.free(payload);
+                self.allocator.destroy(task);
+            }
+        }
+
+        fn pluginEventIdle(data: c.gpointer) callconv(.c) c.gboolean {
+            const task: *PluginEventTask = @ptrCast(@alignCast(data orelse return G_SOURCE_REMOVE));
+            const self = task.backend;
+            defer {
+                self.allocator.free(task.payload);
+                self.allocator.destroy(task);
+            }
+            self.emitRawToWindow(0, "pluginEvent", task.payload);
+            return G_SOURCE_REMOVE;
         }
 
         fn emitEntry(backend: *anyopaque, window_id: u32, message_json: []const u8) void {
@@ -10276,6 +10434,8 @@ fn Backend(comptime config: Config) type {
                 self.allocator.destroy(task);
             }
             self.emitRawToWindow(task.win_id, task.name, task.payload);
+            // v0.7.6：宿主事件 → 订阅插件（subscribes 过滤在 Host 内；fire-and-forget）
+            if (self.plugins) |h| h.onHostEvent(task.name, task.payload);
             return G_SOURCE_REMOVE;
         }
 

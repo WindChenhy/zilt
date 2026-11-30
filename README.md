@@ -6,7 +6,12 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.7.5（2026-11-30，GTK3 窗口销毁加固，开发中）** —— 修复 GTK3 legacy
+**当前状态：v0.7.6（2026-11-30，插件安全收口 + macOS 宿主，开发中）** —— 闭合 v0.7.0
+插件安全缺口：`zilt/fs` / `zilt/http` 宿主代理（scope/路径逃逸/manifest glob/大小与超时
+上限）、双向事件（插件 `zilt/plugin-event` → JS `pluginEvent`；宿主事件按 `subscribes`
+转发），并把插件宿主接到 macOS（Windows/Linux/macOS 三平台）。插件权限是**协作式边界**，
+不是 OS 隔离（见 [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) R-8）。
+v0.7.5（2026-11-30，GTK3 窗口销毁加固）—— 修复 GTK3 legacy
 销毁聚焦窗口时的 `Gdk-ERROR BadWindow`（XQueryTree → exit 133）：销毁前把焦点迁移到
 存活窗口，并用 GDK error trap 包住销毁与焦点链查询；WSL 20 轮 GTK3 smoke 压测无崩溃。
 v0.7.4（2026-11-30，macOS App Store 打包）—— MAS 变体

@@ -207,7 +207,15 @@ pub fn run(comptime config: Config) !void {
         host.* = .{ .alloc = alloc, .opts = .{
             .sources = config.plugins,
             .deny_commands = config.security.deny_commands,
-            .emit_event = null,
+            // v0.7.6：插件事件 → JS pluginEvent（reader 线程 → UI 线程 marshal）
+            .emit_event = B.pluginEmitEvent,
+            .emit_user = backend,
+            // v0.7.6：zilt/fs 宿主代理（scope 根 + win32 文件 IO）
+            .exec_fs_fn = B.pluginFsExec,
+            .exec_fs_user = backend,
+            // v0.7.6：zilt/http 宿主代理（WinHTTP 同步）
+            .exec_http_fn = B.pluginHttpExec,
+            .exec_http_user = backend,
         } };
         host.loadAll();
         backend.plugins = host;
@@ -842,6 +850,48 @@ fn statJson(alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
     ) catch null;
 }
 
+/// v0.7.6：插件 fs 代理目录列表（[FsEntry]；目录 size=0）。
+fn listEntriesOf(alloc: std.mem.Allocator, path: []const u8) ![]plugin_host.FsEntry {
+    var list: std.ArrayListUnmanaged(plugin_host.FsEntry) = .empty;
+    errdefer list.deinit(alloc);
+
+    const pattern = try std.fmt.allocPrint(alloc, "{s}\\*", .{path});
+    defer alloc.free(pattern);
+    const pw = try std.unicode.utf8ToUtf16LeAllocZ(alloc, pattern);
+    defer alloc.free(pw);
+
+    var fd: win32.WIN32_FIND_DATAW = undefined;
+    const h = win32.FindFirstFileW(pw.ptr, &fd);
+    if (h == win32.INVALID_HANDLE_VALUE) return error.FileNotFound;
+    defer _ = win32.FindClose(h);
+    while (true) {
+        const name = try std.unicode.utf16LeToUtf8Alloc(alloc, std.mem.sliceTo(&fd.cFileName, 0));
+        if (!std.mem.eql(u8, name, ".") and !std.mem.eql(u8, name, "..")) {
+            const is_dir = fd.dwFileAttributes & win32.FILE_ATTRIBUTE_DIRECTORY != 0;
+            const size: u64 = if (is_dir) 0 else (@as(u64, fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+            list.append(alloc, .{ .name = name, .dir = is_dir, .size = size }) catch |e| {
+                alloc.free(name);
+                return e;
+            };
+        } else {
+            alloc.free(name);
+        }
+        if (win32.FindNextFileW(h, &fd) == 0) break;
+    }
+    return list.toOwnedSlice(alloc);
+}
+
+/// v0.7.6：插件 fs 代理 stat。
+fn fsStatOf(alloc: std.mem.Allocator, path: []const u8) ?plugin_host.FsStat {
+    const w = std.unicode.utf8ToUtf16LeAllocZ(alloc, path) catch return null;
+    defer alloc.free(w);
+    var data: win32.WIN32_FILE_ATTRIBUTE_DATA = std.mem.zeroes(win32.WIN32_FILE_ATTRIBUTE_DATA);
+    if (win32.GetFileAttributesExW(w.ptr, 0, &data) == 0) return null;
+    const is_dir = data.dwFileAttributes & win32.FILE_ATTRIBUTE_DIRECTORY != 0;
+    const size: u64 = if (is_dir) 0 else (@as(u64, data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    return .{ .dir = is_dir, .size = size };
+}
+
 /// 0 视为「清除约束」（JSON 里省略字段 = null = 不改）。
 fn nonZero(v: ?u32) ?u32 {
     const x = v orelse return null;
@@ -1287,6 +1337,8 @@ fn Backend(comptime config: Config) type {
                 const b = self.backend;
                 const payload_json = std.json.Stringify.valueAlloc(b.allocator, payload, .{}) catch return;
                 defer b.allocator.free(payload_json);
+                // v0.7.6：宿主事件 → 订阅插件（subscribes 过滤在 Host 内；fire-and-forget）
+                if (b.plugins) |h| h.onHostEvent(name, payload_json);
                 // v0.3.14 G6：bool 返回的 windowCloseRequested 钩子已在关闭链路
                 // 先决（closeRequestCancelled），此处跳过重复派发；其余事件照常。
                 const skip_dispatch = comptime ipc.closeRequestHooked(config.events);
@@ -2487,6 +2539,21 @@ fn Backend(comptime config: Config) type {
                 // ---- v0.1.13 / v0.1.14 ----
                 .system_fn = systemAction,
             };
+        }
+
+        /// v0.7.6：插件事件（reader 线程）→ JS `pluginEvent`（{event,payload}；UI 线程 marshal）。
+        fn pluginEmitEvent(user: ?*anyopaque, event_name: []const u8, payload_json: []const u8) void {
+            const self: *Self = @ptrCast(@alignCast(user orelse return));
+            const event_json = std.json.Stringify.valueAlloc(self.allocator, event_name, .{}) catch return;
+            defer self.allocator.free(event_json);
+            const payload = std.fmt.allocPrint(
+                self.allocator,
+                "{{\"event\":{s},\"payload\":{s}}}",
+                .{ event_json, payload_json },
+            ) catch return;
+            defer self.allocator.free(payload);
+            const msg = ipc.encodeEvent(self.allocator, "pluginEvent", payload) catch return;
+            emitFromThread(self, 0, msg); // 所有权转移
         }
 
         /// 任意线程 emit 的 marshal 入口（ipc.Context.emit_fn）。
@@ -4741,6 +4808,88 @@ fn Backend(comptime config: Config) type {
         /// v0.3.6：postBinary 入口——**必须延后**：PostSharedBufferToScript 在
         /// WebMessageReceived 回调内同步调用会重入（与 v0.1.17 ExecuteScript
         /// 实测同款陷阱）→ WM_ZILT_BINARY marshal 到消息循环再执行。
+        /// v0.7.6：zilt/fs 宿主代理执行（插件 reader 线程调用；win32 文件 API 线程安全）。
+        /// 传入路径已通过 scope/逃逸/ACL/大小校验（plugin_host.buildProxyResponse）。
+        fn pluginFsExec(user: ?*anyopaque, alloc: std.mem.Allocator, req: *const plugin_host.FsRequest) plugin_host.FsOut {
+            const self: *Self = @ptrCast(@alignCast(user orelse return .{ .failure = .io_failed }));
+            const root = self.scopeRoot(req.scope, alloc) orelse return .{ .failure = .scope_unavailable };
+            defer alloc.free(root);
+            const path = fs_api_mod.joinChecked(alloc, root, req.path) catch return .{ .failure = .io_failed };
+            defer alloc.free(path);
+            switch (req.op) {
+                .write => {
+                    if (std.mem.lastIndexOfScalar(u8, path, '\\')) |sep| {
+                        _ = mkdirAllPath(alloc, path[0..sep]);
+                    }
+                    if (!win32.writeFileAlloc(alloc, path, req.data)) return .{ .failure = .io_failed };
+                    return .{ .written = req.data.len };
+                },
+                .read => {
+                    const size = fileSizeOf(alloc, path) orelse return .{ .failure = .not_found };
+                    if (size > (fs_api_mod.Limits{}).max_read) return .{ .failure = .too_large };
+                    const bytes = win32.readFileAlloc(alloc, path) orelse return .{ .failure = .io_failed };
+                    return .{ .data = bytes };
+                },
+                .list => {
+                    const entries = listEntriesOf(alloc, path) catch return .{ .failure = .io_failed };
+                    return .{ .entries = entries };
+                },
+                .stat => {
+                    const st = fsStatOf(alloc, path) orelse return .{ .failure = .not_found };
+                    return .{ .stat = st };
+                },
+            }
+        }
+
+        /// v0.7.6：zilt/http 宿主代理执行（插件 reader 线程调用；WinHTTP 同步）。
+        /// 重定向关闭；响应体经 sink 累积，超 8 MiB 中止 → TooLarge。
+        fn pluginHttpExec(user: ?*anyopaque, alloc: std.mem.Allocator, req: *const plugin_host.HttpRequest) plugin_host.HttpResponse {
+            _ = user;
+            const url = net_mod.parseUrl(req.url) catch return .{ .failure = .unsupported };
+            if (!std.ascii.eqlIgnoreCase(url.scheme, "http") and !std.ascii.eqlIgnoreCase(url.scheme, "https"))
+                return .{ .failure = .unsupported };
+
+            var hdr: std.ArrayListUnmanaged(u8) = .empty;
+            for (req.headers) |h| {
+                hdr.print(alloc, "{s}: {s}\n", .{ h.name, h.value }) catch
+                    return .{ .failure = .io_failed };
+            }
+
+            const Ctx = struct {
+                buf: std.ArrayListUnmanaged(u8) = .empty,
+                alloc: std.mem.Allocator,
+                limit: usize,
+                overflow: bool = false,
+                fn chunk(ptr: *anyopaque, data: []const u8) bool {
+                    const self: *@This() = @ptrCast(@alignCast(ptr));
+                    if (self.buf.items.len + data.len > self.limit) {
+                        self.overflow = true;
+                        return false;
+                    }
+                    self.buf.appendSlice(self.alloc, data) catch {
+                        self.overflow = true;
+                        return false;
+                    };
+                    return true;
+                }
+            };
+            var ctx = Ctx{ .alloc = alloc, .limit = plugin_host.HTTP_MAX_BODY };
+            const r = winhttp.request(alloc, url, .{
+                .method = plugin_host.httpMethodName(req.method),
+                .headers = hdr.items,
+                .body = req.body,
+                .timeout_ms = req.timeout_ms,
+                .follow_redirects = false,
+            }, .{ .ctx = &ctx, .on_chunk = Ctx.chunk }) catch |e| switch (e) {
+                error.Timeout => return .{ .failure = .timeout },
+                error.Aborted => return .{ .failure = .too_large },
+                error.WinHttpUnavailable => return .{ .failure = .unavailable },
+                else => return .{ .failure = .io_failed },
+            };
+            if (ctx.overflow) return .{ .failure = .too_large };
+            return .{ .ok = .{ .status = r.status, .body = ctx.buf.items } };
+        }
+
         /// v0.7.0：Context.plugin_fn 垫片——backend → self.plugins 的路由。
         /// UI 线程回调内**不做**子进程管道 I/O（v0.3.6 SharedBuffer 同款教训——
         /// WebMessageReceived 回调里阻塞式 spawn/pipe 实测挂死）：marshal 到工作

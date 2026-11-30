@@ -2,16 +2,22 @@
 //! ADR_v0.7_plugin_loading.md）。行协议：一行一条 JSON-RPC（与宿主 plugin_host 对齐）。
 //!
 //! 工具面（与 plugins/demo/zilt-plugin.json 的 provides 一致）：
-//!   echo  —— arguments 原样回显：result.content[0].text = {"echo":<arguments>}
-//!   fail  —— 恒定返回 JSON-RPC error（宿主冒烟断言 CallFailed 传导）
-//!   emit  —— 发一条 notification zilt/plugin-event {"plugin":"demo"}（事件面冒烟）
+//!   echo   —— arguments 原样回显：result.content[0].text = {"echo":<arguments>}
+//!   fail   —— 恒定返回 JSON-RPC error（宿主冒烟断言 CallFailed 传导）
+//!   emit   —— 发一条 notification zilt/plugin-event {"plugin":"demo"}（事件面冒烟）
+//!   hostFs —— v0.7.6：反向 zilt/fs 请求经宿主代理执行，结果回 → {"fs":<result>}
+//!             （拒绝时为 {"error":"<名称>"}，供冒烟断言 ScopeDenied/PathEscape）
+//!   hostHttp —— v0.7.6：反向 zilt/http（结果 → {"http":<result>}；拒绝 → {"error":...}）
 //!
 //! stdin EOF → 退出。
 
 const std = @import("std");
 
 // 行协议：响应必须单行（宿主按 \n 分帧——多行 JSON 会被逐行误解析）
-const tools_json = "{\"tools\":[{\"name\":\"echo\",\"description\":\"回显 arguments\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"fail\",\"description\":\"恒定失败（冒烟断言错误传导）\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"emit\",\"description\":\"发一条 zilt/plugin-event 通知\",\"inputSchema\":{\"type\":\"object\"}}]}";
+const tools_json = "{\"tools\":[{\"name\":\"echo\",\"description\":\"回显 arguments\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"fail\",\"description\":\"恒定失败（冒烟断言错误传导）\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"emit\",\"description\":\"发一条 zilt/plugin-event 通知\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"hostFs\",\"description\":\"经宿主代理执行 zilt/fs\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"hostHttp\",\"description\":\"经宿主代理执行 zilt/http\",\"inputSchema\":{\"type\":\"object\"}}]}";
+
+/// 插件 → 宿主反向请求 id（与宿主 tools/call id 空间无关）。
+var g_host_req_id: u32 = 900000;
 
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
@@ -29,14 +35,14 @@ pub fn main() !void {
         line_no += 1;
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (trimmed.len == 0) continue;
-        respond(alloc, &wr, trimmed) catch {
+        respond(alloc, &rd.interface, &wr, trimmed) catch {
             wr.interface.writeAll("[demo-plugin] respond error\n") catch {};
             wr.interface.flush() catch {};
         };
     }
 }
 
-fn respond(alloc: std.mem.Allocator, wr: anytype, line: []const u8) !void {
+fn respond(alloc: std.mem.Allocator, rd: *std.Io.Reader, wr: anytype, line: []const u8) !void {
     const parsed = try std.json.parseFromSlice(std.json.Value, alloc, line, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return;
@@ -44,6 +50,23 @@ fn respond(alloc: std.mem.Allocator, wr: anytype, line: []const u8) !void {
     const method_v = obj.get("method") orelse return; // 通知/未知 → 忽略
     if (method_v != .string) return;
     const method = method_v.string;
+    // v0.7.6：宿主事件 → 原样回显为插件事件（双向事件冒烟）
+    if (std.mem.eql(u8, method, "zilt/host-event")) {
+        const params_text = if (obj.get("params")) |pv|
+            try std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(pv, .{})})
+        else
+            try alloc.dupe(u8, "{}");
+        defer alloc.free(params_text);
+        const note = try std.fmt.allocPrint(
+            alloc,
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{{\"event\":\"demoEvent\",\"payload\":{s}}}}}\n",
+            .{params_text},
+        );
+        defer alloc.free(note);
+        try wr.interface.writeAll(note);
+        try wr.interface.flush();
+        return;
+    }
     const id_v = obj.get("id") orelse return; // 通知行不回包
     const id_json = try std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(id_v, .{})});
     defer alloc.free(id_json);
@@ -71,9 +94,19 @@ fn respond(alloc: std.mem.Allocator, wr: anytype, line: []const u8) !void {
             return writeToolResult(alloc, wr, id_json, text);
         }
         if (std.mem.eql(u8, name_v.string, "emit")) {
-            wr.interface.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"plugin\":\"demo\"}}\n") catch {};
+            wr.interface.writeAll("{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"demoEvent\",\"payload\":{\"plugin\":\"demo\"}}}\n") catch {};
             try wr.interface.flush();
             return writeToolResult(alloc, wr, id_json, "{\"emitted\":true}");
+        }
+        if (std.mem.eql(u8, name_v.string, "hostFs")) {
+            const text = try hostCall(alloc, rd, wr, "zilt/fs", "fs", params);
+            defer alloc.free(text);
+            return writeToolResult(alloc, wr, id_json, text);
+        }
+        if (std.mem.eql(u8, name_v.string, "hostHttp")) {
+            const text = try hostCall(alloc, rd, wr, "zilt/http", "http", params);
+            defer alloc.free(text);
+            return writeToolResult(alloc, wr, id_json, text);
         }
         if (std.mem.eql(u8, name_v.string, "fail")) {
             try w.print("{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32603,\"message\":\"demo fail (smoke assertion)\"}}}}", .{id_json});
@@ -86,6 +119,60 @@ fn respond(alloc: std.mem.Allocator, wr: anytype, line: []const u8) !void {
     try wr.interface.writeAll(aw.written());
     try wr.interface.writeAll("\n");
     try wr.interface.flush();
+}
+
+/// v0.7.6：反向代理请求——写请求后同步等待匹配 id 的回包（跳过其它行）。
+/// method = "zilt/fs" | "zilt/http"；结果文本：成功 {"<key>":<result>}；失败 {"error":"<名称>"}。
+fn hostCall(
+    alloc: std.mem.Allocator,
+    rd: *std.Io.Reader,
+    wr: anytype,
+    method: []const u8,
+    result_key: []const u8,
+    params: std.json.Value,
+) ![]u8 {
+    const args_text = if (params.object.get("arguments")) |av|
+        try std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(av, .{})})
+    else
+        try alloc.dupe(u8, "{}");
+    defer alloc.free(args_text);
+
+    const id = g_host_req_id;
+    g_host_req_id += 1;
+    const req = try std.fmt.allocPrint(
+        alloc,
+        "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}",
+        .{ id, method, args_text },
+    );
+    defer alloc.free(req);
+    try wr.interface.writeAll(req);
+    try wr.interface.writeAll("\n");
+    try wr.interface.flush();
+
+    while (true) {
+        const maybe = rd.takeDelimiter('\n') catch break;
+        const line = maybe orelse break;
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (trimmed.len == 0) continue;
+        const parsed = std.json.parseFromSlice(std.json.Value, alloc, trimmed, .{}) catch continue;
+        defer parsed.deinit();
+        if (parsed.value != .object) continue;
+        const obj = parsed.value.object;
+        const id_v = obj.get("id") orelse continue;
+        if (id_v != .integer or id_v.integer != id) continue;
+        if (obj.get("error")) |ev| {
+            const msg: []const u8 = if (ev == .object)
+                (if (ev.object.get("message")) |m| (if (m == .string) m.string else "HostError") else "HostError")
+            else
+                "HostError";
+            return std.fmt.allocPrint(alloc, "{{\"error\":\"{s}\"}}", .{msg});
+        }
+        const result = obj.get("result") orelse return alloc.dupe(u8, "{\"error\":\"HostError\"}");
+        const result_text = try std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(result, .{})});
+        defer alloc.free(result_text);
+        return std.fmt.allocPrint(alloc, "{{\"{s}\":{s}}}", .{ result_key, result_text });
+    }
+    return alloc.dupe(u8, "{\"error\":\"HostUnavailable\"}");
 }
 
 fn writeToolResult(alloc: std.mem.Allocator, wr: anytype, id_json: []const u8, text_raw: []const u8) !void {
