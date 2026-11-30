@@ -96,9 +96,16 @@ run_body() {
     local deny=(WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1)
     [ "${ZILT_SMOKE_SANDBOX:-0}" = "1" ] && deny=()
     rm -f zilt.log
-    timeout 240 xvfb-run -a --server-args="-screen 0 1280x800x24" \
-      env ZILT_LINUX_SMOKE=1 GDK_BACKEND=x11 "${deny[@]}" LIBGL_ALWAYS_SOFTWARE=1 \
-      "$@" > /tmp/appimage-run.log 2>&1
+    # CI 补丁：与主冒烟同环境（openbox 提供 WM）。裸 Xvfb 无 WM 时探针窗口
+    # 可能始终不 allocate → v04 的 physical_size 断言假红（CI 46282124191 取证）。
+    timeout 240 xvfb-run -a --server-args="-screen 0 1280x800x24" bash -c '
+      if command -v openbox >/dev/null 2>&1; then
+        openbox >/dev/null 2>&1 &
+        sleep 0.5
+      fi
+      exec "$@"
+    ' bash env ZILT_LINUX_SMOKE=1 GDK_BACKEND=x11 "${deny[@]}" LIBGL_ALWAYS_SOFTWARE=1 "$@" \
+      > /tmp/appimage-run.log 2>&1
     echo $?
   }
 
@@ -111,6 +118,9 @@ run_body() {
     echo "SMOKE[$label]_RESULT=$line"
     if echo "$line" | grep -q 'ALL .* CHECKS PASSED'; then return 0; fi
     if echo "$line" | grep -q 'FAILED'; then
+      # 失败取证：把具体检查项的 note 打出来（v04 等断言状态一目了然）
+      echo "== failing checks =="
+      grep -a '\[frontend\].* FAIL' zilt.log | tail -10 || true
       failed=$(echo "$line" | sed -n 's/.*failed: \(.*\))/\1/p' | tr ',' ' ')
       for f in $failed; do
         case " $KNOWN_FAILED " in
