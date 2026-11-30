@@ -233,6 +233,162 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------
+  # v0.7.3：Windows ARM64（交叉构建 + NSIS/zip 产物 + WebView2 ARM64 脚本断言）
+  # ---------------------------------------------------------------------------
+  windows-arm64:
+    name: Build / Package (Windows ARM64, cross)
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Cache Zig
+        uses: actions/cache@v4
+        with:
+          path: |
+            .zig-cache
+            ~\AppData\Local\zig
+          key: zig-${{ runner.os }}-arm64-cross-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
+
+      # 交叉构建的安装步骤（产物落在 zig-out/bin，供 PE machine 断言）
+      - name: Cross build (aarch64-windows-gnu)
+        run: zig build -Dtarget=aarch64-windows-gnu
+
+      - name: Assert ARM64 PE machine
+        shell: pwsh
+        run: |
+          $b = [IO.File]::ReadAllBytes("zig-out\bin\zilt-app.exe")
+          $off = [BitConverter]::ToInt32($b, 0x3C)
+          $machine = [BitConverter]::ToUInt16($b, $off + 4)
+          if ($machine -ne 0xAA64) { throw ("PE machine 0x{0:X4} != 0xAA64 (ARM64)" -f $machine) }
+          Write-Host "PE machine OK: 0xAA64"
+
+      - name: Bundle (NSIS + zip, ARM64)
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $env:Path += ";C:\Program Files (x86)\NSIS"
+          zig build -Dtarget=aarch64-windows-gnu -Doptimize=ReleaseFast bundle
+
+      - name: Assert ARM64 artifacts + WebView2 ARM64 script
+        shell: pwsh
+        run: |
+          $nsi = Get-ChildItem dist\*-arm64-setup.nsi -ErrorAction SilentlyContinue
+          if (-not $nsi) { throw "arm64 .nsi missing" }
+          $setup = Get-ChildItem dist\*-arm64-setup.exe -ErrorAction SilentlyContinue
+          if (-not $setup) { throw "arm64 setup.exe missing (makensis failed)" }
+          $zipPath = (Get-ChildItem dist\*-arm64.zip -ErrorAction SilentlyContinue).FullName
+          if (-not $zipPath) { throw "arm64 .zip missing" }
+          if (-not (Select-String -Path $nsi.FullName -Pattern 'linkid=2124703' -Quiet)) {
+            throw "WebView2 ARM64 下载链接缺失（应为通用 bootstrapper linkid=2124703）"
+          }
+          if (-not (Select-String -Path $nsi.FullName -Pattern 'RuntimeInstallerARM64' -Quiet)) {
+            throw "WebView2 ARM64 安装器名缺失"
+          }
+          # 分发 zip 内的 exe 必须是 ARM64（不只 zig-out 的 Debug 产物）
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entry = $zip.Entries | Where-Object { $_.FullName -like '*/zilt-app.exe' } | Select-Object -First 1
+            if (-not $entry) { throw "zip 内缺 zilt-app.exe" }
+            $ms = New-Object IO.MemoryStream
+            $entry.Open().CopyTo($ms)
+            $bytes = $ms.ToArray()
+          } finally { $zip.Dispose() }
+          $off = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $off + 4)
+          if ($machine -ne 0xAA64) { throw ("zip exe PE machine 0x{0:X4} != ARM64" -f $machine) }
+          Write-Host "artifacts OK: $($setup.Name), $($nsi.Name), $(Split-Path $zipPath -Leaf)"
+
+      # v0.7.3：embed/offline/skip 脚本生成（假安装器，不执行安装）
+      - name: WebView2 install modes (embed / offline / skip)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .zilt-probe\wv2 | Out-Null
+          Set-Content -Path .zilt-probe\wv2\fake-wv2.exe -Value "FAKE" -NoNewline
+          $nsi = (Get-ChildItem dist\*-arm64-setup.nsi).FullName
+
+          $env:ZILT_WEBVIEW2_MODE = 'embed'
+          $env:ZILT_WEBVIEW2_INSTALLER = (Resolve-Path .zilt-probe\wv2\fake-wv2.exe).Path
+          zig build -Dtarget=aarch64-windows-gnu -Doptimize=ReleaseFast bundle
+          if (-not (Select-String -Path $nsi -Pattern 'File /oname=\$PLUGINSDIR\\MicrosoftEdgeWebView2RuntimeInstallerARM64.exe' -Quiet)) {
+            throw "embed: PLUGINSDIR 离线安装器缺失"
+          }
+
+          $env:ZILT_WEBVIEW2_MODE = 'offline'
+          Remove-Item Env:ZILT_WEBVIEW2_INSTALLER
+          zig build -Dtarget=aarch64-windows-gnu -Doptimize=ReleaseFast bundle
+          if (-not (Select-String -Path $nsi -Pattern 'IfFileExists "\$EXEDIR\\MicrosoftEdgeWebView2RuntimeInstallerARM64.exe"' -Quiet)) {
+            throw "offline: EXEDIR 查找片段缺失"
+          }
+
+          $env:ZILT_WEBVIEW2_MODE = 'skip'
+          zig build -Dtarget=aarch64-windows-gnu -Doptimize=ReleaseFast bundle
+          if (Select-String -Path $nsi -Pattern 'NSISdl::download' -Quiet) { throw "skip: 仍生成下载指令" }
+
+          Remove-Item Env:ZILT_WEBVIEW2_MODE
+          # 恢复默认 download 产物供上传
+          zig build -Dtarget=aarch64-windows-gnu -Doptimize=ReleaseFast bundle
+          Write-Host "WebView2 install modes OK"
+
+      - name: Upload ARM64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zilt-windows-arm64
+          path: |
+            dist/*-arm64.zip
+            dist/*-arm64-setup.exe
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # v0.7.3：Windows ARM64 原生构建/单测（windows-11-arm runner）
+  # ---------------------------------------------------------------------------
+  test-arm64:
+    name: Build / Test (Windows ARM64 native)
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Cache Zig
+        uses: actions/cache@v4
+        with:
+          path: |
+            .zig-cache
+            ~\AppData\Local\zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon') }}
+
+      - name: Build (Debug, native arm64)
+        run: zig build
+
+      - name: Unit tests
+        run: zig build test
+
+      # doctor --json 即门禁（WebView2 运行时检测含 ARM64；核心依赖缺失 exit 1）
+      - name: Doctor (json gate)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .zilt-probe | Out-Null
+          .\zig-out\bin\zilt.exe doctor --json | Tee-Object .zilt-probe\doctor.json
+          $r = Get-Content .zilt-probe\doctor.json -Raw | ConvertFrom-Json
+          if (-not $r.ok) {
+            $r.checks | Where-Object { $_.status -eq 'fail' -or $_.status -eq 'warn' } | Format-List
+            throw "doctor gate failed"
+          }
+
+  # ---------------------------------------------------------------------------
   # v0.2.4：Linux（ubuntu-22.04 + Xvfb 冒烟 57 项 + 打包产物）
   #   依赖与本地等价命令见 scripts/linux/bootstrap.sh / dev-smoke.sh
   # ---------------------------------------------------------------------------
@@ -454,11 +610,11 @@ jobs:
           cd /tmp/zilt-plugin-e2e && git init -q . && git add -A
           git -c user.email=ci@zilt -c user.name=ci commit -qm init
           mkdir /tmp/zilt-add-e2e && cd /tmp/zilt-add-e2e
-          # --dir=. → 落位 ./<name>（默认 plugins/ 需目标父目录已存在；v0.7.3 补 makePath）
-          ZILT_ROOT="$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin add /tmp/zilt-plugin-e2e --dir=. 2>&1 | grep -q "已安装"
-          test -f ci-plugin/zilt-plugin.json
-          grep -q '"name": "ci-plugin"' ci-plugin/zilt-plugin.json
-          "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin check ci-plugin 2>&1 | grep -q "all passed"
+          # v0.7.3：默认 plugins/ 父目录由 cmdAdd 自动创建（此前需 --dir=. 绕过）
+          ZILT_ROOT="$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin add /tmp/zilt-plugin-e2e 2>&1 | grep -q "已安装"
+          test -f plugins/ci-plugin/zilt-plugin.json
+          grep -q '"name": "ci-plugin"' plugins/ci-plugin/zilt-plugin.json
+          "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin check plugins/ci-plugin 2>&1 | grep -q "all passed"
           echo "plugin toolchain E2E PASS"
 
       - name: Packaging (deb / AppDir / squashfs / flatpak / rpm spec)

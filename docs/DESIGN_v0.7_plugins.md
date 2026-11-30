@@ -93,9 +93,12 @@ Config.plugins = .{
   fs/http/shell/插件子进程在 sandbox 下的边界）、`pkg` 产物（productbuild）、合规清单
   （Info.plist 用途字符串、加密声明 ITSEncrypts/出口合规）。**前置依赖**：Apple 开发者
   账号（用户侧提供）；本切片交付「可提交的 pkg + 合规文档」，账号侧由用户走 App Store Connect。
-- **WebView2 离线安装**：NSIS 安装器可选捆绑 Evergreen 离线安装器（per-arch
-  `MicrosoftEdgeWebView2RuntimeInstallerX64/ARM64.exe`，env 开关 `ZILT_WEBVIEW2_OFFLINE=1`）
-  + 安装时检测无运行时 → 静默安装 → 失败回退引导页。
+- **WebView2 离线安装**（v0.7.3 实现为四模式）：`ZILT_WEBVIEW2_MODE=download|embed|offline|skip`
+  ——download 下载官方安装器（ARM64 用通用 bootstrapper `linkid=2124703`）、embed 把
+  `ZILT_WEBVIEW2_INSTALLER` 指向的离线安装器嵌入 setup.exe（`$PLUGINSDIR`，store 不压缩）、
+  offline 从 setup.exe 同目录查找 per-arch `MicrosoftEdgeWebView2RuntimeInstallerX64/ARM64.exe`、
+  skip 完全跳过；兼容开关 `ZILT_WEBVIEW2_OFFLINE=1` ≡ embed。安装时检测无运行时 →
+  静默安装 → 失败提示（offline 模式提示补齐安装器）。
 - **deepLink.parsed 类型化**：codegen 为 `deepLink` 事件载荷补 `parsed` 结构类型
   （`{ argv0, command?, flags: Record<string,string|boolean>, args: string[] }`，与 H20
   解析器逐字段对齐 + 单测锁定）。
