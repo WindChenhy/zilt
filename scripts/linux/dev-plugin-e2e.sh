@@ -203,8 +203,9 @@ if ! command -v node >/dev/null 2>&1; then
   echo "  SKIP 无 node（dev/test 需要 Node 插件入口）"
 else
   "$ZILT" plugin new devplug --dir="$TMP/devplug" >/dev/null 2>&1
+  # 模板 hello 的返回是 {"hello":"<name>"}（见 plugin_node_entry.zig）
   cat > "$TMP/devplug/zilt-plugin.test.json" <<'JSON'
-{"calls":[{"name":"hello","arguments":{"name":"zilt"},"expect":{"text":"Hello, zilt!"}}]}
+{"calls":[{"name":"hello","arguments":{"name":"zilt"},"expect":{"text":"{\"hello\":\"zilt\"}"}}]}
 JSON
   "$ZILT" plugin test "$TMP/devplug" >/dev/null 2>&1 && ok "plugin test 通过" || bad "plugin test"
   # 期望值错误 → 必须 exit 1（负例）
@@ -212,7 +213,7 @@ JSON
 {"calls":[{"name":"hello","arguments":{"name":"zilt"},"expect":{"text":"definitely-wrong"}}]}
 JSON
   "$ZILT" plugin test "$TMP/devplug" >/dev/null 2>&1 && bad "plugin test 负例应失败" || ok "plugin test 负例 exit 1"
-  "$ZILT" plugin dev "$TMP/devplug" --no-watch --call 'hello={"name":"zilt"}' 2>&1 | grep -q "Hello, zilt!" \
+  "$ZILT" plugin dev "$TMP/devplug" --no-watch --call 'hello={"name":"zilt"}' 2>&1 | grep -q '"hello"' \
     && ok "plugin dev --call 回环" || bad "plugin dev --call"
 fi
     ;;
