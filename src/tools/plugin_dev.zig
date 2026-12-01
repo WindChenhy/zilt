@@ -54,7 +54,9 @@ const Client = struct {
     quiet_stderr: bool = false,
 
     /// 启动 MCP 子进程（Node 脚本直 spawn；Windows 批处理经 cmd /c）。
-    fn start(alloc: std.mem.Allocator, entry_path: []const u8, opts: Options, quiet_stderr: bool) !Client {
+    /// **堆分配**：watchdog/stderr 线程持有 `*Client`——返回栈值会让线程指向失效栈帧
+    /// （v0.7.8 首跑 CI 因此握手 20s 超时）。
+    fn start(alloc: std.mem.Allocator, entry_path: []const u8, opts: Options, quiet_stderr: bool) !*Client {
         var argv_buf: [3][]const u8 = undefined;
         var argv_len: usize = 0;
         if (std.mem.endsWith(u8, entry_path, ".mjs") or std.mem.endsWith(u8, entry_path, ".js")) {
@@ -81,15 +83,20 @@ const Client = struct {
             .stdout = .pipe,
             .stderr = .pipe,
         });
-        var c = Client{
+        const c = alloc.create(Client) catch {
+            var ch = child;
+            ch.kill(toolIo());
+            return error.OutOfMemory;
+        };
+        c.* = .{
             .alloc = alloc,
             .child = child,
             .quiet_stderr = quiet_stderr,
         };
         // 看门狗：超时即杀（防插件挂死把 CLI 拖住）
-        c.watchdog = std.Thread.spawn(.{}, watchdogMain, .{ &c, opts.timeout_secs }) catch null;
+        c.watchdog = std.Thread.spawn(.{}, watchdogMain, .{ c, opts.timeout_secs }) catch null;
         if (child.stderr != null) {
-            c.stderr_thread = std.Thread.spawn(.{}, stderrMain, .{&c}) catch null;
+            c.stderr_thread = std.Thread.spawn(.{}, stderrMain, .{c}) catch null;
         }
         return c;
     }
@@ -158,6 +165,11 @@ const Client = struct {
     fn killOnce(self: *Client) void {
         if (self.killed.swap(true, .acq_rel)) return;
         if (self.child.id != null) std.process.Child.kill(&self.child, toolIo());
+    }
+
+    fn destroy(self: *Client) void {
+        self.close();
+        self.alloc.destroy(self);
     }
 
     fn close(self: *Client) void {
@@ -273,13 +285,13 @@ pub fn runTest(alloc: std.mem.Allocator, dir: []const u8, json_out: bool) !u8 {
     var failures: usize = 0;
     var passed: usize = 0;
     // quiet：测试模式下插件 stderr 只在失败时打印（避免 CI 噪声）
-    var c = Client.start(alloc, ep, .{}, false) catch {
+    const c = Client.start(alloc, ep, .{}, false) catch {
         print("plugin test: 启动入口失败：{s}\n", .{ep});
         return 1;
     };
-    defer c.close();
+    defer c.destroy();
 
-    const list = handshake(alloc, &c) catch |e| {
+    const list = handshake(alloc, c) catch |e| {
         print("plugin test: 握手失败（{s}）\n", .{@errorName(e)});
         return 1;
     };
@@ -420,7 +432,7 @@ pub fn runDev(alloc: std.mem.Allocator, dir: []const u8, call: ?[]const u8, watc
         print("plugin dev: 启动失败（{s}）\n", .{@errorName(e)});
         return 1;
     };
-    c.close();
+    c.destroy();
 
     if (!watch) return 0;
 
@@ -435,18 +447,18 @@ pub fn runDev(alloc: std.mem.Allocator, dir: []const u8, call: ?[]const u8, watc
                 print("plugin dev: 重启失败（{s}），继续观察\n", .{@errorName(e)});
                 continue;
             };
-            c2.close();
+            c2.destroy();
         }
     }
 }
 
-fn startAndProbe(alloc: std.mem.Allocator, dir: []const u8, call: ?[]const u8, json_out: bool) !Client {
+fn startAndProbe(alloc: std.mem.Allocator, dir: []const u8, call: ?[]const u8, json_out: bool) !*Client {
     const m = try loadManifest(alloc, dir);
     const ep = try entryPath(alloc, dir, m);
     defer alloc.free(ep);
-    var c = try Client.start(alloc, ep, .{}, false);
-    errdefer c.close();
-    const list = handshake(alloc, &c) catch |e| {
+    const c = try Client.start(alloc, ep, .{}, false);
+    errdefer c.destroy();
+    const list = handshake(alloc, c) catch |e| {
         print("握手失败：{s}\n", .{@errorName(e)});
         return e;
     };
