@@ -360,6 +360,8 @@ pub extern "shell32" fn DragFinish(hDrop: HANDLE) callconv(.c) void;
 
 pub extern "kernel32" fn GetModuleHandleW(lpModuleName: ?LPCWSTR) callconv(.c) HINSTANCE;
 pub extern "kernel32" fn TerminateProcess(hProcess: HANDLE, uExitCode: u32) callconv(.c) BOOL;
+/// v0.7.7：插件状态里报真实 PID（HANDLE 不是 PID）。
+pub extern "kernel32" fn GetProcessId(hProcess: HANDLE) callconv(.c) DWORD;
 pub extern "kernel32" fn LoadLibraryExW(lpLibFileName: LPCWSTR, hFile: ?*anyopaque, dwFlags: DWORD) callconv(.c) HMODULE;
 pub extern "kernel32" fn LoadLibraryW(lpLibFileName: LPCWSTR) callconv(.c) HMODULE;
 pub const MAX_PATH_W: u32 = 260;

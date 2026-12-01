@@ -617,6 +617,12 @@ jobs:
           "$GITHUB_WORKSPACE/zig-out/bin/zilt" plugin check plugins/ci-plugin 2>&1 | grep -q "all passed"
           echo "plugin toolchain E2E PASS"
 
+      # v0.7.7：插件分发/运维/监督 E2E——lockfile+树哈希（篡改检测）、update 权限门禁、
+      # remove 引用检查、静态 registry（search/info/add）、崩溃退避重启→禁用 + 状态/日志快照。
+      # 工具链段无外部依赖；监督段走 headless（无需 GUI）。
+      - name: Plugin lifecycle E2E
+        run: bash scripts/linux/dev-plugin-e2e.sh
+
       - name: Packaging (deb / AppDir / squashfs / flatpak / rpm spec)
         run: |
           # v0.4.3 L3：发布产物自包含 WebKit（随包 AppImage；宿主 WebKit 不再必需）

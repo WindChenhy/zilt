@@ -1350,6 +1350,8 @@ fn Backend(comptime config: Config) type {
                 .system_fn = systemEntry,
                 // v0.7.6：进程外插件路由（plugin.method → tools/call）
                 .plugin_fn = pluginRouteEntry,
+                // v0.7.7：window.zilt.plugins.status() / restart()
+                .plugins_key_fn = pluginsApiEntry,
             };
         }
 
@@ -2699,6 +2701,8 @@ fn Backend(comptime config: Config) type {
                 .exec_fs_user = self,
                 .exec_http_fn = pluginHttpExec,
                 .exec_http_user = self,
+                // v0.7.7：插件日志/状态快照落 <appData>（~/Library/Application Support/<app_id>）
+                .app_data_root = self.appDataRoot(),
             } };
             host.loadAll();
             self.plugins = host;
@@ -2717,6 +2721,18 @@ fn Backend(comptime config: Config) type {
             const self: *Self = @ptrCast(@alignCast(backend));
             const h = self.plugins orelse return null;
             return h.invoke(alloc, method, args_json);
+        }
+
+        /// v0.7.7：`__zilt.plugins` 转发到宿主。
+        fn pluginsApiEntry(backend: *anyopaque, alloc: std.mem.Allocator, action: []const u8, name: ?[]const u8) anyerror![]u8 {
+            const self: *Self = @ptrCast(@alignCast(backend));
+            const h = self.plugins orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
+            if (std.mem.eql(u8, action, "restart")) {
+                const ok = if (name) |n| h.restart(n) else false;
+                return alloc.dupe(u8, if (ok) "true" else "false");
+            }
+            return error.UnknownPluginsAction;
         }
 
         /// 插件事件（reader 线程）→ JS `pluginEvent`（{event,payload}；deliver 内部转主线程）。

@@ -216,6 +216,9 @@ pub fn run(comptime config: Config) !void {
             // v0.7.6：zilt/http 宿主代理（WinHTTP 同步）
             .exec_http_fn = B.pluginHttpExec,
             .exec_http_user = backend,
+            // v0.7.7：插件日志/状态快照落 <appData>（与 store/fs 同一数据根）
+            .app_data_root = app_data.rootDirectory(alloc, config.data_dir, config.app_id) catch null,
+            .child_pid_fn = B.pluginChildPid,
         } };
         host.loadAll();
         backend.plugins = host;
@@ -2523,6 +2526,8 @@ fn Backend(comptime config: Config) type {
                 .spawn_window_fn = spawnWindowFromBackend,
                 // v0.7.0：进程外插件路由（plugin.method → tools/call）
                 .plugin_fn = pluginRouteDispatch,
+                // v0.7.7：window.zilt.plugins.status() / restart()
+                .plugins_key_fn = pluginsApiDispatch,
                 // v0.3.6：SharedBuffer 二进制通道（Zig→JS）
                 .post_binary_fn = postBinaryFromBackend,
                 .clipboard_write_fn = clipboardWriteFromBackend,
@@ -4894,6 +4899,23 @@ fn Backend(comptime config: Config) type {
         /// UI 线程回调内**不做**子进程管道 I/O（v0.3.6 SharedBuffer 同款教训——
         /// WebMessageReceived 回调里阻塞式 spawn/pipe 实测挂死）：marshal 到工作
         /// 线程执行，UI 线程仅阻塞等结果（JS 侧本就是 await 语义）。
+        /// v0.7.7：`__zilt.plugins` 转发到宿主（status → JSON 数组；restart → bool）。
+        fn pluginsApiDispatch(backend_ptr: *anyopaque, alloc: std.mem.Allocator, action: []const u8, name: ?[]const u8) anyerror![]u8 {
+            const self: *Self = @ptrCast(@alignCast(backend_ptr));
+            const h = self.plugins orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
+            if (std.mem.eql(u8, action, "restart")) {
+                const ok = if (name) |n| h.restart(n) else false;
+                return alloc.dupe(u8, if (ok) "true" else "false");
+            }
+            return error.UnknownPluginsAction;
+        }
+
+        /// v0.7.7：Child.Id（Windows = HANDLE）→ 真实 PID（plugins.status 的 pid 字段）
+        fn pluginChildPid(handle: std.process.Child.Id) u32 {
+            return @intCast(win32.GetProcessId(handle));
+        }
+
         fn pluginRouteDispatch(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
             _ = window_id;
             const self: *Self = @ptrCast(@alignCast(backend_ptr));

@@ -203,9 +203,129 @@ pub const Options = struct {
     exec_http_user: ?*anyopaque = null,
     /// v0.7.6：http 请求/响应体上限（测试可调小；默认 8 MiB）
     http_max_body: usize = HTTP_MAX_BODY,
+    /// v0.7.7：应用数据根（`<appData>`）——插件日志与状态快照落 `<root>/plugins/`。
+    /// null = 不落盘（单测/无 appData 环境）：日志只进 zilt.log，`plugin status` 无快照。
+    app_data_root: ?[]const u8 = null,
+    /// v0.7.7：退避重启窗口与上限（DESIGN §1.3：5 分钟窗口内最多 3 次）
+    restart_window_ms: i64 = 5 * 60 * 1000,
+    restart_max: u32 = 3,
+    /// v0.7.7：单插件日志轮转阈值（4 MiB × 3 轮）
+    log_max_bytes: usize = 4 * 1024 * 1024,
+    /// v0.7.7：崩溃后退避基准（测试可调小；实际 1s/2s/4s）
+    restart_base_ms: u64 = 1000,
+    /// v0.7.7：Child.Id → PID（Windows 的 Id 是 HANDLE，需要平台转换；null = 报 0）
+    child_pid_fn: ?*const fn (std.process.Child.Id) u32 = null,
 };
 
+/// 子进程 PID（Windows 经 GetProcessId 转换；POSIX 的 Id 就是 pid）。
+fn childPid(id: ?std.process.Child.Id, hook: ?*const fn (std.process.Child.Id) u32) u32 {
+    const v = id orelse return 0;
+    if (hook) |h| return h(v);
+    return switch (@typeInfo(std.process.Child.Id)) {
+        .int => @intCast(v),
+        else => 0,
+    };
+}
+
+
 const PENDING_MAX = 8;
+
+/// v0.7.7：插件运行状态（`plugins.status()` / state.json 的 state 字段）。
+pub const RunState = enum {
+    stopped,
+    running,
+    restarting,
+    disabled,
+
+    pub fn name(self: RunState) []const u8 {
+        return @tagName(self);
+    }
+};
+
+/// v0.7.7：单插件日志文件（`<appData>/plugins/<name>.log`，4 MiB × 3 轮转）。
+/// 多线程写入（reader / stderr / 宿主）用自旋锁串行；路径为空 = 不落盘。
+const PluginLog = struct {
+    path: []const u8 = "",
+    prefix: []const u8 = "",
+    max_bytes: usize = 4 * 1024 * 1024,
+    file: ?Io.File = null,
+    size: usize = 0,
+    lock: std.atomic.Value(bool) = .init(false),
+
+    fn init(alloc: std.mem.Allocator, dir_path: []const u8, name: []const u8, max_bytes: usize) PluginLog {
+        const path = std.fmt.allocPrint(alloc, "{s}/{s}.log", .{ dir_path, name }) catch return .{};
+        const prefix = std.fmt.allocPrint(alloc, "[plugin:{s}] ", .{name}) catch "";
+        return .{ .path = path, .prefix = prefix, .max_bytes = max_bytes };
+    }
+
+    fn ensureOpen(self: *PluginLog) void {
+        if (self.file != null or self.path.len == 0) return;
+        const io = hostIo();
+        const dir = std.fs.path.dirname(self.path) orelse return;
+        Io.Dir.cwd().createDirPath(io, dir) catch {};
+        self.file = Io.Dir.cwd().createFile(io, self.path, .{ .truncate = false }) catch null;
+        if (self.file) |f| {
+            if (f.stat(io) catch null) |st| self.size = @intCast(st.size);
+        }
+    }
+
+    /// 追加一行（不含换行的文本 → 自动补 `\n`）。
+    fn write(self: *PluginLog, text: []const u8) void {
+        if (self.path.len == 0) return;
+        spinLock(&self.lock);
+        defer spinUnlock(&self.lock);
+        self.ensureOpen();
+        const f = self.file orelse return;
+        const io = hostIo();
+        if (self.size + text.len + self.prefix.len + 2 > self.max_bytes) {
+            self.rotate();
+            self.file = Io.Dir.cwd().createFile(io, self.path, .{ .truncate = true }) catch null;
+            self.size = 0;
+            if (self.file == null) return;
+            return self.writeUnlocked(text);
+        }
+        _ = f;
+        self.writeUnlocked(text);
+    }
+
+    fn writeUnlocked(self: *PluginLog, text: []const u8) void {
+        const f = self.file orelse return;
+        const io = hostIo();
+        // 关键：createFile 打开位置是 0——必须按已知末尾偏移做定位写，
+        // 否则每行都从文件头覆盖（实测日志行互相截断）。
+        const line = std.fmt.allocPrint(std.heap.page_allocator, "{s}{s}\n", .{ self.prefix, text }) catch return;
+        defer std.heap.page_allocator.free(line);
+        f.writePositionalAll(io, line, self.size) catch return;
+        self.size += line.len;
+    }
+
+    /// `<name>.log` → `.log.1`，`.log.1` → `.log.2`，`.log.2` → `.log.3`（旧 `.log.3` 丢弃）。
+    fn rotate(self: *PluginLog) void {
+        const io = hostIo();
+        if (self.file) |f| f.close(io);
+        self.file = null;
+        var buf: [512]u8 = undefined;
+        // 从最旧开始挪，避免覆盖
+        const lvl3 = std.fmt.bufPrint(&buf, "{s}.3", .{self.path}) catch return;
+        Io.Dir.cwd().deleteFile(io, lvl3) catch {};
+        var src_buf: [512]u8 = undefined;
+        var dst_buf: [512]u8 = undefined;
+        var lvl: usize = 2;
+        while (lvl >= 1) : (lvl -= 1) {
+            const src = std.fmt.bufPrint(&src_buf, "{s}.{d}", .{ self.path, lvl }) catch break;
+            const dst = std.fmt.bufPrint(&dst_buf, "{s}.{d}", .{ self.path, lvl + 1 }) catch break;
+            Io.Dir.cwd().rename(src, Io.Dir.cwd(), dst, io) catch {};
+        }
+        const first = std.fmt.bufPrint(&src_buf, "{s}", .{self.path}) catch return;
+        const lvl1 = std.fmt.bufPrint(&dst_buf, "{s}.1", .{self.path}) catch return;
+        Io.Dir.cwd().rename(first, Io.Dir.cwd(), lvl1, io) catch {};
+    }
+
+    fn close(self: *PluginLog) void {
+        if (self.file) |f| f.close(hostIo());
+        self.file = null;
+    }
+};
 
 /// 一个已装载/已启动的插件实例。
 const Instance = struct {
@@ -214,7 +334,10 @@ const Instance = struct {
     root: []const u8,
     disabled_reason: ?[]const u8 = null, // 非 null = 装载被拒（deny/平台），永不 spawn
     child: ?std.process.Child = null,
-    reader_thread: ?std.Thread = null,
+    /// v0.7.7：每次 spawn 的读/stderr/重启线程都登记在此（deinit 统一 join；
+    /// 崩溃重启会追加新条目，旧条目是已退出线程——join 立即返回）
+    readers: std.ArrayListUnmanaged(std.Thread) = .empty,
+    readers_lock: std.atomic.Value(bool) = .init(false),
     lines: std.ArrayListUnmanaged([]u8) = .empty,
     lines_lock: std.atomic.Value(bool) = .init(false),
     /// invoke 线程与 reader 线程（反向请求回包）可能并发写同一 stdin 管道
@@ -222,6 +345,20 @@ const Instance = struct {
     next_id: u32 = 1,
     last_used_ms: i64 = 0,
     running: bool = false,
+    /// v0.7.7：监督状态（DESIGN §1.3）
+    state: RunState = .stopped,
+    pid: u32 = 0,
+    restarts: u32 = 0,
+    /// 最近重启时刻（环形，判定 5 分钟窗口内次数）
+    restart_ms: [8]i64 = @splat(0),
+    restart_slot: usize = 0,
+    last_error: []const u8 = "",
+    /// 主动停止（shutdown/kill/握手失败）——reader 退出不算崩溃
+    intentional: std.atomic.Value(bool) = .init(false),
+    inflight: std.atomic.Value(u32) = .init(0),
+    log: PluginLog = .{},
+    /// v0.7.7：沙箱模式（v0.8 填充；v0.7.7 恒 cooperative）
+    sandbox_mode: []const u8 = "cooperative",
 
     fn queueLine(self: *Instance, line: []u8) void {
         spinLock(&self.lines_lock);
@@ -235,7 +372,23 @@ const Instance = struct {
             std.heap.page_allocator.free(line);
         };
     }
+
+    fn addReader(self: *Instance, t: std.Thread) void {
+        spinLock(&self.readers_lock);
+        defer spinUnlock(&self.readers_lock);
+        self.readers.append(std.heap.page_allocator, t) catch {};
+    }
+
+    fn logLine(self: *Instance, text: []const u8) void {
+        self.log.write(text);
+        log.print("[plugin:{s}] {s}", .{ self.manifest.name, text });
+    }
+
+    fn setError(self: *Instance, text: []const u8) void {
+        self.last_error = std.fmt.allocPrint(std.heap.page_allocator, "{s}", .{text}) catch "";
+    }
 };
+
 
 pub const Host = struct {
     alloc: std.mem.Allocator,
@@ -243,17 +396,28 @@ pub const Host = struct {
     instances: std.ArrayListUnmanaged(Instance) = .empty,
     loaded: bool = false,
     lock: std.atomic.Value(bool) = .init(false),
+    /// v0.7.7：`<appData>/plugins`（日志 + state.json）；null = 不落盘
+    log_dir: ?[]const u8 = null,
+    state_path: ?[]const u8 = null,
 
     /// 装载全部来源（只做 manifest 读取 + 校验 + deny，不 spawn）。
     /// 每来源独立 arena：拒绝装载即整段释放。
     pub fn loadAll(self: *Host) void {
         if (self.loaded) return;
+        if (self.opts.app_data_root) |root| {
+            self.log_dir = std.fmt.allocPrint(self.alloc, "{s}/plugins", .{root}) catch null;
+            if (self.log_dir) |d| {
+                Io.Dir.cwd().createDirPath(hostIo(), d) catch {};
+                self.state_path = std.fmt.allocPrint(self.alloc, "{s}/state.json", .{d}) catch null;
+            }
+        }
         for (self.opts.sources) |src| {
             self.loadOne(src.path) catch |e| {
                 log.print("[plugin] '{s}' load failed: {s}", .{ src.path, @errorName(e) });
             };
         }
         self.loaded = true;
+        self.writeState();
     }
 
     fn loadOne(self: *Host, root: []const u8) !void {
@@ -335,6 +499,8 @@ pub const Host = struct {
             .manifest = m,
             .root = root,
             .disabled_reason = if (disabled) "" else null,
+            .state = if (disabled) .disabled else .stopped,
+            .log = if (self.log_dir) |d| PluginLog.init(self.alloc, d, m.name, self.opts.log_max_bytes) else .{},
         });
         return &self.instances.items[self.instances.items.len - 1];
     }
@@ -368,6 +534,8 @@ pub const Host = struct {
 
         const id = inst.next_id;
         inst.next_id += 1;
+        _ = inst.inflight.fetchAdd(1, .acq_rel);
+        defer _ = inst.inflight.fetchSub(1, .acq_rel);
         const req = try encodeRequest(alloc, id, "tools/call",
             try std.fmt.allocPrint(alloc, "{{\"name\":\"{s}\",\"arguments\":{s}}}", .{ command, if (args_json.len == 0) "{}" else args_json }));
         try self.writeLine(inst, req);
@@ -422,15 +590,19 @@ pub const Host = struct {
 
     pub fn deinit(self: *Host) void {
         self.shutdown();
+        self.writeState();
         for (self.instances.items) |*inst| {
-            if (inst.reader_thread) |t| {
-                t.join();
-                inst.reader_thread = null;
-            }
+            // v0.7.7：所有 reader/stderr/restart 线程都登记在 readers（崩溃重启会追加）
+            spinLock(&inst.readers_lock);
+            const threads = inst.readers.toOwnedSlice(std.heap.page_allocator) catch &.{};
+            spinUnlock(&inst.readers_lock);
+            for (threads) |t| t.join();
+            std.heap.page_allocator.free(threads);
             // 行缓冲由 readerMain 的 page_allocator 分配（queueLine 同款）——
             // 必须用同一分配器释放（macOS c_allocator 释放 mmap 指针会 abort）
             for (inst.lines.items) |l| std.heap.page_allocator.free(l);
             inst.lines.deinit(std.heap.page_allocator);
+            inst.log.close();
         }
         self.instances.deinit(self.alloc);
     }
@@ -445,10 +617,18 @@ pub const Host = struct {
     fn ensureRunning(self: *Host, inst: *Instance) !void {
         spinLock(&self.lock);
         defer spinUnlock(&self.lock);
-        if (inst.running) {
+        if (inst.disabled_reason != null) return error.PluginDisabled;
+        // v0.7.7：崩溃超限后被禁用 → 后续调用明确失败（`plugins.restart(name)` 才能恢复）
+        if (inst.state == .disabled) return error.PluginDisabled;
+        if (inst.state == .running) {
             inst.last_used_ms = nowMs();
             return;
         }
+        try self.start(inst);
+    }
+
+    /// spawn + 握手 + tools 校验（调用方持 self.lock）。失败即杀并回到 stopped。
+    fn start(self: *Host, inst: *Instance) !void {
         const cur: plugin_manifest.Platforms = switch (@import("builtin").os.tag) {
             .windows => .windows,
             .macos => .macos,
@@ -473,37 +653,57 @@ pub const Host = struct {
         } else if (std.mem.endsWith(u8, entry_rel, ".mjs") or std.mem.endsWith(u8, entry_rel, ".js")) {
             spawn_argv = &.{ "node", entry_path };
         }
-        // 0.17：std.process.spawn(io, options)（Child.init/stdin_behavior 已移除）
+
+        inst.intentional.store(false, .release);
         var child = std.process.spawn(hostIo(), .{
             .argv = spawn_argv,
             .stdin = .pipe,
             .stdout = .pipe,
-            .stderr = .ignore, // GUI 无控制台——inherit 的无效 stderr 句柄会毒死 console 子进程
-        }) catch return error.SpawnFailed;
+            // v0.7.7：stderr 改为管道——插件诊断进 `<appData>/plugins/<name>.log`
+            .stderr = .pipe,
+        }) catch |e| {
+            inst.setError("spawn failed");
+            inst.state = .stopped;
+            inst.logLine("spawn failed");
+            return e;
+        };
 
         inst.child = child;
         inst.running = true;
+        inst.state = .running;
+        inst.pid = childPid(child.id, self.opts.child_pid_fn);
         inst.last_used_ms = nowMs();
-        inst.reader_thread = std.Thread.spawn(.{}, readerMain, .{inst}) catch {
+        if (child.stderr != null) {
+            const t = std.Thread.spawn(.{}, stderrMain, .{inst}) catch null;
+            if (t) |th| inst.addReader(th);
+        }
+        const rt = std.Thread.spawn(.{}, readerMain, .{inst}) catch {
             inst.running = false;
+            inst.state = .stopped;
             child.kill(hostIo());
             inst.child = null;
             return error.SpawnFailed;
         };
+        inst.addReader(rt);
 
         // MCP initialize 握手（同步；失败即杀）
-        self.handshake(inst) catch |e| {
-            log.print("[plugin:{s}] handshake failed: {s}", .{ inst.manifest.name, @errorName(e) });
+        self.handshake(inst) catch {
+            inst.setError("handshake failed");
+            inst.logLine("handshake failed");
             self.killInstance(inst);
             return error.HandshakeFailed;
         };
         // tools/list 校验（工具 ⊆ manifest provides.commands）
         self.validateTools(inst) catch |e| {
-            log.print("[plugin:{s}] tools/list mismatch: {s}", .{ inst.manifest.name, @errorName(e) });
+            inst.setError("tools/list mismatch");
+            inst.logLine("tools/list mismatch");
             self.killInstance(inst);
             return e;
         };
-        log.print("[plugin:{s}] started (v{s}, tools={d})", .{ inst.manifest.name, inst.manifest.version, inst.manifest.commands.len });
+        inst.logLine(std.fmt.allocPrint(self.alloc, "started (v{s}, tools={d}, pid={d})", .{
+            inst.manifest.version, inst.manifest.commands.len, inst.pid,
+        }) catch "started");
+        self.writeState();
     }
 
     fn handshake(self: *Host, inst: *Instance) !void {
@@ -588,8 +788,13 @@ pub const Host = struct {
 
     fn killInstance(self: *Host, inst: *Instance) void {
         _ = self;
-        if (!inst.running) return;
+        inst.intentional.store(true, .release);
+        if (!inst.running) {
+            inst.state = .stopped;
+            return;
+        }
         inst.running = false;
+        inst.state = .stopped;
         if (inst.child) |*c| {
             c.kill(hostIo());
         }
@@ -637,7 +842,202 @@ pub const Host = struct {
             std.heap.page_allocator.free(raw);
             inst.queueLine(copy);
         }
-        log.print("[plugin:{s}] reader exited", .{inst.manifest.name});
+        // v0.7.7：stdout EOF = 子进程退出 → 取退出码/信号 → 崩溃检测/退避重启/禁用
+        var term: ?std.process.Child.Term = null;
+        if (inst.child) |*c| {
+            term = c.wait(hostIo()) catch null;
+        }
+        inst.host.onReaderExit(inst, term);
+    }
+
+    /// v0.7.7：stderr 行 → `<appData>/plugins/<name>.log`（`[plugin:<name>]` 前缀）。
+    fn stderrMain(inst: *Instance) void {
+        const stderr = inst.child.?.stderr orelse return;
+        // 与 reader 同理：独立调度器（GUI UI 线程初始化过共享实例时管道读不到）
+        var threaded: Io.Threaded = .init(std.heap.page_allocator, .{});
+        const io = threaded.io();
+        var rbuf: [8192]u8 = undefined;
+        var rd = stderr.reader(io, &rbuf);
+        while (true) {
+            const line = readLineAlloc(&rd.interface, std.heap.page_allocator, 256 * 1024) catch break;
+            const raw = line orelse break;
+            defer std.heap.page_allocator.free(raw);
+            const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+            if (trimmed.len == 0) continue;
+            inst.log.write(trimmed);
+        }
+    }
+
+    /// v0.7.7 监督：区分正常退出/信号/崩溃，按 1s/2s/4s 退避重启，
+    /// 5 分钟窗口内超 `restart_max` → disabled（后续调用 Unavailable，重启应用可恢复）。
+    fn onReaderExit(self: *Host, inst: *Instance, term: ?std.process.Child.Term) void {
+        const intentional = inst.intentional.load(.acquire);
+        inst.running = false;
+        if (intentional) {
+            inst.state = .stopped;
+            self.writeState();
+            return;
+        }
+
+        var code: ?u8 = null;
+        var signal: ?u32 = null;
+        if (term) |t| switch (t) {
+            .exited => |c| code = c,
+            .signal => |s| signal = @intCast(@intFromEnum(s)),
+            else => {},
+        };
+        // 崩潰：状态/日志/事件三处留痕
+        const desc = if (code) |c|
+            (std.fmt.allocPrint(self.alloc, "exited code={d}", .{c}) catch "exited")
+        else if (signal) |s|
+            (std.fmt.allocPrint(self.alloc, "killed signal={d}", .{s}) catch "killed")
+        else
+            "exited (unknown term)";
+        inst.setError(desc);
+        inst.logLine(std.fmt.allocPrint(self.alloc, "crashed: {s}", .{desc}) catch "crashed");
+        self.emitHostEvent("pluginCrashed", std.fmt.allocPrint(self.alloc,
+            "{{\"name\":{f},\"code\":{?d},\"signal\":{?d}}}", .{
+                std.json.fmt(inst.manifest.name, .{}), code, signal,
+            }) catch "{}");
+
+        if (!self.shouldRestart(inst)) {
+            inst.state = .disabled;
+            inst.setError("crash loop: restarts exceeded");
+            inst.logLine("disabled (restart budget exhausted)");
+            self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc,
+                "{{\"name\":{f},\"reason\":\"crash loop\"}}", .{std.json.fmt(inst.manifest.name, .{})}) catch "{}");
+            self.writeState();
+            return;
+        }
+
+        inst.restarts += 1;
+        inst.restart_ms[inst.restart_slot % inst.restart_ms.len] = nowMs();
+        inst.restart_slot += 1;
+        inst.state = .restarting;
+        self.writeState();
+
+        const t = std.Thread.spawn(.{}, restartWorker, .{ inst, self }) catch {
+            inst.state = .disabled;
+            inst.setError("restart thread spawn failed");
+            self.writeState();
+            return;
+        };
+        inst.addReader(t);
+    }
+
+    /// 窗口内重启次数判定（环形缓冲，只统计窗口内的记录）。
+    fn shouldRestart(self: *Host, inst: *Instance) bool {
+        if (self.opts.restart_max == 0) return false;
+        if (inst.restarts < self.opts.restart_max) return true;
+        const now = nowMs();
+        const window = self.opts.restart_window_ms;
+        var recent: u32 = 0;
+        for (inst.restart_ms) |t| {
+            if (t != 0 and now - t < window) recent += 1;
+        }
+        return recent < self.opts.restart_max;
+    }
+
+    /// 退避（1s → 2s → 4s，封顶 4s）后重新 spawn + 握手；失败即禁用。
+    fn restartWorker(inst: *Instance, self: *Host) void {
+        const attempt = inst.restarts;
+        const shift: u6 = @intCast(@min(if (attempt == 0) 0 else attempt - 1, 2));
+        const delay_ms = self.opts.restart_base_ms << shift;
+        hostIo().sleep(.fromMilliseconds(@intCast(delay_ms)), .awake) catch {};
+        if (inst.intentional.load(.acquire)) return;
+
+        spinLock(&self.lock);
+        defer spinUnlock(&self.lock);
+        if (inst.state != .restarting) return;
+        self.start(inst) catch |e| {
+            inst.state = .disabled;
+            inst.setError(@errorName(e));
+            inst.logLine(std.fmt.allocPrint(self.alloc, "restart failed: {s}", .{@errorName(e)}) catch "restart failed");
+            self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc,
+                "{{\"name\":{f},\"reason\":{f}}}", .{
+                    std.json.fmt(inst.manifest.name, .{}), std.json.fmt(@errorName(e), .{}),
+                }) catch "{}");
+            self.writeState();
+            return;
+        };
+        inst.logLine(std.fmt.allocPrint(self.alloc, "restarted (attempt {d})", .{attempt}) catch "restarted");
+        self.emitHostEvent("pluginRestarted", std.fmt.allocPrint(self.alloc,
+            "{{\"name\":{f},\"attempt\":{d}}}", .{ std.json.fmt(inst.manifest.name, .{}), attempt }) catch "{}");
+        self.writeState();
+    }
+
+    /// 宿主事件出站（事件名直接进 JS `pluginEvent` 之外的同名事件——
+    /// 与 `pluginEvent` 分离，便于前端只订阅监督事件）。
+    fn emitHostEvent(self: *Host, event_name: []const u8, payload_json: []const u8) void {
+        const emit = self.opts.emit_event orelse return;
+        emit(self.opts.emit_user, event_name, payload_json);
+    }
+
+    /// v0.7.7：状态快照 JSON（数组）——`window.zilt.plugins.status()` 的返回值。
+    /// 注意：start()/restartWorker 持 self.lock 时**不能**走这里（自旋锁不可重入），
+    /// 内部路径用 statusJsonLocked。
+    pub fn statusJson(self: *Host, alloc: std.mem.Allocator) ![]u8 {
+        spinLock(&self.lock);
+        defer spinUnlock(&self.lock);
+        return self.statusJsonLocked(alloc);
+    }
+
+    fn statusJsonLocked(self: *Host, alloc: std.mem.Allocator) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        errdefer out.deinit();
+        const w = &out.writer;
+        try w.writeAll("[");
+        for (self.instances.items, 0..) |*inst, i| {
+            if (i != 0) try w.writeAll(",");
+            const st: []const u8 = if (inst.disabled_reason != null) "disabled" else inst.state.name();
+            try w.print(
+                "{{\"name\":{f},\"state\":{f},\"pid\":{d},\"restarts\":{d},\"lastError\":{f},\"sandboxMode\":{f},\"inflight\":{d}}}",
+                .{
+                    std.json.fmt(inst.manifest.name, .{}),
+                    std.json.fmt(st, .{}),
+                    inst.pid,
+                    inst.restarts,
+                    std.json.fmt(inst.last_error, .{}),
+                    std.json.fmt(inst.sandbox_mode, .{}),
+                    inst.inflight.load(.acquire),
+                },
+            );
+        }
+        try w.writeAll("]");
+        return out.toOwnedSlice();
+    }
+
+    /// v0.7.7：`<appData>/plugins/state.json`（CLI `plugin status --json` 消费）。
+    /// 先写 `.tmp` 再 rename——崩溃不会留半截 JSON。
+    pub fn writeState(self: *Host) void {
+        const path = self.state_path orelse return;
+        // 每次状态变化都会写——局部 arena 兜住临时串（避免累计泄漏）
+        var arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer arena.deinit();
+        const a = arena.allocator();
+        // 不取 self.lock：writeState 的调用点可能已持锁（start/restartWorker）
+        const body = self.statusJsonLocked(a) catch return;
+        const stamp = std.fmt.allocPrint(a, "{{\"updated_at\":\"{s}\",\"plugins\":{s}}}\n", .{ isoNow(a), body }) catch return;
+        const tmp = std.fmt.allocPrint(a, "{s}.tmp", .{path}) catch return;
+        const io = hostIo();
+        Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = stamp }) catch return;
+        Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), path, io) catch {
+            Io.Dir.cwd().deleteFile(io, tmp) catch {};
+        };
+    }
+
+    /// v0.7.7：`plugins.restart(name)` —— 仅对 disabled 状态有效（崩溃超限后的恢复入口）。
+    pub fn restart(self: *Host, name: []const u8) bool {
+        spinLock(&self.lock);
+        defer spinUnlock(&self.lock);
+        const inst = self.findInstance(name) orelse return false;
+        if (inst.disabled_reason != null) return false;
+        if (inst.state == .running) return true;
+        inst.restarts = 0;
+        inst.restart_ms = @splat(0);
+        inst.restart_slot = 0;
+        self.start(inst) catch return false;
+        return true;
     }
 
     /// v0.7.6：带 method 的行（反向请求 / 事件通知）——解析 method 后分派。
@@ -1116,6 +1516,18 @@ pub fn extractToolResult(alloc: std.mem.Allocator, resp_json: []const u8) ![]u8 
     return alloc.dupe(u8, text.string);
 }
 
+/// v0.7.7：UTC ISO8601（state.json 的 updated_at；秒精度）。
+fn isoNow(alloc: std.mem.Allocator) []const u8 {
+    const secs = Io.Timestamp.now(hostIo(), .real).toSeconds();
+    const es: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@max(secs, 0)) };
+    const yd = es.getEpochDay().calculateYearDay();
+    const md = yd.calculateMonthDay();
+    const ds = es.getDaySeconds();
+    return std.fmt.allocPrint(alloc, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+        yd.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
+    }) catch "";
+}
+
 fn nowMs() i64 {
     // 0.17：wall clock 经 Io.Clock.real（std.time.milliTimestamp 已移除）
     return @intCast(@divFloor(Io.Timestamp.now(hostIo(), .real).nanoseconds, std.time.ns_per_ms));
@@ -1485,4 +1897,92 @@ test "v0.7.6-a: readLineAlloc 跨缓冲累积 + 方法行识别" {
     try testing.expect(looksLikeMethodLine("{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{}}"));
     try testing.expect(!looksLikeMethodLine("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}"));
     try testing.expect(!looksLikeMethodLine("{\"result\":{\"text\":\"has \\\"method\\\" quoted\"}}"));
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.7：监督/状态（纯逻辑——spawn 路径由 CLI E2E + 冒烟覆盖）
+// ---------------------------------------------------------------------------
+
+test "v0.7.7: shouldRestart 窗口内预算" {
+    const a = testing.allocator;
+    var host = Host{ .alloc = a, .opts = .{ .restart_max = 3, .restart_window_ms = 5 * 60 * 1000 } };
+    var inst = Instance{
+        .host = &host,
+        .manifest = .{ .name = "p", .version = "1.0.0", .platforms = &.{.linux}, .entry = .{ .linux = "b" }, .commands = &.{}, .events = &.{}, .subscribes = &.{}, .fs_scopes = &.{}, .http_scopes = &.{} },
+        .root = ".",
+    };
+
+    // 无历史 → 允许
+    try testing.expect(host.shouldRestart(&inst));
+
+    // 达上限 + 窗口内 3 次 → 拒绝
+    inst.restarts = 3;
+    const now = nowMs();
+    inst.restart_ms = .{ now, now, now, 0, 0, 0, 0, 0 };
+    try testing.expect(!host.shouldRestart(&inst));
+
+    // 达上限但全在窗口外 → 允许（历史不阻塞）
+    inst.restart_ms = .{ now - 10 * 60 * 1000, now - 20 * 60 * 1000, now - 30 * 60 * 1000, 0, 0, 0, 0, 0 };
+    try testing.expect(host.shouldRestart(&inst));
+
+    // restart_max = 0 → 永不重启
+    host.opts.restart_max = 0;
+    inst.restarts = 0;
+    try testing.expect(!host.shouldRestart(&inst));
+}
+
+test "v0.7.7: statusJson 字段稳定（name/state/pid/restarts/lastError/sandboxMode/inflight）" {
+    const a = testing.allocator;
+    var host = Host{ .alloc = a, .opts = .{} };
+    const empty = try host.statusJson(a);
+    defer a.free(empty);
+    try testing.expectEqualStrings("[]", empty);
+
+    try host.instances.append(a, .{
+        .host = &host,
+        .manifest = .{ .name = "demo", .version = "1.0.0", .platforms = &.{.linux}, .entry = .{ .linux = "b" }, .commands = &.{}, .events = &.{}, .subscribes = &.{}, .fs_scopes = &.{}, .http_scopes = &.{} },
+        .root = ".",
+        .state = .running,
+        .pid = 4242,
+        .restarts = 2,
+        .last_error = "exited code=1",
+    });
+    defer host.instances.deinit(a);
+
+    const json = try host.statusJson(a);
+    defer a.free(json);
+    const check = [_][]const u8{
+        "\"name\":\"demo\"",     "\"state\":\"running\"", "\"pid\":4242",
+        "\"restarts\":2",        "\"lastError\":\"exited code=1\"",
+        "\"sandboxMode\":\"cooperative\"", "\"inflight\":0",
+    };
+    for (check) |needle| try testing.expect(std.mem.indexOf(u8, json, needle) != null);
+}
+
+test "v0.7.7: writeState 落盘原子替换 + ISO 时间戳" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const a = testing.allocator;
+    // 路径需要绝对/相对 cwd 形态——用 .zig-cache/tmp 下的固定相对路径
+    var path_buf: [512]u8 = undefined;
+    const rel = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/state.json", .{tmp.sub_path});
+
+    var host = Host{ .alloc = a, .opts = .{}, .state_path = rel };
+    try host.instances.append(a, .{
+        .host = &host,
+        .manifest = .{ .name = "p", .version = "1.0.0", .platforms = &.{.linux}, .entry = .{ .linux = "b" }, .commands = &.{}, .events = &.{}, .subscribes = &.{}, .fs_scopes = &.{}, .http_scopes = &.{} },
+        .root = ".",
+        .state = .disabled,
+    });
+    defer host.instances.deinit(a);
+    host.writeState();
+
+    var dir = try Io.Dir.cwd().openDir(testing.io, std.fs.path.dirname(rel).?, .{});
+    defer dir.close(testing.io);
+    const text = try dir.readFileAlloc(testing.io, "state.json", a, .limited(1 << 20));
+    defer a.free(text);
+    try testing.expect(std.mem.indexOf(u8, text, "\"updated_at\":\"20") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "\"state\":\"disabled\"") != null);
+    // 无 .tmp 残留
+    try testing.expectError(error.FileNotFound, dir.access(testing.io, "state.json.tmp", .{}));
 }

@@ -829,6 +829,8 @@ pub fn run(comptime config: Config) !void {
             // v0.7.6：zilt/http 宿主代理（libsoup3 同步）
             .exec_http_fn = Self.pluginHttpExec,
             .exec_http_user = self,
+            // v0.7.7：插件日志/状态快照落 <appData>（$XDG_DATA_HOME/<app_id>）
+            .app_data_root = self.appDataRoot(),
         } };
         host.loadAll();
         self.plugins = host;
@@ -1927,6 +1929,8 @@ fn Backend(comptime config: Config) type {
                 .spawn_window_fn = spawnWindowEntry,
                 // v0.7.0：进程外插件路由（plugin.method → tools/call）
                 .plugin_fn = pluginRouteEntry,
+                // v0.7.7：window.zilt.plugins.status() / restart()
+                .plugins_key_fn = pluginsApiEntry,
                 .system_fn = systemEntry,
                 // v0.3.8 C1L：二进制 IPC（evaluate base64 通道；Windows 为 SharedBuffer）
                 .post_binary_fn = postBinaryEntry,
@@ -1948,6 +1952,18 @@ fn Backend(comptime config: Config) type {
         /// emit（Zig → JS 事件）：按 window_id 路由到目标窗口的主 WebView。
         /// message_json 的所有权转移给后端（emit_fn 契约：用 msg_allocator 分配、
         /// 后端用同一分配器释放——包括窗口已销毁的路径）。
+        /// v0.7.7：`__zilt.plugins` 转发到宿主。
+        fn pluginsApiEntry(backend_ptr: *anyopaque, alloc: std.mem.Allocator, action: []const u8, name: ?[]const u8) anyerror![]u8 {
+            const self: *Self = @ptrCast(@alignCast(backend_ptr));
+            const h = self.plugins orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
+            if (std.mem.eql(u8, action, "restart")) {
+                const ok = if (name) |n| h.restart(n) else false;
+                return alloc.dupe(u8, if (ok) "true" else "false");
+            }
+            return error.UnknownPluginsAction;
+        }
+
         /// v0.7.0：Context.plugin_fn 垫片——self.plugins 的路由。
         fn pluginRouteEntry(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
             _ = window_id;

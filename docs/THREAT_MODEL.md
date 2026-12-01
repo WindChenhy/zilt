@@ -131,6 +131,9 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 | T8.5 插件命令冒充/未声明工具 | `provides.commands` 白名单 + `tools/list` ⊆ provides 装载校验 + `deny_commands` 装载/调用两层 | v0.7.0 冒烟 `c-plugin`（demo.hack → NotProvided） |
 | T8.6 插件协议帧洪泛/超长行 | reader 队列上限 8 行（丢最旧）；单行上限 48 MiB；调用超时 10s；空闲回收 120s；退出 SIGTERM→kill | `plugin_host.zig` `readLineAlloc` 单测；lifecycle 日志 |
 | T8.7 插件 stdout 注入宿主请求 | 宿主只按 JSON-RPC 帧解析；反向请求 method 白名单（fs/http），未知 method 回 `MethodNotFound`；响应 id 只回给发起行，不执行插件代码 | `buildProxyResponse` 单测（未知 method / 畸形帧） |
+| T8.8 供应链：装了被篡改/替换的插件（v0.7.7） | `plugins.lock.json` 记录 manifest/树 sha256 + 权限快照；`plugin verify` 重算并比对（篡改/缺文件/权限漂移均失败）；`update` 权限变化需 `--yes`，落位走可回滚替换 | `plugin_lock.zig` 单测（树哈希确定性/排除/篡改）；`dev-plugin-e2e.sh` §1–§3 |
+| T8.9 registry 被投毒（v0.7.7） | registry 仅提供元数据；配置 `ZILT_PLUGIN_REGISTRY_PUBKEY` 后**强制 ed25519 验签** `registry.json.sig`，验签失败拒绝使用；未配公钥只提示「未验证」；registry 里的权限不自动信任（安装前打印 + 非空需 `--yes`）；`checksum` 落位前校验 | `plugin_registry.zig` 验签单测；`dev-plugin-e2e.sh` §5 |
+| T8.10 插件崩溃风暴/资源耗尽（v0.7.7） | 1s/2s/4s 退避 + 5 分钟窗口内 3 次上限 → `disabled`（后续调用 Unavailable，需显式 restart）；崩溃/重启/禁用三事件可观测 | `shouldRestart` 单测；`dev-plugin-e2e.sh` §6（连续 kill → disabled） |
 
 ## 4. 密码学使用清单
 
@@ -156,7 +159,7 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 | R-5 | AppImage 随包 WebKit 时沙箱取决于发行版构建（Ubuntu 无 bwrapinfo → WebKit 静默无沙箱） | L3 实测记录：E2E 显式探测 `SANDBOX_SUPPORT/SANDBOX_ACTIVE` | 高安全场景用发行版包（deb/rpm 走系统 WebKit 与其沙箱） |
 | R-6 | 单实例未配置 key 时参数明文转发 | opt-in 文档化：暴露深链/多实例面时必须配置 `single_instance_key` | doctor/README 提示 |
 | R-7 | 外部安全审计未做 | D-0.6.4：内部自查（本文 + 清单）；外审为弹性项（资金/协调） | 若进入更大规模分发再评估 |
-| R-8 | 插件宿主代理是**协作式边界**：插件进程与宿主同用户权限，可绕过 `zilt/fs`/`zilt/http` 直接 syscall | 明确声明（PLUGINS §4/§6），不得宣称"已隔离" | 只安装可信插件；需要强隔离时用 OS 沙箱/容器（后续切片评估）；MAS 下不运行插件 |
+| R-8 | 插件宿主代理是**协作式边界**：插件进程与宿主同用户权限，可绕过 `zilt/fs`/`zilt/http` 直接 syscall | 明确声明（PLUGINS §4/§6），不得宣称"已隔离"；`plugins.status().sandboxMode` 恒报 `cooperative` | 只安装可信插件；OS 级沙箱是 v0.8.0 切片（Job Object / bwrap / sandbox-exec）；MAS 下不运行插件 |
 
 ## 6. 明确不设防（超范围声明）
 
@@ -166,6 +169,9 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 - **服务端 TLS**（D8 决策维持）与**浏览器扩展加载**（H19 弹性位未排期）。
 
 ## 7. 变更记录
+
+- 2026-12-01 v0.7.7：B8 增补 T8.8（lockfile/verify 供应链完整性）、T8.9（registry 验签 +
+  权限不自动信任 + checksum）、T8.10（崩溃监督退避/禁用）；R-8 补充 `sandboxMode` 如实上报。
 
 - 2026-11-30 v0.7.6：新增 B8（插件进程 ↔ 宿主）边界与 A7 攻击者画像；登记 T8.1–T8.7
   （代理三层校验 / http 目标与限额 / 事件白名单 / 协议帧）；残余风险 R-8 明确

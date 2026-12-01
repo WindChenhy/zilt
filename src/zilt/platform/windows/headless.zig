@@ -43,6 +43,24 @@ fn envUtf8(alloc: std.mem.Allocator, name: [:0]const u8) ?[]u8 {
     return alloc.dupe(u8, std.mem.span(raw)) catch null;
 }
 
+/// v0.7.7：headless 的应用数据根（插件日志/状态快照；与 GUI 同一根）。
+fn headlessAppDataRoot(alloc: std.mem.Allocator, config_app_id: []const u8) ?[]const u8 {
+    if (builtin.os.tag == .windows) {
+        const lad = win32.getEnvUtf8(alloc, "LOCALAPPDATA") orelse return null;
+        return std.fmt.allocPrint(alloc, "{s}\\{s}", .{ lad, config_app_id }) catch null;
+    }
+    if (builtin.os.tag == .macos) {
+        const home = std.c.getenv("HOME") orelse return null;
+        return std.fmt.allocPrint(alloc, "{s}/Library/Application Support/{s}", .{ std.mem.span(home), config_app_id }) catch null;
+    }
+    if (std.c.getenv("XDG_DATA_HOME")) |xdg| {
+        const s = std.mem.span(xdg);
+        if (s.len > 0) return std.fmt.allocPrint(alloc, "{s}/{s}", .{ s, config_app_id }) catch null;
+    }
+    const home = std.c.getenv("HOME") orelse return null;
+    return std.fmt.allocPrint(alloc, "{s}/.local/share/{s}", .{ std.mem.span(home), config_app_id }) catch null;
+}
+
 /// headless 的系统能力：SQL 直接本地执行（无窗口可依赖）；其余一律 Unsupported。
 /// 前端在 GUI 模式拿到的系统 API 面不变，headless 只是最小可用子集。
 fn headlessSystem(backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, req: shared_system.Request) anyerror!shared_system.Result {
@@ -110,6 +128,8 @@ pub fn run(comptime config: zilt.Config, alloc: std.mem.Allocator) !void {
         host.* = .{ .alloc = alloc, .opts = .{
             .sources = config.plugins,
             .deny_commands = config.security.deny_commands,
+            // v0.7.7：日志/状态快照（headless 也有 appData：GUI 同款根）
+            .app_data_root = headlessAppDataRoot(alloc, config.app_id),
         } };
         host.loadAll();
         g_plugin_host = host;

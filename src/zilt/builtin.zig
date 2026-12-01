@@ -218,8 +218,26 @@ pub fn dispatch(ctx: ipc.Context, method: []const u8, args_json: []const u8) !?[
     if (std.mem.eql(u8, method, "__zilt.binary")) return try binaryCmd(ctx, a);
     if (std.mem.eql(u8, method, "__zilt.log")) return try logCmd(ctx, a);
     if (std.mem.eql(u8, method, "__zilt.dialog")) return try dialogCmd(ctx, a);
+    // v0.7.7：插件运行时（status/restart）——后端转发到 plugin_host
+    if (std.mem.eql(u8, method, "__zilt.plugins")) return try pluginsCmd(ctx, a);
     if (isSystemMethod(method)) return try systemCmd(ctx, method, a);
     return error.UnknownBuiltin;
+}
+
+/// v0.7.7：`window.zilt.plugins.*`
+///   status()        → [{name,state,pid,restarts,lastError,sandboxMode,inflight}]
+///   restart(name)   → true/false（仅 disabled/stopped 状态可恢复）
+fn pluginsCmd(ctx: ipc.Context, a: Args) ![]u8 {
+    const f = ctx.plugins_key_fn orelse return error.PluginsNotAvailable;
+    if (std.mem.eql(u8, a.action, "status")) {
+        const json = try f(ctx.backend, ctx.allocator, "status", null);
+        return json;
+    }
+    if (std.mem.eql(u8, a.action, "restart")) {
+        const name = a.name orelse return error.MissingName;
+        return f(ctx.backend, ctx.allocator, "restart", name);
+    }
+    return error.UnknownPluginsAction;
 }
 
 /// v0.1.16：前端对话框（window.zilt.dialog）——复用 Context.dialog_fn，

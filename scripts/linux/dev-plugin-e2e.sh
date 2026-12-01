@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# v0.7.7 插件分发/运维/监督 E2E（DESIGN_v0.7.7-v0.8 §1.4 验收项）。
+#
+# 覆盖：
+#   1. add（本地 git）→ lock 生成 → verify 通过
+#   2. 篡改文件 → verify 失败（tree_mismatch）
+#   3. update 权限变化 → 未 --yes 中止且磁盘未改 → --yes 落位
+#   4. remove → 被 Config.plugins 引用时拒绝 → --force 删除
+#   5. registry v1：search / info / add（本地 registry.json，离线）
+#   6. 崩溃监督：kill 插件进程 → 自动重启 → 连续 kill 超预算 → disabled
+#      （headless 模式，无 GUI 依赖；state.json 供 CLI 读取）
+#
+# 退出码：0 全通；非 0 = 失败项数（脚本内 fail 计数）。
+set -u
+cd "$(dirname "$0")/../.."
+ROOT="$PWD"
+pick_bin() { for c in "$@"; do [ -x "$c" ] && { echo "$c"; return; }; done; }
+ZILT="$(pick_bin "$ROOT/zig-out/bin/zilt" "$ROOT/zig-out/bin/zilt.exe")"
+APP_GUI="$(pick_bin "$ROOT/zig-out/bin/zilt-app.exe" "$ROOT/zig-out/bin/zilt-app")"
+# 随机端口：CI 上残留实例占端口会让后续调用打到旧进程（实测误判）
+PORT="${ZILT_PLUGIN_E2E_PORT:-$(( 9000 + RANDOM % 800 ))}"
+fail=0
+ok() { echo "  PASS $*"; }
+bad() { echo "  FAIL $*"; fail=$((fail + 1)); }
+
+[ -n "$ZILT" ] || { echo "missing zig-out/bin/zilt (run: zig build)"; exit 1; }
+
+# 临时目录放项目内（.zilt-probe）：路径形态对 bash / python / Windows 一致
+TMP="$ROOT/.zilt-probe/plugin-e2e"
+rm -rf "$TMP"
+mkdir -p "$TMP"
+# MSYS/Git Bash：转成 Windows 原生路径（git.exe / 原生 zilt.exe 不认 /d/... 形态）
+if TMP_W="$(cd "$TMP" && pwd -W 2>/dev/null)"; then
+  case "$TMP_W" in [A-Za-z]:*) TMP="$TMP_W" ;; esac
+fi
+trap 'rm -rf "$TMP"; [ -n "${APP_PID:-}" ] && kill "$APP_PID" 2>/dev/null' EXIT
+
+# ---------------------------------------------------------------------------
+# 1) add → lock → verify
+# ---------------------------------------------------------------------------
+echo "== 1. add / lock / verify =="
+"$ZILT" plugin new e2e-plug --dir="$TMP/src" >/dev/null 2>&1
+( cd "$TMP/src" && git init -q . && git add -A && git -c user.email=ci@zilt -c user.name=ci commit -qm v1 )
+mkdir -p "$TMP/proj" && cd "$TMP/proj"
+"$ZILT" plugin add "$TMP/src" >/dev/null 2>&1 || bad "plugin add"
+[ -f plugins.lock.json ] && ok "lock 已生成" || bad "lock 缺失"
+grep -q '"tree_sha256"' plugins.lock.json && ok "lock 含 tree_sha256" || bad "lock 字段"
+"$ZILT" plugin verify >/dev/null 2>&1 && ok "verify 通过" || bad "verify 应通过"
+"$ZILT" plugin list --json | grep -q '"name":"e2e-plug"' && ok "list --json 可解析" || bad "list --json"
+
+# ---------------------------------------------------------------------------
+# 2) 篡改 → verify 失败
+# ---------------------------------------------------------------------------
+echo "== 2. 篡改检测 =="
+echo "tamper" >> plugins/e2e-plug/bin/demo2.mjs
+"$ZILT" plugin verify >/dev/null 2>&1 && bad "verify 应失败（被篡改）" || ok "verify 检出 tree_mismatch"
+"$ZILT" plugin verify --json | grep -q 'tree_mismatch' && ok "verify --json 含 tree_mismatch" || bad "verify --json 字段"
+
+# ---------------------------------------------------------------------------
+# 3) update 权限变更门禁
+# ---------------------------------------------------------------------------
+echo "== 3. update 权限 diff =="
+( cd "$TMP/src" && python3 - <<'PY'
+import io, json
+p = 'zilt-plugin.json'
+d = json.load(io.open(p, encoding='utf-8'))
+d['version'] = '0.2.0'
+d['permissions'] = {'fs': ['appData/**']}
+io.open(p, 'w', encoding='utf-8').write(json.dumps(d, indent=2, ensure_ascii=False))
+PY
+  git add -A && git -c user.email=ci@zilt -c user.name=ci commit -qm "v0.2.0 + fs perm" )
+"$ZILT" plugin update e2e-plug >/dev/null 2>&1 && bad "update 无 --yes 应中止" || ok "update 权限变化需 --yes"
+grep -q '"version": "0.1.0"' plugins/e2e-plug/zilt-plugin.json && ok "未 --yes 时磁盘未改" || bad "未 --yes 却改了磁盘"
+"$ZILT" plugin update e2e-plug --yes >/dev/null 2>&1 && ok "update --yes 落位" || bad "update --yes"
+grep -q '"version": "0.2.0"' plugins/e2e-plug/zilt-plugin.json && ok "版本已升到 0.2.0" || bad "版本未升"
+grep -q 'appData' plugins.lock.json && ok "lock 权限快照已更新" || bad "lock 权限未更新"
+"$ZILT" plugin verify >/dev/null 2>&1 && ok "升级后 verify 通过" || bad "升级后 verify"
+
+# ---------------------------------------------------------------------------
+# 4) remove 引用检查
+# ---------------------------------------------------------------------------
+echo "== 4. remove =="
+mkdir -p src
+printf 'pub const app_id = "app.zilt.desktop";\nconst p = .{ .path = "plugins/e2e-plug" };\n' > src/project.zig
+"$ZILT" plugin remove e2e-plug >/dev/null 2>&1 && bad "remove 应拒绝（仍被引用）" || ok "引用检查生效"
+"$ZILT" plugin remove e2e-plug --force >/dev/null 2>&1 && ok "remove --force" || bad "remove --force"
+[ -d plugins/e2e-plug ] && bad "目录未删除" || ok "目录已删除"
+grep -q 'e2e-plug' plugins.lock.json && bad "lock 条目未删" || ok "lock 条目已删"
+
+# ---------------------------------------------------------------------------
+# 5) registry v1（本地静态 JSON，离线）
+# ---------------------------------------------------------------------------
+echo "== 5. registry v1 =="
+cat > "$TMP/registry.json" <<JSON
+{
+  "version": 1,
+  "updated_at": "2026-12-01T00:00:00Z",
+  "plugins": [
+    {
+      "name": "reg-plug",
+      "description": "registry E2E",
+      "repo": "$TMP/src",
+      "categories": ["test"],
+      "versions": [
+        {"version": "0.2.0", "rev": "master", "permissions": {"fs": ["appData/**"]}}
+      ]
+    }
+  ]
+}
+JSON
+export ZILT_PLUGIN_REGISTRY="$TMP/registry.json"
+"$ZILT" plugin search reg >/dev/null 2>&1 && ok "search" || bad "search"
+"$ZILT" plugin info reg-plug --json | grep -q '"versions"' && ok "info --json" || bad "info --json"
+"$ZILT" plugin add reg-plug >/dev/null 2>&1 && bad "registry add 无 --yes 应要求确认" || ok "registry add 权限需确认"
+"$ZILT" plugin add reg-plug --yes >/dev/null 2>&1 && ok "registry add --yes" || bad "registry add --yes"
+"$ZILT" plugin verify >/dev/null 2>&1 && ok "registry 安装后 verify 通过" || bad "registry 安装后 verify"
+
+# ---------------------------------------------------------------------------
+# 6) 崩溃监督（headless：无 GUI 依赖）
+# ---------------------------------------------------------------------------
+echo "== 6. 崩溃重启 / 禁用 =="
+if [ -z "$APP_GUI" ]; then
+  echo "  SKIP 无 zilt-app（仅工具链构建）"
+else
+  export XDG_DATA_HOME="$TMP/data"
+  mkdir -p "$XDG_DATA_HOME"
+  # 各平台 appData 根（Windows 用 LOCALAPPDATA，app 不读 XDG_*）
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) APP_DATA="$LOCALAPPDATA/app.zilt.desktop" ;;
+    Darwin) APP_DATA="$HOME/Library/Application Support/app.zilt.desktop" ;;
+    *) APP_DATA="$XDG_DATA_HOME/app.zilt.desktop" ;;
+  esac
+  # 各平台 appData 根（Windows 用 LOCALAPPDATA，app 不读 XDG_*）
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) APP_DATA="$LOCALAPPDATA/app.zilt.desktop" ;;
+    Darwin) APP_DATA="$HOME/Library/Application Support/app.zilt.desktop" ;;
+    *) APP_DATA="$XDG_DATA_HOME/app.zilt.desktop" ;;
+  esac
+  # 应用侧只装载仓库内的 demo 插件（zig-out/plugins/demo）
+  ( cd "$ROOT" && ZILT_HEADLESS=1 ZILT_HEADLESS_PORT="$PORT" "$APP_GUI" >/dev/null 2>&1 & echo $! > "$TMP/app.pid" )
+  APP_PID="$(cat "$TMP/app.pid")"
+  ready=0
+  for _ in $(seq 1 80); do
+    if curl -s -m 1 "http://127.0.0.1:$PORT/zilt/health" 2>/dev/null | grep -q '^ok$'; then ready=1; break; fi
+    sleep 0.5
+  done
+  if [ "$ready" != "1" ]; then
+    bad "headless 启动失败"
+  else
+    call() { curl -s -m 8 -X POST "http://127.0.0.1:$PORT/zilt/ipc" -d '{"method":"demo.echo","args":{"msg":"e2e"}}'; }
+    call | grep -q 'e2e' && ok "首次调用" || bad "首次调用"
+
+    # 跨平台杀插件进程（Linux: pgrep/kill；Windows: taskkill）
+    kill_plugin() {
+      if command -v pgrep >/dev/null 2>&1; then
+        pid="$(pgrep -f 'demo-plugin' 2>/dev/null | head -1)"
+        [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null && return 0
+        return 1
+      fi
+      if command -v taskkill >/dev/null 2>&1; then
+        taskkill //F //IM demo-plugin.exe >/dev/null 2>&1 && return 0
+      fi
+      return 1
+    }
+
+    k=0
+    for attempt in 1 2 3; do
+      kill_plugin || echo "  note: kill#$attempt 未找到插件进程"
+      k=$((k + 1))
+      sleep "$(( (1 << (attempt - 1)) + 1 ))"
+      call | grep -q 'e2e' && ok "kill#$k 后自动重启" || bad "kill#$k 后未恢复"
+    done
+    # 第 4 次 kill：窗口内预算耗尽 → disabled
+    kill_plugin || echo "  note: 第 4 次 kill 未找到插件进程"
+    sleep 3
+    call | grep -q 'e2e' && bad "超预算仍可用（应 disabled）" || ok "连续崩溃后 disabled"
+
+    STATE="$APP_DATA/plugins/state.json"
+    [ -f "$STATE" ] && ok "state.json 已生成" || bad "state.json 缺失"
+    grep -q '"state":"disabled"' "$STATE" && ok "state.json 记录 disabled" || bad "state 未 disabled"
+    grep -q '"restarts":3' "$STATE" && ok "state.json 记录 restarts=3" || bad "restarts 计数"
+    [ -f "$APP_DATA/plugins/demo.log" ] && ok "插件日志已生成" || bad "插件日志缺失"
+    # CLI 读同一快照
+    "$ZILT" plugin status --json | grep -q '"state":"disabled"' && ok "plugin status --json" || bad "plugin status"
+    kill "$APP_PID" 2>/dev/null
+    wait "$APP_PID" 2>/dev/null
+    APP_PID=""
+  fi
+fi
+
+echo
+if [ "$fail" -eq 0 ]; then
+  echo "plugin E2E: all passed"
+  exit 0
+fi
+echo "plugin E2E: $fail failure(s)"
+exit "$fail"

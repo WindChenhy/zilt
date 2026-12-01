@@ -1,7 +1,8 @@
-# Zilt 插件开发指南（v0.7）
+# Zilt 插件开发指南（v0.7.7）
 
 > 进程外插件（ADR_v0.7_plugin_loading.md）：独立进程 + MCP stdio 行协议，语言无关。
-> 配套：`zilt plugin new`（脚手架）/ `zilt plugin add`（git-based 安装）/ `zilt plugin check`（校验）。
+> 配套：`zilt plugin new`（脚手架）/ `add`（安装，写 lock）/ `list`/`update`/`remove`/`verify`
+> （运维）/ `search`/`info`（registry）/ `logs`/`status`（运行态）。
 > 参考实现：`plugins/demo`（Zig exe）、`plugins/pilot-store`（Node，自持状态试点）。
 
 ## 1. 快速开始
@@ -124,15 +125,106 @@ HTTP 不继承应用的系统代理/自定义证书配置；Linux/macOS 的响�
 {"jsonrpc":"2.0","method":"zilt/host-event","params":{"event":"windowMoved","payload":{...}}}
 ```
 
-## 5. 生命周期
+## 5. 生命周期与监督（v0.7.7）
 
 懒启动（首个命令触达时 spawn）→ initialize 握手（20s——新构建 exe 的
 Defender 首扫描可达 2-10s）→ tools/list 校验 → 命令循环 → 空闲回收 / on_drop。
 
+**崩溃监督**（`plugin_host`）：
+
+| 项 | 行为 |
+|---|---|
+| 崩溃检测 | 插件 stdout EOF（进程退出）→ 取退出码/信号，区分正常退出与崩溃 |
+| 退避重启 | 1s / 2s / 4s；**5 分钟窗口内最多 3 次** |
+| 超限 | 状态转 `disabled`，后续调用返回 `PluginDisabled`；重启应用或 `zilt.plugins.restart(name)` 恢复 |
+| 事件 | `pluginCrashed {name,code,signal}`、`pluginRestarted {name,attempt}`、`pluginDisabled {name,reason}` |
+| 日志 | `<appData>/plugins/<name>.log`，4 MiB × 3 轮转；插件 stderr 逐行进该文件（`[plugin:<name>]` 前缀）|
+| 状态快照 | `<appData>/plugins/state.json`（原子替换），字段见下方 |
+
+前端查询：
+
+```js
+const status = await window.zilt.plugins.status();
+// [{ name, state, pid, restarts, lastError, sandboxMode, inflight }]
+// state: stopped | running | restarting | disabled
+await window.zilt.plugins.restart('demo');  // 仅 stopped/disabled 可恢复；true/false
+```
+
+## 5.1 分发与运维 CLI（v0.7.7）
+
+| 命令 | 行为 |
+|---|---|
+| `zilt plugin list [--json]` | 扫描 `plugins/*` + lock：name/version/面/权限/lock 状态 |
+| `zilt plugin add <src\|name[@ver]>` | 安装并写 `plugins.lock.json`；registry 短名自动查索引 |
+| `zilt plugin update <name\|--all> [--rev r] [--yes]` | 重新解析来源 → 权限 diff → 落位 → 更新 lock |
+| `zilt plugin remove <name> [--force]` | 删目录 + lock 条目；仍被 `Config.plugins` 引用时拒绝 |
+| `zilt plugin verify [--json]` | 重算树哈希/清单哈希 + 权限快照比对 lock |
+| `zilt plugin search [kw]` / `info <name>` | 查静态 registry v1 |
+| `zilt plugin logs <name> [-f]` | 打印/跟随插件日志（按 app_id 解析 appData）|
+| `zilt plugin status [--json]` | 读宿主写出的状态快照 |
+
+`--json` 结果走 **stdout**（人读信息走 stderr），CI 可直接管道给 jq。
+
+**`plugins.lock.json`**（项目根，建议提交）：
+
+```json
+{
+  "version": 1,
+  "plugins": {
+    "demo": {
+      "dir": "plugins/demo",
+      "source": "https://github.com/owner/zilt-plugin-demo",
+      "rev": "abc1234...",
+      "manifest_sha256": "...",
+      "tree_sha256": "...",
+      "permissions": {"fs": ["appData/**"], "http": []},
+      "installed_at": "2026-12-01T00:00:00Z"
+    }
+  }
+}
+```
+
+**树哈希规范**（跨平台一致，`plugin_lock.zig`）：相对路径 `/` 分隔按字节序排序；
+排除 `.git/`、`node_modules/`、`plugins.lock.json`；**符号链接拒绝**（`SymlinkInTree`）；
+每个文件 `path\0sha256hex\0` 依次喂入外层 sha256。clone 用 `core.autocrlf=false`
+（避免 Windows 的 CRLF 转换改变树字节）。
+
+**升级语义**：`update` 默认取来源最新；权限新增/删除逐条打印；**有差异且未 `--yes`
+（或 `ZILT_PLUGIN_PERMISSIONS=allow`）则中止且不改磁盘**；落位用「旧目录 → `.zilt-old`
+→ 新目录」可回滚替换。
+
+## 5.2 静态 registry v1（v0.7.7）
+
+零托管：一个静态 JSON（git 仓库 / Pages / raw URL / 本地文件）。
+
+```json
+{
+  "version": 1,
+  "updated_at": "2026-12-01T00:00:00Z",
+  "plugins": [{
+    "name": "github",
+    "description": "GitHub REST 工具",
+    "repo": "https://github.com/owner/zilt-plugin-github",
+    "categories": ["network"],
+    "versions": [{
+      "version": "0.1.0", "rev": "v0.1.0", "checksum": "sha256:...",
+      "permissions": {"fs": [], "http": ["https://api.github.com/**"]}
+    }]
+  }]
+}
+```
+
+- `ZILT_PLUGIN_REGISTRY`：registry 位置（URL 或本地路径）；未设置时用内置占位默认值。
+- `ZILT_PLUGIN_REGISTRY_PUBKEY`：配置后**强制验签** `registry.json.sig`
+  （ed25519 over registry 字节；hex 或 base64）。未配置时只提示「来源未验证」。
+- registry 里的权限**不自动信任**：安装前打印权限摘要，非空权限需 `--yes`。
+- `checksum`（`sha256:<tree_hash>`）在落位前校验，不匹配即拒绝安装。
+
 ## 6. 已知边界
 
 - **代理是协作式边界**（THREAT_MODEL R-8）：插件与宿主同用户权限，恶意插件可绕过
-  `zilt/fs`/`zilt/http` 直接 syscall；OS 级沙箱不在 v0.7.6 范围
+  `zilt/fs`/`zilt/http` 直接 syscall；OS 级沙箱是 v0.8.0 的范围（`sandboxMode` 目前恒
+  `cooperative`）
 - **HTTP 同步执行**：一次 `zilt/http` 期间插件 reader 线程被占用（≤15s），同插件的
   后续 MCP 响应顺延；异步/流式留后续版本
 - **macOS**：非 MAS 变量已接入插件宿主（Windows/Linux/macOS 三平台）；MAS App Sandbox

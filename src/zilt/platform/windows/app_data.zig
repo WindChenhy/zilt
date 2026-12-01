@@ -111,6 +111,14 @@ fn validateAppId(id: []const u8) !void {
     }
 }
 
+/// v0.7.7：应用数据根 `<root>/<app_id>`（插件日志/状态快照用；与 WebView2 profile 同级）。
+pub fn rootDirectory(alloc: Allocator, override_root: ?[]const u8, app_id: []const u8) ![]u8 {
+    try validateAppId(app_id);
+    const root = if (override_root) |r| try alloc.dupe(u8, r) else try environmentDirectory(alloc, "LOCALAPPDATA");
+    defer alloc.free(root);
+    return join(alloc, root, app_id);
+}
+
 fn join(alloc: Allocator, parent: []const u8, child: []const u8) ![]u8 {
     return std.fmt.allocPrint(alloc, "{s}\\{s}", .{ std.mem.trimEnd(u8, parent, "/\\"), child });
 }

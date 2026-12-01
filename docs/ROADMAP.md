@@ -2,8 +2,10 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.7.6**（插件安全收口 + macOS 宿主——`zilt/fs`/`zilt/http` 宿主代理 +
-> 双向事件 + macOS 插件接线；2026-11-30，开发中未发版）。
+> 当前：**v0.7.7**（插件分发与运维——lockfile/树哈希 + 生命周期 CLI + 静态 registry v1 +
+> 崩溃监督/日志/状态；2026-12-01，spec 见 [DESIGN_v0.7.7-v0.8.md](DESIGN_v0.7.7-v0.8.md)）。
+> 上一版：**v0.7.6**（插件安全收口 + macOS 宿主——`zilt/fs`/`zilt/http` 宿主代理 +
+> 双向事件 + macOS 插件接线；tag `v0.7.6` → `468c511`，Release Latest）。
 > 上一版：**v0.7.5**（GTK3 窗口销毁加固——聚焦窗口销毁前迁移焦点 + GDK error trap，
 > 修复 BadWindow/QueryTree → exit 133；2026-11-30，开发中未发版）。
 > 上一版：**v0.7.4**（macOS App Store——MAS Universal .app + App Sandbox entitlements +
@@ -367,6 +369,7 @@ grep` 接不到（stdout 空）——与 doctor --json 初版同款问题 | doct
 | v0.7.3 | Windows 分发面 | `-Dtarget=aarch64-windows-gnu` 交叉构建 + ARM64 NSIS/zip（PE machine 断言）+ CI `windows-11-arm` 原生构建/单测；WebView2 供应四模式（download/embed/offline/skip，per-arch 安装器）；`deepLink.parsed` TS 类型化；H19 WebExtensions 探针（advisory）；`plugin add` 默认目录自动创建 |
 | v0.7.4 | macOS App Store | `ZILT_MAS=1`：Universal `.app` + App Sandbox entitlements（无 hardened JIT 例外）+ `productbuild` pkg（`ZILT_MAS_APP_IDENTITY` / `ZILT_MAS_INSTALLER_IDENTITY`）+ `ITSAppUsesNonExemptEncryption=false`；[MACOS_MAS.md](MACOS_MAS.md) 能力降级矩阵/提交清单；CI macOS arm64 产出未签名 pkg 工件 |
 | v0.7.5 | GTK3 加固 | 聚焦窗口销毁前迁移焦点（X 请求有序消解 focus revert 竞争）+ GDK error trap 包住 destroy/焦点链 XQueryTree；修复 v0.7.3 tag CI 的 `BadWindow` exit 133；WSL 20 轮 GTK3 smoke 压测无崩溃 |
+| v0.7.7 | 插件分发与运维 | lockfile（`plugins.lock.json`：manifest/树 sha256 + 权限快照 + rev）与树哈希规范（`/` 分隔/字节序/排除 .git·node_modules/拒符号链接/`core.autocrlf=false`）；生命周期 CLI `list/update/remove/verify`（update 权限 diff 需 `--yes`、可回滚落位；remove 引用检查）；静态 registry v1（`search/info/add name[@ver]`、`ZILT_PLUGIN_REGISTRY` 覆盖、ed25519 detached 验签、checksum 落位前校验、权限不自动信任）；崩溃监督（1s/2s/4s 退避 + 5 分钟 3 次上限 → disabled + 三事件）；每插件日志 `<appData>/plugins/<name>.log`（4 MiB×3 轮转、stderr 前缀）+ 状态快照 `state.json` + `window.zilt.plugins.status()/restart()`；`plugin logs/status`；`dev-plugin-e2e.sh`（安装/篡改/升级/删除/registry/崩溃重启六段） |
 | v0.7.6 | 插件安全收口 + macOS 宿主 | 宿主代理 `zilt/fs`（scope/逃逸/manifest glob/32 MiB）+ `zilt/http`（http(s)/URL glob/8 MiB/15s/重定向关）；双向事件（`zilt/plugin-event` → JS `pluginEvent`；宿主事件按 `subscribes` 转发）；Windows/Linux/macOS 三平台接线（macOS smoke 插件回环 + hostFs 允许/拒绝）；插件 reader 支持 48 MiB 长行；PLUGINS/THREAT_MODEL B8 回填 |
 
 **v0.7.1 / v0.7.2 tag 重推（2026-11-30）**：首版 tag（4706861 / 6332bbe）的 tag CI 被四处 CI 缺陷拦住
