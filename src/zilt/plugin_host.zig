@@ -842,10 +842,15 @@ pub const Host = struct {
             std.heap.page_allocator.free(raw);
             inst.queueLine(copy);
         }
-        // v0.7.7：stdout EOF = 子进程退出 → 取退出码/信号 → 崩溃检测/退避重启/禁用
+        // v0.7.7：stdout EOF = 子进程退出 → 取退出码/信号 → 崩溃检测/退避重启/禁用。
+        // 主动停止（shutdown/kill）路径不能再 wait：`Child.kill` 已 cleanup 并置 id=null，
+        // 而 `Child.wait` 对 id==null 是 assert → Debug 构建直接 panic（v0.7.7 首跑 CI
+        // 的 GTK3 冒烟即此：98 项全过、退出时 abort）。
         var term: ?std.process.Child.Term = null;
-        if (inst.child) |*c| {
-            term = c.wait(hostIo()) catch null;
+        if (!inst.intentional.load(.acquire)) {
+            if (inst.child) |*c| {
+                if (c.id != null) term = c.wait(hostIo()) catch null;
+            }
         }
         inst.host.onReaderExit(inst, term);
     }
