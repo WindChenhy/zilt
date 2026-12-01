@@ -41,6 +41,25 @@ pub fn render(alloc: std.mem.Allocator, options: zilt.security.Options) ![]u8 {
     return std.json.Stringify.valueAlloc(alloc, manifestOf(options), .{});
 }
 
+/// 跨平台 env（v0.7.8：本工具在 Linux/macOS 的 `zig build gen` 也会跑，
+/// 不能无条件引用 win32——此前只有 Windows CI 用过 gen，掩盖了这个缺口）。
+fn getEnv(alloc: std.mem.Allocator, name: []const u8) ?[]const u8 {
+    if (comptime @import("builtin").os.tag == .windows) {
+        const w = zilt.platform_windows.win32;
+        const v = w.getEnvUtf8(alloc, name) orelse return null;
+        if (v.len == 0) {
+            alloc.free(v);
+            return null;
+        }
+        return v;
+    }
+    const name_z = alloc.allocSentinel(u8, name.len, 0) catch return null;
+    defer alloc.free(name_z);
+    @memcpy(name_z[0..name.len], name);
+    const v = std.c.getenv(name_z.ptr) orelse return null;
+    return alloc.dupe(u8, std.mem.span(v)) catch null;
+}
+
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
     if (try generateFromJson(alloc)) return;
@@ -49,19 +68,12 @@ pub fn main() !void {
     const json = try render(alloc, app.security);
     defer alloc.free(json);
 
-    const win32 = zilt.platform_windows.win32;
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    const io = threaded.io();
     if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| {
-        const dir_w = try std.unicode.utf8ToUtf16LeAllocZ(alloc, path[0..slash]);
-        defer alloc.free(dir_w);
-        _ = win32.CreateDirectoryW(dir_w.ptr, null);
+        _ = std.Io.Dir.cwd().createDirPathStatus(io, path[0..slash], .default_dir) catch {};
     }
-    const path_w = try std.unicode.utf8ToUtf16LeAllocZ(alloc, path);
-    defer alloc.free(path_w);
-    const f = win32.CreateFileW(path_w.ptr, win32.GENERIC_WRITE, 0, null, win32.CREATE_ALWAYS, win32.FILE_ATTRIBUTE_NORMAL, null);
-    if (f == win32.INVALID_HANDLE_VALUE) return error.WriteFailed;
-    defer _ = win32.CloseHandle(f);
-    var written: win32.DWORD = 0;
-    if (win32.WriteFile(f, json.ptr, @intCast(json.len), &written, null) == 0) return error.WriteFailed;
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json });
     std.debug.print("generated {s} ({d} bytes, {d} capabilities)\n", .{ path, json.len, app.security.capabilities.len });
 }
 
@@ -72,10 +84,9 @@ fn generateFromJson(alloc: std.mem.Allocator) !bool {
     var threaded: std.Io.Threaded = .init(alloc, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const win32 = zilt.platform_windows.win32;
-    const from = win32.getEnvUtf8(alloc, "ZILT_CAP_FROM") orelse return false;
+    const from = getEnv(alloc, "ZILT_CAP_FROM") orelse return false;
     defer alloc.free(from);
-    const out = win32.getEnvUtf8(alloc, "ZILT_CAP_OUT") orelse try alloc.dupe(u8, "src/capabilities.zig");
+    const out = getEnv(alloc, "ZILT_CAP_OUT") orelse try alloc.dupe(u8, "src/capabilities.zig");
     defer alloc.free(out);
 
     const codegen = @import("frontend_codegen.zig");
