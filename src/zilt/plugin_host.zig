@@ -1141,11 +1141,11 @@ pub const Host = struct {
             return;
         };
         // 取消：reader 线程就地处理（不进池——被取消的请求可能正占着 worker）
-        if (std.mem.eql(u8, frame.method, "zilt/cancel")) {
+        if (frame.kind == .cancel) {
             _ = self.requestCancel(inst, frame.id);
             return;
         }
-        if (std.mem.eql(u8, frame.method, "zilt/fs") or std.mem.eql(u8, frame.method, "zilt/http")) {
+        if (frame.kind == .fs or frame.kind == .http) {
             if (inst.proxy_active.load(.acquire) >= self.opts.proxy_per_plugin or
                 self.proxy_total.load(.acquire) >= self.opts.proxy_global)
             {
@@ -1370,7 +1370,14 @@ pub fn parsePluginEvent(alloc: std.mem.Allocator, events: []const []const u8, li
 }
 
 /// 反向请求帧的最小信息（reader 线程用于并发/取消判定，不解析 params）。
-pub const ProxyFrame = struct { id: u32, method: []const u8 };
+/// method 归类成枚举——**不要**返回指向解析 arena 的字符串切片（arena 已释放，
+/// v0.7.8 首跑 CI 因此 use-after-free 卡死在 demo.hostFs）。
+pub const ProxyFrame = struct {
+    id: u32,
+    kind: Kind,
+
+    pub const Kind = enum { fs, http, cancel, other };
+};
 
 pub fn parseProxyFrame(line: []const u8) ?ProxyFrame {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -1386,8 +1393,15 @@ pub fn parseProxyFrame(line: []const u8) ?ProxyFrame {
     };
     const mv = obj.get("method") orelse return null;
     if (mv != .string) return null;
-    // method 指向 arena 内内存——调用方只在同一行生命周期内使用，需拷贝
-    return .{ .id = id, .method = mv.string };
+    const kind: ProxyFrame.Kind = if (std.mem.eql(u8, mv.string, "zilt/fs"))
+        .fs
+    else if (std.mem.eql(u8, mv.string, "zilt/http"))
+        .http
+    else if (std.mem.eql(u8, mv.string, "zilt/cancel"))
+        .cancel
+    else
+        .other;
+    return .{ .id = id, .kind = kind };
 }
 
 /// 兼容包装（v0.7.6 形态；单测与旧调用点用）。
@@ -2427,11 +2441,13 @@ test "v0.7.8-a: 取消标志 → Cancelled（执行前后各判一次）" {
     try testing.expect(std.mem.indexOf(u8, resp, "Cancelled") != null);
 }
 
-test "v0.7.8-a: parseProxyFrame 取 id/method（无 params 也可判定并发/取消）" {
+test "v0.7.8-a: parseProxyFrame 取 id + method 归类（无 params 也可判定并发/取消）" {
     const f = parseProxyFrame("{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"zilt/fs\"}").?;
     try testing.expectEqual(@as(u32, 91), f.id);
-    // method 指向 arena 内存——只比较长度/内容前缀（拷贝后由调用方负责）
-    try testing.expectEqual(@as(usize, "zilt/fs".len), f.method.len);
+    try testing.expectEqual(ProxyFrame.Kind.fs, f.kind);
+    try testing.expectEqual(ProxyFrame.Kind.http, parseProxyFrame("{\"id\":1,\"method\":\"zilt/http\"}").?.kind);
+    try testing.expectEqual(ProxyFrame.Kind.cancel, parseProxyFrame("{\"id\":1,\"method\":\"zilt/cancel\"}").?.kind);
+    try testing.expectEqual(ProxyFrame.Kind.other, parseProxyFrame("{\"id\":1,\"method\":\"zilt/nope\"}").?.kind);
     try testing.expect(parseProxyFrame("{\"jsonrpc\":\"2.0\",\"method\":\"x\"}") == null);
     try testing.expect(parseProxyFrame("not json") == null);
 }
