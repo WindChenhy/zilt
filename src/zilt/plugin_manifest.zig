@@ -53,6 +53,20 @@ pub const Entry = struct {
     }
 };
 
+/// v0.7.8：命令的 schema（JSON Schema 子集，原样保存为 JSON 文本；null = 未声明）。
+/// `provides.commands` 的元素可以是字符串（无 schema）或对象。
+pub const CommandSpec = struct {
+    name: []const u8,
+    input: ?[]const u8 = null,
+    output: ?[]const u8 = null,
+};
+
+/// v0.7.8：事件 payload schema。
+pub const EventSpec = struct {
+    name: []const u8,
+    payload: ?[]const u8 = null,
+};
+
 pub const Manifest = struct {
     name: []const u8,
     version: []const u8,
@@ -68,6 +82,10 @@ pub const Manifest = struct {
     /// 插件自身需要的能力（经宿主代理执行，scope 语法与 capability DSL 同款）
     fs_scopes: []const []const u8,
     http_scopes: []const []const u8,
+    /// v0.7.8：命令/事件的 schema 形态（与 commands/events 名字列表一一对应；
+    /// 旧 manifest 的字符串条目 → input/output/payload 均为 null）
+    command_specs: []const CommandSpec = &.{},
+    event_specs: []const EventSpec = &.{},
 
     /// 前端调用名（DESIGN §1.1：`plugin.method`）
     pub fn invokeName(self: Manifest, alloc: std.mem.Allocator, command: []const u8) ![]u8 {
@@ -149,14 +167,27 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Manifest {
     }
 
     // provides：commands/events 白名单（宿主据此路由 + 装载校验；缺省 = 无面）
+    // v0.7.8：元素可以是字符串或对象（{name,input?,output?} / {name,payload?}），
+    // 字符串形态完全向后兼容；schema 只影响类型生成，不影响运行。
     var commands: []const []const u8 = &.{};
     var events: []const []const u8 = &.{};
+    var command_specs: []const CommandSpec = &.{};
+    var event_specs: []const EventSpec = &.{};
     if (obj.get("provides")) |pv| {
         if (pv != .object) return error.InvalidJson;
-        if (pv.object.get("commands")) |cv| commands = try strList(alloc, cv) orelse return error.InvalidCommandName;
-        if (pv.object.get("events")) |ev| events = try strList(alloc, ev) orelse return error.InvalidEventName;
-        for (commands) |c| if (!validIdent(c)) return error.InvalidCommandName;
-        for (events) |e| if (!validIdent(e)) return error.InvalidEventName;
+        if (pv.object.get("commands")) |cv| {
+            command_specs = try specList(alloc, cv, .command) orelse return error.InvalidCommandName;
+            commands = try namesOfCommands(alloc, command_specs);
+            for (commands) |c| if (!validIdent(c)) return error.InvalidCommandName;
+        }
+        if (pv.object.get("events")) |ev| {
+            const raw = try specList(alloc, ev, .event) orelse return error.InvalidEventName;
+            const es = alloc.alloc(EventSpec, raw.len) catch return error.OutOfMemory;
+            for (raw, 0..) |sp, i| es[i] = .{ .name = sp.name, .payload = sp.output };
+            event_specs = es;
+            events = try namesOfEvents(alloc, event_specs);
+            for (events) |e| if (!validIdent(e)) return error.InvalidEventName;
+        }
     }
 
     // subscribes：宿主事件订阅白名单（同名规则）
@@ -199,7 +230,63 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Manifest {
         .subscribes = subscribes,
         .fs_scopes = fs_scopes,
         .http_scopes = http_scopes,
+        .command_specs = command_specs,
+        .event_specs = event_specs,
     };
+}
+
+const SpecKind = enum { command, event };
+
+/// 解析 provides.commands / provides.events：字符串或对象元素。
+fn specList(alloc: std.mem.Allocator, v: std.json.Value, kind: SpecKind) Error!?[]const CommandSpec {
+    if (v == .null) return null;
+    if (v != .array) return error.InvalidJson;
+    const items = alloc.alloc(CommandSpec, v.array.items.len) catch return error.OutOfMemory;
+    for (v.array.items, 0..) |item, i| {
+        switch (item) {
+            .string => |sname| items[i] = .{ .name = sname },
+            .object => |o| {
+                // 未知键拒绝（防漂移）；name 必填
+                var it = o.iterator();
+                while (it.next()) |kv| {
+                    const k = kv.key_ptr.*;
+                    const ok = std.mem.eql(u8, k, "name") or
+                        (kind == .command and (std.mem.eql(u8, k, "input") or std.mem.eql(u8, k, "output"))) or
+                        (kind == .event and std.mem.eql(u8, k, "payload"));
+                    if (!ok) return error.UnknownField;
+                }
+                const nv = o.get("name") orelse return error.MissingField;
+                if (nv != .string) return error.InvalidJson;
+                var spec = CommandSpec{ .name = nv.string };
+                const schema_key: []const u8 = if (kind == .command) "output" else "payload";
+                if (o.get(schema_key)) |sv| spec.output = try schemaText(alloc, sv);
+                if (kind == .command) {
+                    if (o.get("input")) |sv| spec.input = try schemaText(alloc, sv);
+                }
+                items[i] = spec;
+            },
+            else => return error.InvalidJson,
+        }
+    }
+    return items;
+}
+
+/// schema 必须是 JSON 对象；原样序列化保存（codegen 再解析）。
+fn schemaText(alloc: std.mem.Allocator, v: std.json.Value) Error![]const u8 {
+    if (v != .object) return error.InvalidJson;
+    return std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(v, .{})}) catch error.OutOfMemory;
+}
+
+fn namesOfCommands(alloc: std.mem.Allocator, specs: []const CommandSpec) Error![]const []const u8 {
+    const out = alloc.alloc([]const u8, specs.len) catch return error.OutOfMemory;
+    for (specs, 0..) |sp, i| out[i] = sp.name;
+    return out;
+}
+
+fn namesOfEvents(alloc: std.mem.Allocator, specs: []const EventSpec) Error![]const []const u8 {
+    const out = alloc.alloc([]const u8, specs.len) catch return error.OutOfMemory;
+    for (specs, 0..) |sp, i| out[i] = sp.name;
+    return out;
 }
 
 /// ACL 第一层（装载校验）：manifest provides 与应用 deny 名单冲突 → 拒绝装载。

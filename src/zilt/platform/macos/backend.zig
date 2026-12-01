@@ -2792,13 +2792,34 @@ fn Backend(comptime config: Config) type {
             switch (req.op) {
                 .write => {
                     if (std.fs.path.dirname(path)) |dir| self.makeDirPath(dir);
-                    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = req.data }) catch
-                        return .{ .failure = .io_failed };
+                    // v0.7.8：append=定位到末尾追加；否则整文件覆盖
+                    if (req.append) {
+                        var f = std.Io.Dir.cwd().createFile(io, path, .{ .truncate = false }) catch
+                            return .{ .failure = .io_failed };
+                        defer f.close(io);
+                        const end = f.stat(io) catch return .{ .failure = .io_failed };
+                        f.writePositionalAll(io, req.data, end.size) catch return .{ .failure = .io_failed };
+                    } else {
+                        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = req.data }) catch
+                            return .{ .failure = .io_failed };
+                    }
                     return .{ .written = req.data.len };
                 },
                 .read => {
                     const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return .{ .failure = .not_found };
                     if (st.kind == .directory) return .{ .failure = .not_found };
+                    // v0.7.8：范围读（offset/len）——流式读按 chunk 反复调用，内存有界
+                    if (req.offset != 0 or req.len != null) {
+                        if (req.offset >= st.size) return .{ .data = "" };
+                        const avail = st.size - req.offset;
+                        const want: usize = if (req.len) |l| @intCast(@min(@as(u64, l), avail)) else @intCast(avail);
+                        if (want > limits.max_read) return .{ .failure = .too_large };
+                        var f = std.Io.Dir.cwd().openFile(io, path, .{}) catch return .{ .failure = .not_found };
+                        defer f.close(io);
+                        const buf = alloc.alloc(u8, want) catch return .{ .failure = .too_large };
+                        const n = f.readPositionalAll(io, buf, req.offset) catch return .{ .failure = .io_failed };
+                        return .{ .data = buf[0..n] };
+                    }
                     if (st.size > limits.max_read) return .{ .failure = .too_large };
                     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limits.max_read)) catch
                         return .{ .failure = .io_failed };

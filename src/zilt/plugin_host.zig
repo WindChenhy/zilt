@@ -80,6 +80,12 @@ pub const FsRequest = struct {
     path: []const u8,
     /// write 的载荷（base64 已解码；其它 op 为空）
     data: []const u8 = "",
+    /// v0.7.8：read 起始偏移（字节）
+    offset: u64 = 0,
+    /// v0.7.8：read 长度上限（null = 读剩余全部）
+    len: ?usize = null,
+    /// v0.7.8：write 追加（而非整文件覆盖）
+    append: bool = false,
 };
 
 pub const FsEntry = struct {
@@ -110,6 +116,23 @@ pub const FsOut = union(enum) {
 
 /// 平台注入：scope 根解析 + 文件 IO。结果分配在 host 传入的 arena，平台无需释放。
 pub const ExecFsFn = *const fn (user: ?*anyopaque, alloc: std.mem.Allocator, req: *const FsRequest) FsOut;
+
+/// v0.7.8：反向代理执行上下文（前向兼容：`buildProxyResponse` 保留旧形态的包装）。
+pub const ProxyCtx = struct {
+    fs_scopes: []const []const u8 = &.{},
+    http_scopes: []const []const u8 = &.{},
+    opts: Options = .{},
+    /// 取消标志（worker 执行前后检查；置位 → `Cancelled`）
+    cancel: ?*std.atomic.Value(bool) = null,
+    /// 分块回调（`stream:true` 时按块回调；data_b64 为该块 base64）
+    chunk_fn: ?*const fn (user: ?*anyopaque, id: u32, kind: []const u8, seq: u32, data_b64: []const u8) void = null,
+    chunk_user: ?*anyopaque = null,
+
+    fn cancelled(self: ProxyCtx) bool {
+        const c = self.cancel orelse return false;
+        return c.load(.acquire);
+    }
+};
 
 // ---------------------------------------------------------------------------
 // v0.7.6：宿主 http 代理（DESIGN_v0.7.6 §1.2）
@@ -215,6 +238,11 @@ pub const Options = struct {
     restart_base_ms: u64 = 1000,
     /// v0.7.7：Child.Id → PID（Windows 的 Id 是 HANDLE，需要平台转换；null = 报 0）
     child_pid_fn: ?*const fn (std.process.Child.Id) u32 = null,
+    /// v0.7.8：反向代理并发（每插件 / 全局）——超限回 `Busy` 而不是阻塞 reader
+    proxy_per_plugin: u32 = 4,
+    proxy_global: u32 = 16,
+    /// v0.7.8：流式分块大小（fs 读；http 响应切块）
+    proxy_chunk_bytes: usize = 64 * 1024,
 };
 
 /// 子进程 PID（Windows 经 GetProcessId 转换；POSIX 的 Id 就是 pid）。
@@ -229,6 +257,13 @@ fn childPid(id: ?std.process.Child.Id, hook: ?*const fn (std.process.Child.Id) u
 
 
 const PENDING_MAX = 8;
+
+/// v0.7.8：取消槽（固定数组，指针稳定——worker 持 `*atomic.Value(bool)`）。
+const CancelSlot = struct {
+    used: bool = false,
+    id: u32 = 0,
+    flag: std.atomic.Value(bool) = .init(false),
+};
 
 /// v0.7.7：插件运行状态（`plugins.status()` / state.json 的 state 字段）。
 pub const RunState = enum {
@@ -356,6 +391,8 @@ const Instance = struct {
     /// 主动停止（shutdown/kill/握手失败）——reader 退出不算崩溃
     intentional: std.atomic.Value(bool) = .init(false),
     inflight: std.atomic.Value(u32) = .init(0),
+    /// v0.7.8：本插件在途反向代理请求数（上限 Options.proxy_per_plugin）
+    proxy_active: std.atomic.Value(u32) = .init(0),
     log: PluginLog = .{},
     /// v0.7.7：沙箱模式（v0.8 填充；v0.7.7 恒 cooperative）
     sandbox_mode: []const u8 = "cooperative",
@@ -399,6 +436,10 @@ pub const Host = struct {
     /// v0.7.7：`<appData>/plugins`（日志 + state.json）；null = 不落盘
     log_dir: ?[]const u8 = null,
     state_path: ?[]const u8 = null,
+    /// v0.7.8：反向代理全局并发计数 + 取消槽
+    proxy_total: std.atomic.Value(u32) = .init(0),
+    cancel_lock: std.atomic.Value(bool) = .init(false),
+    cancel_slots: [CANCEL_SLOTS]CancelSlot = @splat(.{}),
 
     /// 装载全部来源（只做 manifest 读取 + 校验 + deny，不 spawn）。
     /// 每来源独立 arena：拒绝装载即整段释放。
@@ -459,6 +500,28 @@ pub const Host = struct {
         _ = try self.newInstance(kept.manifest, kept.root, false);
     }
 
+    /// v0.7.8：schema 文本也在 arena 里——装载后必须 dupe 到宿主生命周期。
+    fn dupeCommands(alloc: std.mem.Allocator, specs: []const plugin_manifest.CommandSpec) ![]const plugin_manifest.CommandSpec {
+        if (specs.len == 0) return &.{};
+        const out = try alloc.alloc(plugin_manifest.CommandSpec, specs.len);
+        for (specs, 0..) |sp, i| out[i] = .{
+            .name = try alloc.dupe(u8, sp.name),
+            .input = if (sp.input) |x| try alloc.dupe(u8, x) else null,
+            .output = if (sp.output) |x| try alloc.dupe(u8, x) else null,
+        };
+        return out;
+    }
+
+    fn dupeEvents(alloc: std.mem.Allocator, specs: []const plugin_manifest.EventSpec) ![]const plugin_manifest.EventSpec {
+        if (specs.len == 0) return &.{};
+        const out = try alloc.alloc(plugin_manifest.EventSpec, specs.len);
+        for (specs, 0..) |sp, i| out[i] = .{
+            .name = try alloc.dupe(u8, sp.name),
+            .payload = if (sp.payload) |x| try alloc.dupe(u8, x) else null,
+        };
+        return out;
+    }
+
     const Kept = struct { manifest: Manifest, root: []const u8 };
 
     fn keepManifest(alloc: std.mem.Allocator, m: Manifest, root: []const u8) !Kept {
@@ -488,6 +551,8 @@ pub const Host = struct {
                 .subscribes = try dupe.list(alloc, m.subscribes),
                 .fs_scopes = try dupe.list(alloc, m.fs_scopes),
                 .http_scopes = try dupe.list(alloc, m.http_scopes),
+                .command_specs = try dupeCommands(alloc, m.command_specs),
+                .event_specs = try dupeEvents(alloc, m.event_specs),
             },
             .root = try alloc.dupe(u8, root),
         };
@@ -1067,21 +1132,131 @@ pub const Host = struct {
     }
 
     /// v0.7.6：反向请求处理（reader 线程）——构建响应行并回写。
+    /// v0.7.8-a：反向请求投递到有界 worker 池（每插件 4 / 全局 16）。
+    /// reader 线程只解析帧 + 占坑——慢 HTTP 不再顺延同插件的后续 MCP 响应；
+    /// 超限立即回 `Busy`（插件侧不需要区分，按错误处理即可）。
     fn handleReverseLine(self: *Host, inst: *Instance, line: []const u8) void {
-        const response = buildProxyResponse(
-            std.heap.page_allocator,
-            inst.manifest.fs_scopes,
-            inst.manifest.http_scopes,
-            self.opts,
-            line,
-        ) orelse {
-            log.print("[plugin:{s}] reverse request ignored (bad frame)", .{inst.manifest.name});
+        const frame = parseProxyFrame(line) orelse {
+            inst.logLine("reverse request ignored (bad frame)");
             return;
         };
-        defer std.heap.page_allocator.free(response);
-        self.writeLine(inst, response) catch |e| {
-            log.print("[plugin:{s}] reverse response write failed: {s}", .{ inst.manifest.name, @errorName(e) });
+        // 取消：reader 线程就地处理（不进池——被取消的请求可能正占着 worker）
+        if (std.mem.eql(u8, frame.method, "zilt/cancel")) {
+            _ = self.requestCancel(inst, frame.id);
+            return;
+        }
+        if (std.mem.eql(u8, frame.method, "zilt/fs") or std.mem.eql(u8, frame.method, "zilt/http")) {
+            if (inst.proxy_active.load(.acquire) >= self.opts.proxy_per_plugin or
+                self.proxy_total.load(.acquire) >= self.opts.proxy_global)
+            {
+                const busy = std.fmt.allocPrint(std.heap.page_allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32010,\"message\":\"Busy\"}}}}", .{frame.id}) catch return;
+                defer std.heap.page_allocator.free(busy);
+                self.writeLine(inst, busy) catch {};
+                inst.logLine("proxy Busy (concurrency limit)");
+                return;
+            }
+            _ = inst.proxy_active.fetchAdd(1, .acq_rel);
+            _ = self.proxy_total.fetchAdd(1, .acq_rel);
+            const copy = std.heap.page_allocator.dupe(u8, line) catch {
+                _ = inst.proxy_active.fetchSub(1, .acq_rel);
+                _ = self.proxy_total.fetchSub(1, .acq_rel);
+                return;
+            };
+            const flag = self.registerCancel(frame.id);
+            const t = std.Thread.spawn(.{}, proxyWorker, .{ inst, copy, flag, frame.id }) catch {
+                std.heap.page_allocator.free(copy);
+                _ = inst.proxy_active.fetchSub(1, .acq_rel);
+                _ = self.proxy_total.fetchSub(1, .acq_rel);
+                self.releaseCancel(frame.id);
+                const busy = std.fmt.allocPrint(std.heap.page_allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32010,\"message\":\"Busy\"}}}}", .{frame.id}) catch return;
+                defer std.heap.page_allocator.free(busy);
+                self.writeLine(inst, busy) catch {};
+                return;
+            };
+            inst.addReader(t);
+            return;
+        }
+        // 其它 zilt/*：MethodNotFound（就地回，避免插件侧 await 悬挂）
+        const resp = buildProxyResponse(std.heap.page_allocator, inst.manifest.fs_scopes, inst.manifest.http_scopes, self.opts, line);
+        if (resp) |r| {
+            defer std.heap.page_allocator.free(r);
+            self.writeLine(inst, r) catch {};
+        }
+    }
+
+    fn proxyWorker(inst: *Instance, line: []u8, cancel: *std.atomic.Value(bool), id: u32) void {
+        const host = inst.host;
+        defer {
+            std.heap.page_allocator.free(line);
+            _ = inst.proxy_active.fetchSub(1, .acq_rel);
+            _ = host.proxy_total.fetchSub(1, .acq_rel);
+            host.releaseCancel(id);
+        }
+        const resp = buildProxyResponseCtx(std.heap.page_allocator, .{
+            .fs_scopes = inst.manifest.fs_scopes,
+            .http_scopes = inst.manifest.http_scopes,
+            .opts = host.opts,
+            .cancel = cancel,
+            .chunk_fn = emitProxyChunk,
+            .chunk_user = inst,
+        }, line) orelse return;
+        defer std.heap.page_allocator.free(resp);
+        host.writeLine(inst, resp) catch |e| {
+            inst.logLine(std.fmt.allocPrint(std.heap.page_allocator, "proxy response write failed: {s}", .{@errorName(e)}) catch "proxy write failed");
         };
+    }
+
+    /// `zilt/proxy-chunk` 通知（流式）——worker 线程直接写插件 stdin（写锁串行）。
+    fn emitProxyChunk(user: ?*anyopaque, id: u32, kind: []const u8, seq: u32, data_b64: []const u8) void {
+        const inst: *Instance = @ptrCast(@alignCast(user orelse return));
+        const note = std.fmt.allocPrint(std.heap.page_allocator,
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"zilt/proxy-chunk\",\"params\":{{\"id\":{d},\"kind\":\"{s}\",\"seq\":{d},\"data_b64\":\"{s}\"}}}}",
+            .{ id, kind, seq, data_b64 }) catch return;
+        defer std.heap.page_allocator.free(note);
+        inst.host.writeLine(inst, note) catch {};
+    }
+
+    // ---- v0.7.8：取消登记（固定槽位——指针稳定，worker 持引用） ----
+    const CANCEL_SLOTS = 64;
+
+    fn registerCancel(self: *Host, id: u32) *std.atomic.Value(bool) {
+        spinLock(&self.cancel_lock);
+        defer spinUnlock(&self.cancel_lock);
+        for (&self.cancel_slots) |*slot| {
+            if (!slot.used) {
+                slot.used = true;
+                slot.id = id;
+                slot.flag.store(false, .release);
+                return &slot.flag;
+            }
+        }
+        // 槽满（>64 并发取消登记）：复用 0 号槽（极端场景，取消退化为 no-op）
+        self.cancel_slots[0].flag.store(false, .release);
+        return &self.cancel_slots[0].flag;
+    }
+
+    fn requestCancel(self: *Host, inst: *Instance, id: u32) bool {
+        spinLock(&self.cancel_lock);
+        defer spinUnlock(&self.cancel_lock);
+        for (&self.cancel_slots) |*slot| {
+            if (slot.used and slot.id == id) {
+                slot.flag.store(true, .release);
+                inst.logLine(std.fmt.allocPrint(self.alloc, "cancel requested id={d}", .{id}) catch "cancel requested");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn releaseCancel(self: *Host, id: u32) void {
+        spinLock(&self.cancel_lock);
+        defer spinUnlock(&self.cancel_lock);
+        for (&self.cancel_slots) |*slot| {
+            if (slot.used and slot.id == id) {
+                slot.used = false;
+                return;
+            }
+        }
     }
 
     /// v0.7.6：插件事件通知（reader 线程）→ 白名单 → 宿主 emit → JS pluginEvent。
@@ -1194,8 +1369,28 @@ pub fn parsePluginEvent(alloc: std.mem.Allocator, events: []const []const u8, li
     return .{ .event = event_copy, .payload_json = payload_copy };
 }
 
-/// 反向请求 → 响应行（分配自 alloc；非反向请求/无有效 id 返回 null）。
-/// 纯逻辑 + 平台回调，单测可直接注入假 exec。
+/// 反向请求帧的最小信息（reader 线程用于并发/取消判定，不解析 params）。
+pub const ProxyFrame = struct { id: u32, method: []const u8 };
+
+pub fn parseProxyFrame(line: []const u8) ?ProxyFrame {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const parsed = std.json.parseFromSlice(std.json.Value, a, line, .{}) catch return null;
+    defer parsed.deinit();
+    if (parsed.value != .object) return null;
+    const obj = parsed.value.object;
+    const id: u32 = switch (obj.get("id") orelse return null) {
+        .integer => |n| if (n >= 0 and n <= std.math.maxInt(u32)) @intCast(n) else return null,
+        else => return null,
+    };
+    const mv = obj.get("method") orelse return null;
+    if (mv != .string) return null;
+    // method 指向 arena 内内存——调用方只在同一行生命周期内使用，需拷贝
+    return .{ .id = id, .method = mv.string };
+}
+
+/// 兼容包装（v0.7.6 形态；单测与旧调用点用）。
 pub fn buildProxyResponse(
     alloc: std.mem.Allocator,
     fs_scopes: []const []const u8,
@@ -1203,6 +1398,12 @@ pub fn buildProxyResponse(
     opts: Options,
     line: []const u8,
 ) ?[]u8 {
+    return buildProxyResponseCtx(alloc, .{ .fs_scopes = fs_scopes, .http_scopes = http_scopes, .opts = opts }, line);
+}
+
+/// 反向请求 → 响应行（分配自 alloc；非反向请求/无有效 id 返回 null）。
+/// 纯逻辑 + 平台回调，单测可直接注入假 exec。
+pub fn buildProxyResponseCtx(alloc: std.mem.Allocator, ctx: ProxyCtx, line: []const u8) ?[]u8 {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1221,22 +1422,23 @@ pub fn buildProxyResponse(
     if (method_v != .string) return null;
     const method = method_v.string;
 
+    if (ctx.cancelled()) return errorLine(alloc, id, "Cancelled");
     const params_v = obj.get("params") orelse return errorLine(alloc, id, "BadRequest");
     if (params_v != .object) return errorLine(alloc, id, "BadRequest");
     // 只交付 fs / http；其它 zilt/* 明确回错，避免插件侧 await 悬挂。
-    if (std.mem.eql(u8, method, "zilt/fs")) return buildFsResponse(alloc, a, id, params_v.object, fs_scopes, opts);
-    if (std.mem.eql(u8, method, "zilt/http")) return buildHttpResponse(alloc, a, id, params_v.object, http_scopes, opts);
+    if (std.mem.eql(u8, method, "zilt/fs")) return buildFsResponse(alloc, a, id, params_v.object, ctx);
+    if (std.mem.eql(u8, method, "zilt/http")) return buildHttpResponse(alloc, a, id, params_v.object, ctx);
     return errorLine(alloc, id, "MethodNotFound");
 }
 
 /// zilt/fs：op/scope/path → 逃逸检查 → manifest ACL → 大小上限 → 平台回调。
+/// v0.7.8：`offset`/`len`/`append`（范围读写）+ `stream:true`（分块回调，读侧内存可控）。
 fn buildFsResponse(
     alloc: std.mem.Allocator,
     a: std.mem.Allocator,
     id: u32,
     params: std.json.ObjectMap,
-    fs_scopes: []const []const u8,
-    opts: Options,
+    ctx: ProxyCtx,
 ) ?[]u8 {
     const op_v = params.get("op") orelse return errorLine(alloc, id, "BadRequest");
     if (op_v != .string) return errorLine(alloc, id, "BadRequest");
@@ -1254,7 +1456,7 @@ fn buildFsResponse(
     // ACL：资源串必须命中 manifest permissions.fs 任一 glob（无隐式 appData 授权）
     const resource = fs_api.resourceString(a, scope, path) catch return errorLine(alloc, id, "BadRequest");
     var allowed = false;
-    for (fs_scopes) |pat| {
+    for (ctx.fs_scopes) |pat| {
         if (fs_api.globMatch(pat, resource)) {
             allowed = true;
             break;
@@ -1268,16 +1470,100 @@ fn buildFsResponse(
         if (dv != .string) return errorLine(alloc, id, "BadRequest");
         const size = std.base64.standard.Decoder.calcSizeForSlice(dv.string) catch
             return errorLine(alloc, id, "BadRequest");
-        if (size > opts.fs_limits.max_write) return errorLine(alloc, id, "TooLarge");
+        if (size > ctx.opts.fs_limits.max_write) return errorLine(alloc, id, "TooLarge");
         const buf = a.alloc(u8, size) catch return errorLine(alloc, id, "TooLarge");
         std.base64.standard.Decoder.decode(buf, dv.string) catch
             return errorLine(alloc, id, "BadRequest");
         data = buf;
     }
 
-    const exec = opts.exec_fs_fn orelse return errorLine(alloc, id, "ScopeUnavailable");
-    const req = FsRequest{ .op = op, .scope = scope, .path = path, .data = data };
-    return switch (exec(opts.exec_fs_user, a, &req)) {
+    // v0.7.8：范围/追加参数
+    var offset: u64 = 0;
+    if (params.get("offset")) |ov| {
+        if (ov != .integer or ov.integer < 0) return errorLine(alloc, id, "BadRequest");
+        offset = @intCast(ov.integer);
+    }
+    var want_len: ?usize = null;
+    if (params.get("len")) |lv| {
+        if (lv != .integer or lv.integer <= 0) return errorLine(alloc, id, "BadRequest");
+        want_len = @intCast(@min(@as(u64, @intCast(lv.integer)), @as(u64, ctx.opts.fs_limits.max_read)));
+    }
+    var append = false;
+    if (params.get("append")) |av| {
+        if (av != .bool) return errorLine(alloc, id, "BadRequest");
+        append = av.bool;
+    }
+    var stream = false;
+    if (params.get("stream")) |sv| {
+        if (sv != .bool) return errorLine(alloc, id, "BadRequest");
+        stream = sv.bool;
+    }
+
+    const exec = ctx.opts.exec_fs_fn orelse return errorLine(alloc, id, "ScopeUnavailable");
+
+    // 流式读：按 chunk 逐段执行平台回调（内存上限 = chunk 大小）
+    if (stream and op == .read and ctx.chunk_fn != null) {
+        const st = switch (exec(ctx.opts.exec_fs_user, a, &FsRequest{ .op = .stat, .scope = scope, .path = path })) {
+            .stat => |s| s,
+            .failure => |f| return errorLine(alloc, id, switch (f) {
+                .scope_unavailable => "ScopeUnavailable",
+                .not_found => "NotFound",
+                .too_large => "TooLarge",
+                .io_failed => "IoFailed",
+            }),
+            else => return errorLine(alloc, id, "IoFailed"),
+        };
+        if (st.dir) return errorLine(alloc, id, "BadRequest");
+        var cur = offset;
+        var seq: u32 = 0;
+        var total: u64 = 0;
+        const chunk_max = if (ctx.opts.proxy_chunk_bytes == 0) 64 * 1024 else ctx.opts.proxy_chunk_bytes;
+        while (cur < st.size) {
+            if (ctx.cancelled()) return errorLine(alloc, id, "Cancelled");
+            const remaining = st.size - cur;
+            const want: usize = @intCast(@min(remaining, @as(u64, chunk_max)));
+            const out = exec(ctx.opts.exec_fs_user, a, &FsRequest{
+                .op = .read, .scope = scope, .path = path, .offset = cur, .len = want,
+            });
+            switch (out) {
+                .data => |bytes| {
+                    if (bytes.len == 0) break;
+                    const b64 = a.alloc(u8, std.base64.standard.Encoder.calcSize(bytes.len)) catch
+                        return errorLine(alloc, id, "TooLarge");
+                    _ = std.base64.standard.Encoder.encode(b64, bytes);
+                    ctx.chunk_fn.?(ctx.chunk_user, id, "fs", seq, b64);
+                    seq += 1;
+                    total += bytes.len;
+                    cur += bytes.len;
+                    if (want_len) |wl| if (total >= wl) break;
+                },
+                .failure => |f| return errorLine(alloc, id, switch (f) {
+                    .scope_unavailable => "ScopeUnavailable",
+                    .not_found => "NotFound",
+                    .too_large => "TooLarge",
+                    .io_failed => "IoFailed",
+                }),
+                else => return errorLine(alloc, id, "IoFailed"),
+            }
+        }
+        const body = std.fmt.allocPrint(a, "{{\"len\":{d},\"chunks\":{d}}}", .{ total, seq }) catch
+            return errorLine(alloc, id, "IoFailed");
+        return wrapResult(alloc, id, body);
+    }
+
+    const req = FsRequest{
+        .op = op,
+        .scope = scope,
+        .path = path,
+        .data = data,
+        .offset = offset,
+        .len = want_len,
+        .append = append,
+    };
+    if (ctx.cancelled()) return errorLine(alloc, id, "Cancelled");
+    const fs_out = exec(ctx.opts.exec_fs_user, a, &req);
+    if (ctx.cancelled()) return errorLine(alloc, id, "Cancelled");
+    return switch (fs_out) {
         .data => |bytes| blk: {
             const encoded = a.alloc(u8, std.base64.standard.Encoder.calcSize(bytes.len)) catch
                 return errorLine(alloc, id, "TooLarge");
@@ -1326,8 +1612,7 @@ fn buildHttpResponse(
     a: std.mem.Allocator,
     id: u32,
     params: std.json.ObjectMap,
-    http_scopes: []const []const u8,
-    opts: Options,
+    ctx: ProxyCtx,
 ) ?[]u8 {
     const m_v = params.get("method") orelse return errorLine(alloc, id, "BadRequest");
     if (m_v != .string) return errorLine(alloc, id, "BadRequest");
@@ -1343,7 +1628,7 @@ fn buildHttpResponse(
 
     // ACL：完整 URL 必须命中 manifest permissions.http 任一 glob
     var allowed = false;
-    for (http_scopes) |pat| {
+    for (ctx.http_scopes) |pat| {
         if (fs_api.globMatch(pat, url)) {
             allowed = true;
             break;
@@ -1375,7 +1660,7 @@ fn buildHttpResponse(
         if (bv != .string) return errorLine(alloc, id, "BadRequest");
         const size = std.base64.standard.Decoder.calcSizeForSlice(bv.string) catch
             return errorLine(alloc, id, "BadRequest");
-        if (size > opts.http_max_body) return errorLine(alloc, id, "TooLarge");
+        if (size > ctx.opts.http_max_body) return errorLine(alloc, id, "TooLarge");
         const buf = a.alloc(u8, size) catch return errorLine(alloc, id, "TooLarge");
         std.base64.standard.Decoder.decode(buf, bv.string) catch
             return errorLine(alloc, id, "BadRequest");
@@ -1390,7 +1675,13 @@ fn buildHttpResponse(
         timeout_ms = @intCast(@min(n, HTTP_MAX_TIMEOUT_MS));
     }
 
-    const exec = opts.exec_http_fn orelse return errorLine(alloc, id, "Unavailable");
+    var stream = false;
+    if (params.get("stream")) |sv| {
+        if (sv != .bool) return errorLine(alloc, id, "BadRequest");
+        stream = sv.bool;
+    }
+
+    const exec = ctx.opts.exec_http_fn orelse return errorLine(alloc, id, "Unavailable");
     const req = HttpRequest{
         .method = hm,
         .url = url,
@@ -1398,8 +1689,31 @@ fn buildHttpResponse(
         .body = body,
         .timeout_ms = timeout_ms,
     };
-    return switch (exec(opts.exec_http_user, a, &req)) {
+    if (ctx.cancelled()) return errorLine(alloc, id, "Cancelled");
+    const http_out = exec(ctx.opts.exec_http_user, a, &req);
+    if (ctx.cancelled()) return errorLine(alloc, id, "Cancelled");
+    return switch (http_out) {
         .ok => |r| blk: {
+            // v0.7.8 流式（opt-in）：按 chunk 切块发给 `zilt/proxy-chunk`，
+            // 最终结果只回 status/len（插件侧按块拼接）。
+            if (stream and ctx.chunk_fn != null) {
+                const chunk_max = if (ctx.opts.proxy_chunk_bytes == 0) 64 * 1024 else ctx.opts.proxy_chunk_bytes;
+                var seq: u32 = 0;
+                var i: usize = 0;
+                while (i < r.body.len) {
+                    const n = @min(chunk_max, r.body.len - i);
+                    const b64 = a.alloc(u8, std.base64.standard.Encoder.calcSize(n)) catch
+                        return errorLine(alloc, id, "TooLarge");
+                    _ = std.base64.standard.Encoder.encode(b64, r.body[i .. i + n]);
+                    ctx.chunk_fn.?(ctx.chunk_user, id, "http", seq, b64);
+                    seq += 1;
+                    i += n;
+                }
+                const stream_body = std.fmt.allocPrint(a, "{{\"status\":{d},\"len\":{d},\"chunks\":{d}}}", .{
+                    r.status, r.body.len, seq,
+                }) catch return errorLine(alloc, id, "IoFailed");
+                break :blk wrapResult(alloc, id, stream_body);
+            }
             const encoded = a.alloc(u8, std.base64.standard.Encoder.calcSize(r.body.len)) catch
                 return errorLine(alloc, id, "TooLarge");
             _ = std.base64.standard.Encoder.encode(encoded, r.body);
@@ -1645,14 +1959,26 @@ const FakeFs = struct {
     var last_data: [256]u8 = undefined;
     var last_data_len: usize = 0;
     var read_result: enum { ok, not_found, too_large } = .ok;
+    /// v0.7.8：范围/追加参数记录（流式读按 chunk 反复调用）
+    var last_offset: u64 = 0;
+    var last_len: ?usize = null;
+    var last_append: bool = false;
+    var file_size: u64 = 5;
 
     fn reset() void {
         last_path_len = 0;
         last_data_len = 0;
         read_result = .ok;
+        last_offset = 0;
+        last_len = null;
+        last_append = false;
+        file_size = 5;
     }
 
     fn exec(_: ?*anyopaque, _: std.mem.Allocator, req: *const FsRequest) FsOut {
+        last_offset = req.offset;
+        last_len = req.len;
+        last_append = req.append;
         last_path_len = @min(req.path.len, last_path.len);
         @memcpy(last_path[0..last_path_len], req.path[0..last_path_len]);
         last_data_len = @min(req.data.len, last_data.len);
@@ -1660,7 +1986,16 @@ const FakeFs = struct {
         switch (req.op) {
             .write => return .{ .written = req.data.len },
             .read => return switch (read_result) {
-                .ok => .{ .data = "hello" },
+                // v0.7.8：范围读按请求长度返回（模拟真实文件不同偏移的内容）；
+                // 未指定 len（整读）维持旧的 "hello" 固定返回
+                .ok => blk: {
+                    if (req.len == null) break :blk .{ .data = "hello" };
+                    const n: usize = req.len.?;
+                    const buf = std.heap.page_allocator.alloc(u8, @min(n, 4)) catch
+                        break :blk .{ .failure = .io_failed };
+                    @memset(buf, 'a');
+                    break :blk .{ .data = buf };
+                },
                 .not_found => .{ .failure = .not_found },
                 .too_large => .{ .failure = .too_large },
             },
@@ -1668,7 +2003,7 @@ const FakeFs = struct {
                 .{ .name = "a.txt", .dir = false, .size = 3 },
                 .{ .name = "sub", .dir = true, .size = 0 },
             } },
-            .stat => return .{ .stat = .{ .dir = false, .size = 5 } },
+            .stat => return .{ .stat = .{ .dir = false, .size = file_size } },
         }
     }
 };
@@ -1990,4 +2325,113 @@ test "v0.7.7: writeState 落盘原子替换 + ISO 时间戳" {
     try testing.expect(std.mem.indexOf(u8, text, "\"state\":\"disabled\"") != null);
     // 无 .tmp 残留
     try testing.expectError(error.FileNotFound, dir.access(testing.io, "state.json.tmp", .{}));
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.8-a：范围读写 / 流式分块 / 取消（纯逻辑）
+// ---------------------------------------------------------------------------
+
+const ChunkSink = struct {
+    var count: u32 = 0;
+    var bytes: usize = 0;
+    var last_kind: [8]u8 = undefined;
+    var last_kind_len: usize = 0;
+
+    fn reset() void {
+        count = 0;
+        bytes = 0;
+        last_kind_len = 0;
+    }
+
+    fn onChunk(_: ?*anyopaque, _: u32, kind: []const u8, _: u32, data_b64: []const u8) void {
+        count += 1;
+        bytes += data_b64.len;
+        last_kind_len = @min(kind.len, last_kind.len);
+        @memcpy(last_kind[0..last_kind_len], kind[0..last_kind_len]);
+    }
+};
+
+test "v0.7.8-a: zilt/fs offset/len/append 透传到平台执行" {
+    FakeFs.reset();
+    var buf: [512]u8 = undefined;
+    const line = try proxyLine(&buf, 41,
+        "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"big.bin\",\"offset\":1024,\"len\":256}");
+    const resp = buildProxyResponseCtx(testing.allocator, .{
+        .fs_scopes = &.{"appData/**"},
+        .opts = .{ .exec_fs_fn = FakeFs.exec },
+    }, line).?;
+    defer testing.allocator.free(resp);
+    try testing.expectEqual(@as(u64, 1024), FakeFs.last_offset);
+    try testing.expectEqual(@as(?usize, 256), FakeFs.last_len);
+    try testing.expect(!FakeFs.last_append);
+
+    const wline = try proxyLine(&buf, 42,
+        "{\"op\":\"write\",\"scope\":\"appData\",\"path\":\"log.txt\",\"data_b64\":\"YWI=\",\"append\":true}");
+    const wresp = buildProxyResponseCtx(testing.allocator, .{
+        .fs_scopes = &.{"appData/**"},
+        .opts = .{ .exec_fs_fn = FakeFs.exec },
+    }, wline).?;
+    defer testing.allocator.free(wresp);
+    try testing.expect(FakeFs.last_append);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"written\":2}}", wresp);
+}
+
+test "v0.7.8-a: 流式读分块 + 最终结果只回 len/chunks" {
+    FakeFs.reset();
+    ChunkSink.reset();
+    // 文件 10 KiB，chunk 上限 4 KiB → 平台每次最多返回 4 字节（FakeFs 上限），
+    // 因此循环次数 = 平台返回非空为止；断言要点是「回调被调用 + 无 body 大字段」
+    FakeFs.file_size = 10;
+    var buf: [512]u8 = undefined;
+    const line = try proxyLine(&buf, 51,
+        "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"big.bin\",\"stream\":true}");
+    const resp = buildProxyResponseCtx(testing.allocator, .{
+        .fs_scopes = &.{"appData/**"},
+        .opts = .{ .exec_fs_fn = FakeFs.exec, .proxy_chunk_bytes = 4096 },
+        .chunk_fn = ChunkSink.onChunk,
+    }, line).?;
+    defer testing.allocator.free(resp);
+    try testing.expect(ChunkSink.count > 0);
+    try testing.expectEqualStrings("fs", ChunkSink.last_kind[0..ChunkSink.last_kind_len]);
+    try testing.expect(std.mem.indexOf(u8, resp, "\"len\":") != null);
+    try testing.expect(std.mem.indexOf(u8, resp, "body_b64") == null);
+}
+
+test "v0.7.8-a: http stream 分块（chunk 数 = ceil(len/chunk)）" {
+    FakeHttp.reset();
+    ChunkSink.reset();
+    const line = "{\"jsonrpc\":\"2.0\",\"id\":61,\"method\":\"zilt/http\",\"params\":{\"method\":\"GET\",\"url\":\"http://127.0.0.1:8788/hello\",\"stream\":true}}";
+    const resp = buildProxyResponseCtx(testing.allocator, .{
+        .http_scopes = &.{"http://127.0.0.1:8788/**"},
+        .opts = .{ .exec_http_fn = FakeHttp.exec, .proxy_chunk_bytes = 2 },
+        .chunk_fn = ChunkSink.onChunk,
+    }, line).?;
+    defer testing.allocator.free(resp);
+    // "hello" 5 字节 / 2 = 3 块
+    try testing.expectEqual(@as(u32, 3), ChunkSink.count);
+    try testing.expect(std.mem.indexOf(u8, resp, "\"chunks\":3") != null);
+    try testing.expect(std.mem.indexOf(u8, resp, "\"len\":5") != null);
+    try testing.expect(std.mem.indexOf(u8, resp, "body_b64") == null);
+}
+
+test "v0.7.8-a: 取消标志 → Cancelled（执行前后各判一次）" {
+    FakeHttp.reset();
+    var flag: std.atomic.Value(bool) = .init(true);
+    const line = "{\"jsonrpc\":\"2.0\",\"id\":71,\"method\":\"zilt/http\",\"params\":{\"method\":\"GET\",\"url\":\"http://127.0.0.1:8788/hello\"}}";
+    const resp = buildProxyResponseCtx(testing.allocator, .{
+        .http_scopes = &.{"http://127.0.0.1:8788/**"},
+        .opts = .{ .exec_http_fn = FakeHttp.exec },
+        .cancel = &flag,
+    }, line).?;
+    defer testing.allocator.free(resp);
+    try testing.expect(std.mem.indexOf(u8, resp, "Cancelled") != null);
+}
+
+test "v0.7.8-a: parseProxyFrame 取 id/method（无 params 也可判定并发/取消）" {
+    const f = parseProxyFrame("{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"zilt/fs\"}").?;
+    try testing.expectEqual(@as(u32, 91), f.id);
+    // method 指向 arena 内存——只比较长度/内容前缀（拷贝后由调用方负责）
+    try testing.expectEqual(@as(usize, "zilt/fs".len), f.method.len);
+    try testing.expect(parseProxyFrame("{\"jsonrpc\":\"2.0\",\"method\":\"x\"}") == null);
+    try testing.expect(parseProxyFrame("not json") == null);
 }

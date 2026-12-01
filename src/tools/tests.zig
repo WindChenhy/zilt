@@ -21,6 +21,10 @@ test {
     // v0.7.7：lockfile 树哈希 + 静态 registry（v1）/ ed25519 验签
     _ = @import("plugin_lock.zig");
     _ = @import("plugin_registry.zig");
+    // v0.7.8：插件 TS 绑定生成（schema → TS 子集映射 + 确定性）
+    _ = @import("plugin_tsgen.zig");
+    // v0.7.8：plugin dev/test（测试文件解析 + MCP 行匹配 + 结果提取）
+    _ = @import("plugin_dev.zig");
 
     if (builtin.os.tag == .windows) {
         _ = @import("win_env.zig");

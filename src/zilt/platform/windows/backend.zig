@@ -4826,12 +4826,28 @@ fn Backend(comptime config: Config) type {
                     if (std.mem.lastIndexOfScalar(u8, path, '\\')) |sep| {
                         _ = mkdirAllPath(alloc, path[0..sep]);
                     }
-                    if (!win32.writeFileAlloc(alloc, path, req.data)) return .{ .failure = .io_failed };
+                    // v0.7.8：append=追加；否则整文件覆盖
+                    const ok = if (req.append)
+                        win32.appendFileAlloc(alloc, path, req.data)
+                    else
+                        win32.writeFileAlloc(alloc, path, req.data);
+                    if (!ok) return .{ .failure = .io_failed };
                     return .{ .written = req.data.len };
                 },
                 .read => {
                     const size = fileSizeOf(alloc, path) orelse return .{ .failure = .not_found };
-                    if (size > (fs_api_mod.Limits{}).max_read) return .{ .failure = .too_large };
+                    const limits = fs_api_mod.Limits{};
+                    // v0.7.8：范围读（offset/len）——流式读按 chunk 反复调用
+                    if (req.offset != 0 or req.len != null) {
+                        if (req.offset >= size) return .{ .data = "" };
+                        const avail = size - req.offset;
+                        const want: usize = if (req.len) |l| @intCast(@min(@as(u64, l), avail)) else @intCast(avail);
+                        if (want > limits.max_read) return .{ .failure = .too_large };
+                        const bytes = win32.readFileRangeAlloc(alloc, path, req.offset, want) orelse
+                            return .{ .failure = .io_failed };
+                        return .{ .data = bytes };
+                    }
+                    if (size > limits.max_read) return .{ .failure = .too_large };
                     const bytes = win32.readFileAlloc(alloc, path) orelse return .{ .failure = .io_failed };
                     return .{ .data = bytes };
                 },

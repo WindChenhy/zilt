@@ -188,6 +188,36 @@ else
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# 7) 开发/测试回路（v0.7.8-c）：plugin test（zilt-plugin.test.json）+ dev --no-watch
+# ---------------------------------------------------------------------------
+echo "== 7. plugin dev / test =="
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    # Git Bash 的 PATH 是 POSIX 形态（/c/...），Windows 子进程（cmd/node）解析不到；
+    # 本段在 Windows 上跳过，由 CI 的 Linux/macOS 作业严格覆盖。
+    echo "  SKIP Windows（Git Bash PATH 形态）；由 Linux/macOS CI 覆盖"
+    ;;
+  *)
+if ! command -v node >/dev/null 2>&1; then
+  echo "  SKIP 无 node（dev/test 需要 Node 插件入口）"
+else
+  "$ZILT" plugin new devplug --dir="$TMP/devplug" >/dev/null 2>&1
+  cat > "$TMP/devplug/zilt-plugin.test.json" <<'JSON'
+{"calls":[{"name":"hello","arguments":{"name":"zilt"},"expect":{"text":"Hello, zilt!"}}]}
+JSON
+  "$ZILT" plugin test "$TMP/devplug" >/dev/null 2>&1 && ok "plugin test 通过" || bad "plugin test"
+  # 期望值错误 → 必须 exit 1（负例）
+  cat > "$TMP/devplug/zilt-plugin.test.json" <<'JSON'
+{"calls":[{"name":"hello","arguments":{"name":"zilt"},"expect":{"text":"definitely-wrong"}}]}
+JSON
+  "$ZILT" plugin test "$TMP/devplug" >/dev/null 2>&1 && bad "plugin test 负例应失败" || ok "plugin test 负例 exit 1"
+  "$ZILT" plugin dev "$TMP/devplug" --no-watch --call 'hello={"name":"zilt"}' 2>&1 | grep -q "Hello, zilt!" \
+    && ok "plugin dev --call 回环" || bad "plugin dev --call"
+fi
+    ;;
+esac
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "plugin E2E: all passed"

@@ -28,6 +28,10 @@ pub const HBRUSH = ?*anyopaque;
 pub const HDC = ?*anyopaque;
 pub const HANDLE = *anyopaque;
 pub const INVALID_HANDLE_VALUE: HANDLE = @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
+/// v0.7.8：SetFilePointer 失败哨兵（0xFFFF_FFFF）。
+pub const INVALID_SET_FILE_POINTER: DWORD = 0xFFFF_FFFF;
+pub const FILE_BEGIN: DWORD = 0;
+pub const FILE_END: DWORD = 2;
 
 pub const LPCWSTR = [*:0]const u16;
 pub const LPWSTR = [*:0]u16;
@@ -625,6 +629,41 @@ pub extern "kernel32" fn SetFilePointer(hFile: HANDLE, lDistanceToMove: LONG, lp
 pub extern "user32" fn PostMessageW(hWnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) callconv(.c) BOOL;
 
 /// 读取整个文件（UTF-8 路径）。失败返回 null。
+/// v0.7.8：范围读（流式 fs 按 chunk 调用；读不到返回空串/ null 语义由调用方定）。
+pub fn readFileRangeAlloc(alloc: std.mem.Allocator, path_u8: []const u8, offset: u64, want: usize) ?[]u8 {
+    if (want == 0) return alloc.alloc(u8, 0) catch null;
+    const path_w = std.unicode.utf8ToUtf16LeAllocZ(alloc, path_u8) catch return null;
+    defer alloc.free(path_w);
+    const f = CreateFileW(path_w.ptr, GENERIC_READ, FILE_SHARE_READ | 0x2, null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null);
+    if (f == INVALID_HANDLE_VALUE) return null;
+    defer _ = CloseHandle(f);
+    var hi: LONG = @intCast((offset >> 32) & 0xFFFF_FFFF);
+    if (SetFilePointer(f, @intCast(offset & 0xFFFF_FFFF), &hi, FILE_BEGIN) == INVALID_SET_FILE_POINTER) {
+        return null;
+    }
+    const buf = alloc.alloc(u8, want) catch return null;
+    var total: usize = 0;
+    while (total < want) {
+        var got: DWORD = 0;
+        if (ReadFile(f, buf.ptr + total, @intCast(@min(want - total, @as(usize, 1 << 30))), &got, null) == 0 or got == 0) break;
+        total += got;
+    }
+    return buf[0..total];
+}
+
+/// v0.7.8：追加写（OPEN_ALWAYS + 定位到末尾；不截断已有内容）。
+pub fn appendFileAlloc(alloc: std.mem.Allocator, path_u8: []const u8, data: []const u8) bool {
+    const path_w = std.unicode.utf8ToUtf16LeAllocZ(alloc, path_u8) catch return false;
+    defer alloc.free(path_w);
+    const f = CreateFileW(path_w.ptr, GENERIC_WRITE, 0, null, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    defer _ = CloseHandle(f);
+    _ = SetFilePointer(f, 0, null, FILE_END);
+    var written: DWORD = 0;
+    if (data.len == 0) return true;
+    return WriteFile(f, data.ptr, @intCast(data.len), &written, null) != 0;
+}
+
 pub fn readFileAlloc(alloc: std.mem.Allocator, path_u8: []const u8) ?[]u8 {
     const path_w = std.unicode.utf8ToUtf16LeAllocZ(alloc, path_u8) catch return null;
     defer alloc.free(path_w);

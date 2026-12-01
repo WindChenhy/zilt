@@ -623,6 +623,13 @@ jobs:
       - name: Plugin lifecycle E2E
         run: bash scripts/linux/dev-plugin-e2e.sh
 
+      # v0.7.8-b：插件 TS 绑定门禁（schema → TS；tsc --strict 0 错）
+      - name: Plugin TS bindings (tsc --strict)
+        run: |
+          npm i -g typescript@5 --no-audit --no-fund
+          zig build gen
+          ZILT_REQUIRE_TSC=1 node scripts/check-plugin-ts.mjs
+
       - name: Packaging (deb / AppDir / squashfs / flatpak / rpm spec)
         run: |
           # v0.4.3 L3：发布产物自包含 WebKit（随包 AppImage；宿主 WebKit 不再必需）

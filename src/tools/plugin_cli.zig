@@ -24,6 +24,7 @@ const Io = std.Io;
 const plugin_manifest = @import("zilt").plugin_manifest;
 const lock_mod = @import("plugin_lock.zig");
 const registry_mod = @import("plugin_registry.zig");
+const plugin_dev = @import("plugin_dev.zig");
 
 const g_alloc = std.heap.page_allocator;
 
@@ -57,6 +58,8 @@ pub fn mainCmd(args: []const []u8) !u8 {
     if (eqlStr(u8, sub, "info")) return cmdInfo(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "logs")) return cmdLogs(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "status")) return cmdStatus(g_alloc, args[1..]);
+    if (eqlStr(u8, sub, "dev")) return cmdDev(g_alloc, args[1..]);
+    if (eqlStr(u8, sub, "test")) return cmdTest(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "--help") or eqlStr(u8, sub, "-h") or eqlStr(u8, sub, "help")) {
         printPluginHelp();
         return 0;
@@ -82,6 +85,8 @@ fn printPluginHelp() void {
         \\  plugin info <name> [--json]   查看 registry 条目（版本/权限）
         \\  plugin logs <name> [-f]       打印插件日志（日志目录由 app_id 解析）
         \\  plugin status [--json]        读宿主写出的插件状态快照
+        \\  plugin dev <dir> [--call n=json]  独立 MCP 宿主：握手/tools-list/调用 + 文件变更重握手
+        \\  plugin test <dir>             跑 zilt-plugin.test.json（calls + expect；失败 exit 1）
         \\
         \\registry 来源: ZILT_PLUGIN_REGISTRY（URL 或本地路径）；验签公钥:
         \\  ZILT_PLUGIN_REGISTRY_PUBKEY（hex/base64，配置后强制 registry.json.sig）
@@ -1411,6 +1416,74 @@ fn cmdLogs(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             offset = all.len;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// plugin dev / test（v0.7.8-c）
+// ---------------------------------------------------------------------------
+
+fn cmdDev(alloc: std.mem.Allocator, args: []const []u8) !u8 {
+    var dir: ?[]const u8 = null;
+    var call: ?[]const u8 = null;
+    var watch = true;
+    var json = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.startsWith(u8, a, "--call=")) {
+            call = a["--call=".len..];
+        } else if (eqlStr(u8, a, "--call")) {
+            i += 1;
+            if (i >= args.len) return 2;
+            call = args[i];
+        } else if (eqlStr(u8, a, "--no-watch")) {
+            watch = false;
+        } else if (eqlStr(u8, a, "--json")) {
+            json = true;
+        } else if (eqlStr(u8, a, "--help") or eqlStr(u8, a, "-h")) {
+            print("用法: zilt plugin dev <dir> [--call name=json] [--no-watch] [--json]\n", .{});
+            return 0;
+        } else if (std.mem.startsWith(u8, a, "-")) {
+            print("zilt plugin dev: 未知参数 '{s}'\n", .{a});
+            return 2;
+        } else if (dir == null) {
+            dir = a;
+        } else {
+            print("zilt plugin dev: 多余参数\n", .{});
+            return 2;
+        }
+    }
+    const d = dir orelse {
+        print("用法: zilt plugin dev <dir> [--call name=json] [--no-watch] [--json]\n", .{});
+        return 2;
+    };
+    return plugin_dev.runDev(alloc, d, call, watch, json);
+}
+
+fn cmdTest(alloc: std.mem.Allocator, args: []const []u8) !u8 {
+    var dir: ?[]const u8 = null;
+    var json = false;
+    for (args) |a| {
+        if (eqlStr(u8, a, "--json")) {
+            json = true;
+        } else if (eqlStr(u8, a, "--help") or eqlStr(u8, a, "-h")) {
+            print("用法: zilt plugin test <dir> [--json]（读 zilt-plugin.test.json；失败 exit 1）\n", .{});
+            return 0;
+        } else if (std.mem.startsWith(u8, a, "-")) {
+            print("zilt plugin test: 未知参数 '{s}'\n", .{a});
+            return 2;
+        } else if (dir == null) {
+            dir = a;
+        } else {
+            print("zilt plugin test: 多余参数\n", .{});
+            return 2;
+        }
+    }
+    const d = dir orelse {
+        print("用法: zilt plugin test <dir> [--json]\n", .{});
+        return 2;
+    };
+    return plugin_dev.runTest(alloc, d, json);
 }
 
 // ---------------------------------------------------------------------------

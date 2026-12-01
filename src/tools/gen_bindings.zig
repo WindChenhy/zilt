@@ -8,8 +8,12 @@ const std = @import("std");
 const Io = std.Io;
 const zilt = @import("zilt");
 const app = @import("app_config");
+const plugin_tsgen = @import("plugin_tsgen.zig");
 
 const OUTPUT_PATH = "frontend/bindings/zilt.ts";
+/// v0.7.8：插件绑定输出目录（`frontend/bindings/plugins/`）
+const PLUGIN_OUT_DIR = "frontend/bindings/plugins";
+const PLUGIN_SRC_DIR = "plugins";
 
 var g_threaded: Io.Threaded = undefined;
 var g_threaded_ready = false;
@@ -30,4 +34,22 @@ pub fn main() !void {
     }
     try Io.Dir.cwd().writeFile(toolIo(), .{ .sub_path = OUTPUT_PATH, .data = ts });
     std.debug.print("generated {s} ({d} bytes)\n", .{ OUTPUT_PATH, ts.len });
+
+    // v0.7.8-b：插件命令/事件 schema → TS 绑定（plugins/* → frontend/bindings/plugins/*）
+    const alloc = std.heap.page_allocator;
+    const out = plugin_tsgen.generate(alloc, toolIo(), PLUGIN_SRC_DIR) catch |e| {
+        std.debug.print("plugin bindings: skipped ({s})\n", .{@errorName(e)});
+        return;
+    };
+    _ = Io.Dir.cwd().createDirPathStatus(toolIo(), PLUGIN_OUT_DIR, .default_dir) catch {};
+    for (out.files) |f| {
+        const path = std.fmt.allocPrint(alloc, "{s}/{s}", .{ PLUGIN_OUT_DIR, f.name }) catch continue;
+        Io.Dir.cwd().writeFile(toolIo(), .{ .sub_path = path, .data = f.content }) catch |e| {
+            std.debug.print("write {s} failed: {s}\n", .{ path, @errorName(e) });
+            continue;
+        };
+    }
+    const index_path = std.fmt.allocPrint(alloc, "{s}/index.ts", .{PLUGIN_OUT_DIR}) catch return;
+    try Io.Dir.cwd().writeFile(toolIo(), .{ .sub_path = index_path, .data = out.index });
+    std.debug.print("generated {s} ({d} plugin module(s))\n", .{ PLUGIN_OUT_DIR, out.files.len });
 }

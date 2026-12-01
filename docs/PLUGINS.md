@@ -38,6 +38,39 @@ zilt add windchenhy/zilt-plugins   # owner/repo → github（也可本地路径 
 
 未知字段拒绝（防漂移）；`deny_commands` 与 `provides` 冲突 → 拒绝装载。
 
+**v0.7.8：命令/事件可带 schema**（数组元素既可以是字符串，也可以是对象）：
+
+```json
+"provides": {
+  "commands": [
+    "ping",
+    { "name": "echo",
+      "input":  { "type": "object", "properties": { "msg": { "type": "string" } }, "required": ["msg"] },
+      "output": { "type": "object", "properties": { "ok": { "type": "boolean" } } } }
+  ],
+  "events": [
+    "demoEvent",
+    { "name": "progress", "payload": { "type": "object", "properties": { "pct": { "type": "number" } } } }
+  ]
+}
+```
+
+- schema 只影响**类型生成**，不影响运行（宿主仍只按 `commands` 名单路由）。
+- 编辑器/对象里的未知键拒绝（防漂移）。
+- 支持的 JSON Schema 子集：`object/properties/required`、`string`、`number/integer`、
+  `boolean`、`array/items`、`enum`、`nullable`（→ `| null`）；其它关键字忽略。
+- `zig build gen` 生成 `frontend/bindings/plugins/<name>.ts` + `index.ts`；
+  无 schema 的命令退化成 `args: void` / `Promise<unknown>`，不阻塞。
+
+生成物示例：
+
+```ts
+export function echo(args: { msg: string }): Promise<{ ok?: boolean }> {
+  return ziltInvoke("demo.echo", args) as Promise<{ ok?: boolean }>;
+}
+export type EventName = | "demoEvent" | "progress";
+```
+
 ## 3. 行协议（MCP stdio 子集）
 
 一行一条 JSON-RPC（`\n` 分帧）。**每个响应必须单行**。
@@ -68,9 +101,9 @@ manifest glob → 大小/超时上限，全部在宿主侧校验。
 **这是协作式边界**：插件进程与宿主同用户权限，恶意插件可直接 syscall 绕过代理；
 真正的隔离需要 OS 级沙箱（v0.7.6 未包含，见 THREAT_MODEL R-8）。
 
-### 4.1 宿主代理协议（v0.7.6）
+### 4.1 宿主代理协议（v0.7.8：异步 + 取消 + 流式）
 
-插件在 MCP stdio 上**反向**发 JSON-RPC 请求（一行一条；宿主就地执行并回包）：
+插件在 MCP stdio 上**反向**发 JSON-RPC 请求（一行一条；宿主投递到 worker 池执行并回包）：
 
 ```
 → {"jsonrpc":"2.0","id":100,"method":"zilt/fs","params":{"op":"read","scope":"appData","path":"logs/x.txt"}}
@@ -85,6 +118,9 @@ manifest glob → 大小/超时上限，全部在宿主侧校验。
 | 项 | 说明 |
 |---|---|
 | `op` | `read` / `write` / `list` / `stat` |
+| `offset` / `len` | v0.7.8：读区间（`offset` 起始字节，`len` 上限）；流式读按块反复调用 |
+| `append` | v0.7.8：写追加（true 定位到文件末尾，而不是整文件覆盖）|
+| `stream` | v0.7.8：`true` → 读按 `proxy_chunk_bytes`（默认 64 KiB）逐块回调，最终结果只回 `{len,chunks}` |
 | `scope` | `appData` `appConfig` `appCache` `home` `desktop` `documents` `downloads` `pictures` `videos` `temp` `exe` |
 | 校验 | `isSafeRelative`（拒绝 `..`/绝对路径/盘符/冒号/NUL）→ `scope/path` 必须命中 `permissions.fs` 任一 glob（`*` 不跨段、`**` 跨段）|
 | 上限 | 读/写 32 MiB |
@@ -98,15 +134,43 @@ manifest glob → 大小/超时上限，全部在宿主侧校验。
 | `method` | GET / POST / PUT / PATCH / DELETE / HEAD |
 | 目标 | 仅 `http`/`https`；完整 URL 必须命中 `permissions.http` 任一 glob |
 | 上限 | 请求/响应体 8 MiB；超时 ≤ 15s；重定向关闭（3xx 原样返回）|
-| 返回 | `{status,body_b64,len}` |
+| 返回 | `{status,body_b64,len}`；`stream:true` → 先发 `zilt/proxy-chunk` 再回 `{status,len,chunks}` |
 | 错误 | `Unsupported` / `BadUrl` / `Blocked` / `TooLarge` / `Timeout` / `IoFailed` / `Unavailable` |
 
 错误帧统一为 `{"jsonrpc":"2.0","id":N,"error":{"code":-32010,"message":"<名称>"}}`。
 
-**v0.7.6 限制**：代理同步执行（http 期间占用插件 reader 线程，后续 MCP 响应顺延）；
-HTTP 不继承应用的系统代理/自定义证书配置；Linux/macOS 的响应体在下载完成后才做
-大小校验（内存峰值可能超过 8 MiB）。URL glob 是文本匹配：`https://host/*` 只匹配
-单段路径，跨路径请用 `https://host/**`。
+**v0.7.8 线程/并发**：reader 线程只解析帧；`zilt/fs`/`zilt/http` 投入**有界 worker 池**
+（每插件 4、全局 16）。队列满立即回 `Busy`，不再阻塞同插件的后续 MCP 响应。
+所有写插件 stdin 的响应/通知经同一把写锁，单行原子。
+
+**流式（opt-in）**：
+
+```json
+→ {"jsonrpc":"2.0","id":101,"method":"zilt/http","params":{"method":"GET","url":"https://api.example.com/big","stream":true}}
+← {"jsonrpc":"2.0","method":"zilt/proxy-chunk","params":{"id":101,"kind":"http","seq":0,"data_b64":"..."}}
+← {"jsonrpc":"2.0","id":101,"result":{"status":200,"len":123456,"chunks":2}}
+```
+
+`zilt/fs` 的 `stream:true` 走**范围读循环**（每次 `exec` 读一个 chunk）——大文件内存
+峰值 = chunk 大小；`zilt/http` 的 `stream:true` 在宿主侧切块（响应体仍受 8 MiB 上限，
+传输层逐块回调在 Windows 走 WinHTTP `on_chunk`，Linux/macOS 仍整体读取）。
+
+**取消**：
+
+```json
+→ {"jsonrpc":"2.0","method":"zilt/cancel","params":{"id":101}}
+```
+
+被取消的请求回 `Cancelled`。实现是**协作式**：排队中/执行前后检查取消标志；
+平台 HTTP 句柄级中止仍按同步语义（一次 `zilt/http` 最长 15s 后才观测到取消）。
+
+**错误名汇总**：`BadRequest` `UnknownOp` `UnknownScope` `PathEscape` `ScopeDenied`
+`ScopeUnavailable` `TooLarge` `NotFound` `IoFailed` `Blocked` `BadUrl` `Unsupported`
+`Unavailable` `Timeout` `MethodNotFound` + v0.7.8 的 **`Cancelled`** / **`Busy`**。
+
+**残留限制**：HTTP 不继承应用的系统代理/自定义证书配置；Linux/macOS 响应体在下载完成
+后才做大小校验（内存峰值可能略超 8 MiB）；URL glob 是文本匹配（`https://host/*` 只匹配
+单段路径，跨路径用 `/**`）。
 
 ### 4.2 事件面（v0.7.6）
 
@@ -149,6 +213,29 @@ const status = await window.zilt.plugins.status();
 // state: stopped | running | restarting | disabled
 await window.zilt.plugins.restart('demo');  // 仅 stopped/disabled 可恢复；true/false
 ```
+
+## 5.0 开发/测试回路（v0.7.8）
+
+```sh
+zilt plugin dev my-plugin                       # 独立 MCP 宿主：握手 + tools/list，watch 变更即重握手
+zilt plugin dev my-plugin --call 'hello={"name":"zilt"}' --no-watch
+zilt plugin test my-plugin                      # 跑 zilt-plugin.test.json；失败 exit 1（CI 可消费）
+```
+
+`zilt-plugin.test.json`：
+
+```json
+{
+  "calls": [
+    { "name": "hello", "arguments": { "name": "zilt" }, "expect": { "text": "Hello, zilt!" } },
+    { "name": "hostFs", "arguments": { "op": "stat", "scope": "appData", "path": "x" }, "expectError": "NotFound" }
+  ]
+}
+```
+
+- `expect.text` 比对 MCP 工具结果的 `content[0].text`（字符串精确匹配）。
+- `expectError` 比对 JSON-RPC `error.message`（即代理错误名，如 `NotFound`）。
+- 有请求超时（默认 20s，看门狗杀子进程），互不干扰。
 
 ## 5.1 分发与运维 CLI（v0.7.7）
 
