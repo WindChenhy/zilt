@@ -2783,7 +2783,7 @@ fn Backend(comptime config: Config) type {
             defer self.alloc.free(event_json);
             const payload = std.fmt.allocPrint(
                 self.alloc,
-                "{\"event\":{s},\"payload\":{s}}",
+                "{{\"event\":{s},\"payload\":{s}}}",
                 .{ event_json, payload_json },
             ) catch return;
             defer self.alloc.free(payload);
