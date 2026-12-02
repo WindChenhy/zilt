@@ -1,4 +1,4 @@
-# Zilt 插件开发指南（v0.7.7）
+# Zilt 插件开发指南（v0.8.0）
 
 > 进程外插件（ADR_v0.7_plugin_loading.md）：独立进程 + MCP stdio 行协议，语言无关。
 > 配套：`zilt plugin new`（脚手架）/ `add`（安装，写 lock）/ `list`/`update`/`remove`/`verify`
@@ -307,11 +307,39 @@ zilt plugin test my-plugin                      # 跑 zilt-plugin.test.json；�
 - registry 里的权限**不自动信任**：安装前打印权限摘要，非空权限需 `--yes`。
 - `checksum`（`sha256:<tree_hash>`）在落位前校验，不匹配即拒绝安装。
 
+## 6.1 沙箱（v0.8.0）
+
+`Config.plugin_sandbox` 三档（默认 `auto`，不破坏现有插件）：
+
+| 模式 | 语义 |
+|---|---|
+| `off` | legacy 协作模式（仅 ACL），等同 v0.7 |
+| `auto` | 平台尽力而为：资源限制 + **可用则** FS/网络隔离；缺依赖降级并记日志 |
+| `strict` | 必须完整隔离；平台能力不足 → 拒绝装载（`SandboxUnavailable`），插件状态转 `disabled` |
+
+manifest 可声明 `"sandbox": "required"`：在 `auto` 下按 `strict` 处理（作者要求强隔离）。
+
+| 平台 | auto 实际手段 | strict |
+|---|---|---|
+| Windows | **Job Object**：16 进程 / 512 MiB 进程内存 / 2 GiB Job 内存 / 随宿主退出 kill（`KILL_ON_JOB_CLOSE`） | **拒绝**（AppContainer 未实装；`SandboxUnavailable`）|
+| Linux | **bwrap**（存在时）：`--die-with-parent --new-session --unshare-pid --unshare-net` + `/usr` 等只读 + 插件目录读写 + `/tmp` `$HOME` 私有 tmpfs | bwrap 缺失则拒绝 |
+| macOS | **sandbox-exec**（SBPL）：`deny default` + 只读系统目录/插件目录 + `deny network*` | sandbox-exec 缺失则拒绝 |
+
+`plugins.status()` 的 `sandboxMode` = `cooperative` / `job` / `bwrap` / `sandbox-exec`（装载期即定，
+未启动的插件也如实上报）。
+
+**验收边界（诚实声明）**：
+- Windows `auto` 只有**资源限制**——文件/网络仍可直达；要阻断必须等 AppContainer（0.8.x）。
+- Linux `auto` 若 bwrap 存在，插件**直接**读写 scope 外文件、直接 socket 均被 OS 拒绝；
+  资源访问必须走 `zilt/fs`/`zilt/http`（stdio 不受影响）。
+- CI 的 Ubuntu runner 限制非特权 userns，bwrap 常不可用 → `sandboxMode=cooperative`，
+  E2E 断言按实际能力取值（不写死 bwrap）。
+
 ## 6. 已知边界
 
-- **代理是协作式边界**（THREAT_MODEL R-8）：插件与宿主同用户权限，恶意插件可绕过
-  `zilt/fs`/`zilt/http` 直接 syscall；OS 级沙箱是 v0.8.0 的范围（`sandboxMode` 目前恒
-  `cooperative`）
+- **代理仍是协作式边界**（THREAT_MODEL R-8）：v0.8.0 起 `auto` 档会尽力加一层 OS 限制
+  （见 §6.1），但只有 `strict` + 平台具备完整隔离时才阻断直接 syscall；`sandboxMode`
+  如实上报，不假装"已隔离"
 - **HTTP 同步执行**：一次 `zilt/http` 期间插件 reader 线程被占用（≤15s），同插件的
   后续 MCP 响应顺延；异步/流式留后续版本
 - **macOS**：非 MAS 变量已接入插件宿主（Windows/Linux/macOS 三平台）；MAS App Sandbox

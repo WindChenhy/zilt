@@ -243,7 +243,15 @@ pub const Options = struct {
     proxy_global: u32 = 16,
     /// v0.7.8：流式分块大小（fs 读；http 响应切块）
     proxy_chunk_bytes: usize = 64 * 1024,
+    /// v0.8.0：沙箱模式 + 本机可用隔离手段（后端 init 时 detect）
+    sandbox_mode: plugin_sandbox.Mode = .auto,
+    sandbox_available: plugin_sandbox.Kind = .cooperative,
+    /// v0.8.0：Job Object 模式在 spawn 后把子进程加入 Job（Windows 注入；失败即杀）
+    apply_job_fn: ?*const fn (user: ?*anyopaque, child_id: std.process.Child.Id) bool = null,
+    apply_job_user: ?*anyopaque = null,
 };
+
+const plugin_sandbox = @import("plugin_sandbox.zig");
 
 /// 子进程 PID（Windows 经 GetProcessId 转换；POSIX 的 Id 就是 pid）。
 fn childPid(id: ?std.process.Child.Id, hook: ?*const fn (std.process.Child.Id) u32) u32 {
@@ -559,12 +567,19 @@ pub const Host = struct {
     }
 
     fn newInstance(self: *Host, m: Manifest, root: []const u8, disabled: bool) !*Instance {
+        // v0.8.0：装载期就确定沙箱模式（未启动的插件在 status 里也如实上报）
+        const planned = plugin_sandbox.plan(self.opts.sandbox_mode, self.opts.sandbox_available, m.sandbox);
+        const mode_name: []const u8 = switch (planned) {
+            .run => |k| k.name(),
+            .refuse => "cooperative",
+        };
         try self.instances.append(self.alloc, .{
             .host = self,
             .manifest = m,
             .root = root,
             .disabled_reason = if (disabled) "" else null,
             .state = if (disabled) .disabled else .stopped,
+            .sandbox_mode = mode_name,
             .log = if (self.log_dir) |d| PluginLog.init(self.alloc, d, m.name, self.opts.log_max_bytes) else .{},
         });
         return &self.instances.items[self.instances.items.len - 1];
@@ -708,6 +723,29 @@ pub const Host = struct {
         // Node 脚本入口（.mjs/.js）→ {node, script} 直 spawn——**不要**经 cmd 批处理
         // 中继：cmd 会与 node 竞争消费 stdin（tools/list 帧被 cmd 吃掉实测）。
         // .cmd/.bat 批处理入口仍支持（cmd /c 包装），但 Node 插件约定直接给脚本。
+        // v0.8.0：沙箱决策（off/auto/strict × 平台能力 × manifest required）
+        const plan = plugin_sandbox.plan(self.opts.sandbox_mode, self.opts.sandbox_available, inst.manifest.sandbox);
+        const kind = switch (plan) {
+            .run => |k| k,
+            .refuse => |r| {
+                inst.sandbox_mode = "cooperative";
+                inst.disabled_reason = r.name();
+                inst.setError(r.detail());
+                inst.state = .disabled;
+                inst.logLine(std.fmt.allocPrint(self.alloc, "sandbox refused: {s} ({s})", .{ r.name(), r.detail() }) catch "sandbox refused");
+                self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc,
+                    "{{\"name\":{f},\"reason\":{f}}}", .{
+                        std.json.fmt(inst.manifest.name, .{}), std.json.fmt(r.name(), .{}),
+                    }) catch "{}");
+                self.writeState();
+                return error.SandboxUnavailable;
+            },
+        };
+        inst.sandbox_mode = kind.name();
+        if (self.opts.sandbox_mode == .auto and kind == .cooperative) {
+            inst.logLine("sandbox: auto → cooperative（平台无可用隔离手段，仅 ACL）");
+        }
+
         var spawn_argv: []const []const u8 = &.{entry_path};
         var cmd_wrap_buf: [512]u8 = undefined;
         if (@import("builtin").os.tag == .windows and
@@ -734,6 +772,20 @@ pub const Host = struct {
         };
 
         inst.child = child;
+        // v0.8.0：Job Object（Windows auto/strict）——加入失败即视为启动失败
+        if (kind == .job) {
+            const ok = if (self.opts.apply_job_fn) |f| f(self.opts.apply_job_user, child.id orelse {
+                child.kill(hostIo());
+                inst.state = .stopped;
+                return error.SpawnFailed;
+            }) else true;
+            if (!ok) {
+                inst.setError("job object assignment failed");
+                inst.logLine("job object assignment failed");
+                self.killInstance(inst);
+                return error.SpawnFailed;
+            }
+        }
         inst.running = true;
         inst.state = .running;
         inst.pid = childPid(child.id, self.opts.child_pid_fn);

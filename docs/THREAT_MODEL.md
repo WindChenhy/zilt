@@ -159,7 +159,7 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 | R-5 | AppImage 随包 WebKit 时沙箱取决于发行版构建（Ubuntu 无 bwrapinfo → WebKit 静默无沙箱） | L3 实测记录：E2E 显式探测 `SANDBOX_SUPPORT/SANDBOX_ACTIVE` | 高安全场景用发行版包（deb/rpm 走系统 WebKit 与其沙箱） |
 | R-6 | 单实例未配置 key 时参数明文转发 | opt-in 文档化：暴露深链/多实例面时必须配置 `single_instance_key` | doctor/README 提示 |
 | R-7 | 外部安全审计未做 | D-0.6.4：内部自查（本文 + 清单）；外审为弹性项（资金/协调） | 若进入更大规模分发再评估 |
-| R-8 | 插件宿主代理是**协作式边界**：插件进程与宿主同用户权限，可绕过 `zilt/fs`/`zilt/http` 直接 syscall | 明确声明（PLUGINS §4/§6），不得宣称"已隔离"；`plugins.status().sandboxMode` 恒报 `cooperative` | 只安装可信插件；OS 级沙箱是 v0.8.0 切片（Job Object / bwrap / sandbox-exec）；MAS 下不运行插件 |
+| R-8 | 插件宿主代理是**协作式边界**：插件进程与宿主同用户权限，可绕过 `zilt/fs`/`zilt/http` 直接 syscall | 明确声明（PLUGINS §4/§6.1），不得宣称"已隔离"；`sandboxMode` 如实上报 `cooperative`/`job`/`bwrap`/`sandbox-exec` | 只安装可信插件；v0.8.0 起 `auto` 尽力加 OS 限制（Windows Job Object 仅资源；Linux bwrap / macOS sandbox-exec 含 FS/网络隔离），`strict` 在能力不足时拒载；MAS 下不运行插件 |
 
 ## 6. 明确不设防（超范围声明）
 
@@ -170,6 +170,9 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 
 ## 7. 变更记录
 
+- 2026-12-02 v0.8.0：沙箱档位（off/auto/strict + manifest `sandbox: required`）；Windows Job Object、
+  Linux bwrap、macOS sandbox-exec 的降级/拒载规则与 `sandboxMode` 上报；R-8 更新为"auto 尽力而为、
+  strict 才阻断"，并显式记录 Windows strict 在 AppContainer 实装前不可用。
 - 2026-12-01 v0.7.7：B8 增补 T8.8（lockfile/verify 供应链完整性）、T8.9（registry 验签 +
   权限不自动信任 + checksum）、T8.10（崩溃监督退避/禁用）；R-8 补充 `sandboxMode` 如实上报。
 

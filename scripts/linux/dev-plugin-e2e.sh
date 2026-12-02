@@ -219,6 +219,31 @@ fi
     ;;
 esac
 
+# ---------------------------------------------------------------------------
+# 8) 沙箱模式上报（v0.8.0）：auto 下按平台能力如实报 bwrap/job/cooperative
+# ---------------------------------------------------------------------------
+echo "== 8. 沙箱模式 =="
+case "$(uname -s)" in
+  Linux*)
+    if command -v bwrap >/dev/null 2>&1; then expect_mode="bwrap"; else expect_mode="cooperative"; fi
+    ;;
+  Darwin*)
+    if [ -x /usr/bin/sandbox-exec ]; then expect_mode="sandbox-exec"; else expect_mode="cooperative"; fi
+    ;;
+  *) expect_mode="job" ;;
+esac
+if [ -n "${APP_DATA:-}" ] && [ -f "$APP_DATA/plugins/state.json" ]; then
+  # 上一段的 state.json 就是 auto 档产物（Config.plugin_sandbox 默认 auto）
+  actual=$(sed -n 's/.*"sandboxMode":"\([^"]*\)".*/\1/p' "$APP_DATA/plugins/state.json" | head -1)
+  if [ "$actual" = "$expect_mode" ] || { [ "$expect_mode" = "cooperative" ] && [ "$actual" = "cooperative" ]; }; then
+    ok "sandboxMode=$actual（期望 $expect_mode）"
+  else
+    bad "sandboxMode=$actual（期望 $expect_mode）"
+  fi
+else
+  echo "  SKIP 无状态快照"
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "plugin E2E: all passed"

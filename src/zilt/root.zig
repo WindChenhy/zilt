@@ -19,6 +19,8 @@ pub const pack_formats = @import("pack_formats.zig");
 pub const Config = @import("config.zig").Config;
 pub const plugin_manifest = @import("plugin_manifest.zig");
 pub const plugin_host = @import("plugin_host.zig");
+/// v0.8.0：插件沙箱策略（off/auto/strict）
+pub const plugin_sandbox = @import("plugin_sandbox.zig");
 pub const Asset = @import("config.zig").Asset;
 pub const Context = ipc.Context;
 pub const security = @import("security.zig");
@@ -91,6 +93,7 @@ test {
     // v0.7.0：插件 manifest（纯逻辑——解析/校验/ACL 装载层）+ 宿主协议纯逻辑
     _ = @import("plugin_manifest.zig");
     _ = @import("plugin_host.zig");
+    _ = @import("plugin_sandbox.zig");
     _ = @import("security.zig");
     _ = @import("asset_routes.zig");
     _ = @import("builtin.zig");

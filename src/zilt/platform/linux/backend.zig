@@ -153,6 +153,7 @@ const linux_sqlite = @import("sqlite.zig");
 const fs_watch_mod = @import("fs_watch.zig");
 const Config = @import("../../config.zig").Config;
 const plugin_host = @import("../../plugin_host.zig");
+const plugin_sandbox = @import("../../plugin_sandbox.zig");
 
 pub const platform_name = "linux";
 
@@ -831,6 +832,9 @@ pub fn run(comptime config: Config) !void {
             .exec_http_user = self,
             // v0.7.7：插件日志/状态快照落 <appData>（$XDG_DATA_HOME/<app_id>）
             .app_data_root = self.appDataRoot(),
+            // v0.8.0：沙箱（auto → bwrap 若存在，否则 cooperative）
+            .sandbox_mode = config.plugin_sandbox,
+            .sandbox_available = plugin_sandbox.detect(),
         } };
         host.loadAll();
         self.plugins = host;

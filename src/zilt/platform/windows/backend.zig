@@ -15,6 +15,7 @@ const iso_mod = @import("../../isolation.zig");
 const updater = @import("../../updater.zig");
 const Config = @import("../../config.zig").Config;
 const plugin_host = @import("../../plugin_host.zig");
+const plugin_sandbox = @import("../../plugin_sandbox.zig");
 const com = @import("com.zig");
 const win32 = @import("win32.zig");
 const wv2 = @import("webview2.zig");
@@ -219,6 +220,11 @@ pub fn run(comptime config: Config) !void {
             // v0.7.7：插件日志/状态快照落 <appData>（与 store/fs 同一数据根）
             .app_data_root = app_data.rootDirectory(alloc, config.data_dir, config.app_id) catch null,
             .child_pid_fn = B.pluginChildPid,
+            // v0.8.0：沙箱（auto → Job Object；strict 在 AppContainer 实装前拒载）
+            .sandbox_mode = config.plugin_sandbox,
+            .sandbox_available = plugin_sandbox.detect(),
+            .apply_job_fn = B.pluginApplyJob,
+            .apply_job_user = backend,
         } };
         host.loadAll();
         backend.plugins = host;
@@ -445,6 +451,10 @@ pub fn run(comptime config: Config) !void {
 
     backend.saveAllStates();
     if (backend.plugins) |h| h.deinit();
+    if (backend.plugin_job) |j| {
+        _ = win32.CloseHandle(j);
+        backend.plugin_job = null;
+    }
     backend.cleanup();
     if (backend.quit_code.load(.monotonic) != 0) return error.AppFailed;
 }
@@ -1453,6 +1463,8 @@ fn Backend(comptime config: Config) type {
         dev_proxy: ?[]const u8 = null,
         /// v0.7.0：进程外插件宿主（config.plugins 非空时装载）
         plugins: ?*plugin_host.Host = null,
+        /// v0.8.0：插件 Job Object（auto 档沙箱；KILL_ON_JOB_CLOSE 随宿主退出清理）
+        plugin_job: ?win32.HANDLE = null,
         proxy_threaded: ?*std.Io.Threaded = null, // 懒建，连接池复用
         proxy_client: ?*std.http.Client = null,
         /// 压缩资产惰性解压缓存（key = asset path；UI 线程独占访问，无需锁）
@@ -4925,6 +4937,32 @@ fn Backend(comptime config: Config) type {
                 return alloc.dupe(u8, if (ok) "true" else "false");
             }
             return error.UnknownPluginsAction;
+        }
+
+        /// v0.8.0：把插件子进程加入宿主 Job Object（内存/进程数上限 + 随宿主退出 kill）。
+        /// Job 懒创建一次；创建或加入失败 → 宿主视为启动失败（不静默降级）。
+        fn pluginApplyJob(user: ?*anyopaque, child_id: std.process.Child.Id) bool {
+            const self: *Self = @ptrCast(@alignCast(user orelse return false));
+            if (self.plugin_job == null) {
+                const job = win32.CreateJobObjectW(null, null) orelse return false;
+                var info = win32.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{};
+                info.BasicLimitInformation.LimitFlags =
+                    win32.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                    win32.JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION |
+                    win32.JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
+                    win32.JOB_OBJECT_LIMIT_PROCESS_MEMORY |
+                    win32.JOB_OBJECT_LIMIT_JOB_MEMORY;
+                // 单插件上限：16 个进程、512 MiB 进程内存、2 GiB Job 总内存
+                info.BasicLimitInformation.ActiveProcessLimit = 16;
+                info.ProcessMemoryLimit = 512 * 1024 * 1024;
+                info.JobMemoryLimit = 2 * 1024 * 1024 * 1024;
+                if (win32.SetInformationJobObject(job, win32.JobObjectExtendedLimitInformation, &info, @sizeOf(@TypeOf(info))) == 0) {
+                    _ = win32.CloseHandle(job);
+                    return false;
+                }
+                self.plugin_job = job;
+            }
+            return win32.AssignProcessToJobObject(self.plugin_job.?, child_id) != 0;
         }
 
         /// v0.7.7：Child.Id（Windows = HANDLE）→ 真实 PID（plugins.status 的 pid 字段）

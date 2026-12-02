@@ -2,8 +2,10 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.7.8**（插件运行时与类型——异步代理/取消/流式 + manifest schema 与 TS codegen +
-> plugin dev/test；2026-12-01，spec 见 [DESIGN_v0.7.7-v0.8.md](DESIGN_v0.7.7-v0.8.md) §2）。
+> 当前：**v0.8.0**（插件沙箱基础——off/auto/strict + Job Object / bwrap / sandbox-exec +
+> `sandboxMode` 如实上报；2026-12-02，spec 见 [DESIGN_v0.7.7-v0.8.md](DESIGN_v0.7.7-v0.8.md) §3.1）。
+> 上一版：**v0.7.8**（插件运行时与类型——异步代理/取消/流式 + manifest schema 与 TS codegen +
+> plugin dev/test；tag `v0.7.8` → `d77df87`，CI run **46685467688** 全绿）。
 > 上一版：**v0.7.7**（分发与运维——lockfile/树哈希 + list/update/remove/verify + registry v1 +
 > 崩溃监督/日志/状态；tag `v0.7.7` → `3083e8c`，CI run **46655244207** 全绿）。
 > 上一版：**v0.7.6**（插件安全收口 + macOS 宿主——`zilt/fs`/`zilt/http` 宿主代理 +
@@ -371,6 +373,7 @@ grep` 接不到（stdout 空）——与 doctor --json 初版同款问题 | doct
 | v0.7.3 | Windows 分发面 | `-Dtarget=aarch64-windows-gnu` 交叉构建 + ARM64 NSIS/zip（PE machine 断言）+ CI `windows-11-arm` 原生构建/单测；WebView2 供应四模式（download/embed/offline/skip，per-arch 安装器）；`deepLink.parsed` TS 类型化；H19 WebExtensions 探针（advisory）；`plugin add` 默认目录自动创建 |
 | v0.7.4 | macOS App Store | `ZILT_MAS=1`：Universal `.app` + App Sandbox entitlements（无 hardened JIT 例外）+ `productbuild` pkg（`ZILT_MAS_APP_IDENTITY` / `ZILT_MAS_INSTALLER_IDENTITY`）+ `ITSAppUsesNonExemptEncryption=false`；[MACOS_MAS.md](MACOS_MAS.md) 能力降级矩阵/提交清单；CI macOS arm64 产出未签名 pkg 工件 |
 | v0.7.5 | GTK3 加固 | 聚焦窗口销毁前迁移焦点（X 请求有序消解 focus revert 竞争）+ GDK error trap 包住 destroy/焦点链 XQueryTree；修复 v0.7.3 tag CI 的 `BadWindow` exit 133；WSL 20 轮 GTK3 smoke 压测无崩溃 |
+| v0.8.0 | 插件沙箱基础 | `Config.plugin_sandbox = off/auto/strict`（默认 auto）+ manifest `sandbox: optional/required`（auto 下 required 按 strict）；Windows Job Object（16 进程 / 512 MiB 进程 / 2 GiB Job / KILL_ON_JOB_CLOSE，GUI+headless）、Linux bwrap（`--die-with-parent --new-session --unshare-pid --unshare-net` + 只读系统目录 + 私有 tmpfs/HOME）、macOS sandbox-exec（SBPL deny default + deny network）；strict 能力不足拒载（`SandboxUnavailable` → disabled + 事件）；`sandboxMode` 装载期确定并在 status/state.json 如实上报；E2E 第 8 段按平台断言（不写死 bwrap） |
 | v0.7.8 | 插件运行时与类型 | 反向代理异步化（有界 worker 池：每插件 4 / 全局 16，超限 `Busy`，reader 线程不再被慢 HTTP 拖住）；`zilt/cancel`（协作式取消 → `Cancelled`）；流式 opt-in（`zilt/proxy-chunk`；fs 范围读循环内存有界、http 切块）；`zilt/fs` 增 `offset/len/append`（三平台 `readPositionalAll`/`writePositionalAll`/SetFilePointer）；manifest `provides.commands/events` 支持字符串或对象（schema 子集）；`zig build gen` 生成 `frontend/bindings/plugins/*.ts` + `index.ts`（确定性、`tsc --strict` 门禁）；`zilt plugin dev/test`（独立 MCP 宿主 + `zilt-plugin.test.json`，失败 exit 1）；CI 增 Plugin lifecycle E2E 第 7 段与 TS 绑定门禁 |
 | v0.7.7 | 插件分发与运维 | lockfile（`plugins.lock.json`：manifest/树 sha256 + 权限快照 + rev）与树哈希规范（`/` 分隔/字节序/排除 .git·node_modules/拒符号链接/`core.autocrlf=false`）；生命周期 CLI `list/update/remove/verify`（update 权限 diff 需 `--yes`、可回滚落位；remove 引用检查）；静态 registry v1（`search/info/add name[@ver]`、`ZILT_PLUGIN_REGISTRY` 覆盖、ed25519 detached 验签、checksum 落位前校验、权限不自动信任）；崩溃监督（1s/2s/4s 退避 + 5 分钟 3 次上限 → disabled + 三事件）；每插件日志 `<appData>/plugins/<name>.log`（4 MiB×3 轮转、stderr 前缀）+ 状态快照 `state.json` + `window.zilt.plugins.status()/restart()`；`plugin logs/status`；`dev-plugin-e2e.sh`（安装/篡改/升级/删除/registry/崩溃重启六段） |
 | v0.7.6 | 插件安全收口 + macOS 宿主 | 宿主代理 `zilt/fs`（scope/逃逸/manifest glob/32 MiB）+ `zilt/http`（http(s)/URL glob/8 MiB/15s/重定向关）；双向事件（`zilt/plugin-event` → JS `pluginEvent`；宿主事件按 `subscribes` 转发）；Windows/Linux/macOS 三平台接线（macOS smoke 插件回环 + hostFs 允许/拒绝）；插件 reader 支持 48 MiB 长行；PLUGINS/THREAT_MODEL B8 回填 |

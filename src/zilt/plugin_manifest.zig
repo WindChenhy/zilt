@@ -86,6 +86,8 @@ pub const Manifest = struct {
     /// 旧 manifest 的字符串条目 → input/output/payload 均为 null）
     command_specs: []const CommandSpec = &.{},
     event_specs: []const EventSpec = &.{},
+    /// v0.8.0：沙箱要求（optional 默认；required 在 auto 模式下按 strict 处理）
+    sandbox: @import("plugin_sandbox.zig").Requirement = .optional,
 
     /// 前端调用名（DESIGN §1.1：`plugin.method`）
     pub fn invokeName(self: Manifest, alloc: std.mem.Allocator, command: []const u8) ![]u8 {
@@ -96,7 +98,7 @@ pub const Manifest = struct {
 /// 未知字段集合（防漂移：新字段必须显式进解析器，否则 manifest 拒绝）。
 const known_fields = [_][]const u8{
     "name",          "version",   "description", "platforms", "entry",
-    "provides",      "subscribes", "permissions",
+    "provides",      "subscribes", "permissions", "sandbox",
 };
 
 /// 解析并校验。**alloc 必须是 arena**：parse 有意不回收 JSON 树（Manifest 中的
@@ -219,6 +221,13 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Manifest {
 
     const description = if (obj.get("description")) |dv| (if (dv == .string) dv.string else "") else "";
 
+    // v0.8.0：sandbox: "optional" | "required"（缺省 optional）
+    var sandbox: @import("plugin_sandbox.zig").Requirement = .optional;
+    if (obj.get("sandbox")) |sv| {
+        if (sv != .string) return error.InvalidJson;
+        sandbox = @import("plugin_sandbox.zig").Requirement.fromString(sv.string) orelse return error.InvalidJson;
+    }
+
     return .{
         .name = name,
         .version = version,
@@ -232,6 +241,7 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Manifest {
         .http_scopes = http_scopes,
         .command_specs = command_specs,
         .event_specs = event_specs,
+        .sandbox = sandbox,
     };
 }
 

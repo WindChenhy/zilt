@@ -113,6 +113,33 @@ fn headlessQuit(backend: *anyopaque, code: u8) void {
 
 /// v0.7.0：headless 插件宿主（模块级——ctx.backend 是 &dummy 哨兵，无法回取宿主）
 var g_plugin_host: ?*plugin_host_imp.Host = null;
+/// v0.8.0：插件 Job Object（与 GUI 后端同策略；KILL_ON_JOB_CLOSE 随进程退出清理）
+var g_plugin_job: ?win32.HANDLE = null;
+
+fn headlessApplyJob(_: ?*anyopaque, child_id: std.process.Child.Id) bool {
+    if (builtin.os.tag != .windows) return true; // 其它平台由 --die-with-parent 兜底
+    if (g_plugin_job == null) {
+        const job = win32.CreateJobObjectW(null, null) orelse return false;
+        var info = win32.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{};
+        info.BasicLimitInformation.LimitFlags =
+            win32.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+            win32.JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
+            win32.JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        info.BasicLimitInformation.ActiveProcessLimit = 16;
+        info.ProcessMemoryLimit = 512 * 1024 * 1024;
+        if (win32.SetInformationJobObject(job, win32.JobObjectExtendedLimitInformation, &info, @sizeOf(@TypeOf(info))) == 0) {
+            _ = win32.CloseHandle(job);
+            return false;
+        }
+        g_plugin_job = job;
+    }
+    return win32.AssignProcessToJobObject(g_plugin_job.?, child_id) != 0;
+}
+
+fn headlessChildPid(handle: std.process.Child.Id) u32 {
+    if (builtin.os.tag != .windows) return 0;
+    return @intCast(win32.GetProcessId(handle));
+}
 
 fn pluginRouteHeadless(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
     _ = backend_ptr;
@@ -130,6 +157,12 @@ pub fn run(comptime config: zilt.Config, alloc: std.mem.Allocator) !void {
             .deny_commands = config.security.deny_commands,
             // v0.7.7：日志/状态快照（headless 也有 appData：GUI 同款根）
             .app_data_root = headlessAppDataRoot(alloc, config.app_id),
+            // v0.8.0：沙箱（与 GUI 同策略；headless 也报告 sandboxMode）
+            .sandbox_mode = config.plugin_sandbox,
+            .sandbox_available = @import("../../plugin_sandbox.zig").detect(),
+            .apply_job_fn = headlessApplyJob,
+            .apply_job_user = null,
+            .child_pid_fn = headlessChildPid,
         } };
         host.loadAll();
         g_plugin_host = host;

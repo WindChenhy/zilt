@@ -27,6 +27,7 @@ const shell_mod = @import("../../shell.zig");
 const sysinfo_mod = @import("../../sysinfo.zig");
 const macos_sysinfo = @import("sysinfo.zig");
 const plugin_host = @import("../../plugin_host.zig");
+const plugin_sandbox = @import("../../plugin_sandbox.zig");
 const fs_api = @import("../../fs_api.zig");
 const builtin = @import("builtin");
 
@@ -2703,6 +2704,9 @@ fn Backend(comptime config: Config) type {
                 .exec_http_user = self,
                 // v0.7.7：插件日志/状态快照落 <appData>（~/Library/Application Support/<app_id>）
                 .app_data_root = self.appDataRoot(),
+                // v0.8.0：沙箱（auto → sandbox-exec 若存在，否则 cooperative）
+                .sandbox_mode = config.plugin_sandbox,
+                .sandbox_available = plugin_sandbox.detect(),
             } };
             host.loadAll();
             self.plugins = host;

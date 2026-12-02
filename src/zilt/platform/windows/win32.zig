@@ -366,6 +366,52 @@ pub extern "kernel32" fn GetModuleHandleW(lpModuleName: ?LPCWSTR) callconv(.c) H
 pub extern "kernel32" fn TerminateProcess(hProcess: HANDLE, uExitCode: u32) callconv(.c) BOOL;
 /// v0.7.7：插件状态里报真实 PID（HANDLE 不是 PID）。
 pub extern "kernel32" fn GetProcessId(hProcess: HANDLE) callconv(.c) DWORD;
+
+// ---------------------------------------------------------------------------
+// v0.8.0：Job Object（插件沙箱 auto 档：内存/进程数上限 + 随宿主退出 kill）
+// ---------------------------------------------------------------------------
+
+pub const JOBOBJECT_BASIC_LIMIT_INFORMATION = extern struct {
+    PerProcessUserTimeLimit: i64 = 0,
+    PerJobUserTimeLimit: i64 = 0,
+    LimitFlags: DWORD = 0,
+    MinimumWorkingSetSize: usize = 0,
+    MaximumWorkingSetSize: usize = 0,
+    ActiveProcessLimit: DWORD = 0,
+    Affinity: usize = 0,
+    PriorityClass: DWORD = 0,
+    SchedulingClass: DWORD = 0,
+};
+
+pub const IO_COUNTERS = extern struct {
+    ReadOperationCount: u64 = 0,
+    WriteOperationCount: u64 = 0,
+    OtherOperationCount: u64 = 0,
+    ReadTransferCount: u64 = 0,
+    WriteTransferCount: u64 = 0,
+    OtherTransferCount: u64 = 0,
+};
+
+pub const JOBOBJECT_EXTENDED_LIMIT_INFORMATION = extern struct {
+    BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION = .{},
+    IoInfo: IO_COUNTERS = .{},
+    ProcessMemoryLimit: usize = 0,
+    JobMemoryLimit: usize = 0,
+    PeakProcessMemoryUsed: usize = 0,
+    PeakJobMemoryUsed: usize = 0,
+};
+
+pub const JobObjectExtendedLimitInformation: DWORD = 9;
+pub const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: DWORD = 0x8;
+pub const JOB_OBJECT_LIMIT_PROCESS_MEMORY: DWORD = 0x100;
+pub const JOB_OBJECT_LIMIT_JOB_MEMORY: DWORD = 0x200;
+pub const JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION: DWORD = 0x400;
+pub const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x2000;
+
+pub extern "kernel32" fn CreateJobObjectW(lpJobAttributes: ?*anyopaque, lpName: ?[*:0]const u16) callconv(.c) ?HANDLE;
+pub extern "kernel32" fn AssignProcessToJobObject(hJob: HANDLE, hProcess: HANDLE) callconv(.c) BOOL;
+pub extern "kernel32" fn SetInformationJobObject(hJob: HANDLE, info_class: DWORD, lpInfo: *anyopaque, cb: DWORD) callconv(.c) BOOL;
+
 pub extern "kernel32" fn LoadLibraryExW(lpLibFileName: LPCWSTR, hFile: ?*anyopaque, dwFlags: DWORD) callconv(.c) HMODULE;
 pub extern "kernel32" fn LoadLibraryW(lpLibFileName: LPCWSTR) callconv(.c) HMODULE;
 pub const MAX_PATH_W: u32 = 260;
