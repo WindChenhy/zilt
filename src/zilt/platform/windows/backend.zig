@@ -16,6 +16,7 @@ const updater = @import("../../updater.zig");
 const Config = @import("../../config.zig").Config;
 const plugin_host = @import("../../plugin_host.zig");
 const plugin_sandbox = @import("../../plugin_sandbox.zig");
+const plugin_acl = @import("../../plugin_acl.zig");
 const com = @import("com.zig");
 const win32 = @import("win32.zig");
 const wv2 = @import("webview2.zig");
@@ -225,6 +226,7 @@ pub fn run(comptime config: Config) !void {
             .sandbox_available = plugin_sandbox.detect(),
             .apply_job_fn = B.pluginApplyJob,
             .apply_job_user = backend,
+            .permission_policy = config.plugin_permissions,
         } };
         host.loadAll();
         backend.plugins = host;
@@ -4927,16 +4929,51 @@ fn Backend(comptime config: Config) type {
         /// UI 线程回调内**不做**子进程管道 I/O（v0.3.6 SharedBuffer 同款教训——
         /// WebMessageReceived 回调里阻塞式 spawn/pipe 实测挂死）：marshal 到工作
         /// 线程执行，UI 线程仅阻塞等结果（JS 侧本就是 await 语义）。
-        /// v0.7.7：`__zilt.plugins` 转发到宿主（status → JSON 数组；restart → bool）。
-        fn pluginsApiDispatch(backend_ptr: *anyopaque, alloc: std.mem.Allocator, action: []const u8, name: ?[]const u8) anyerror![]u8 {
+        /// v0.7.7/v0.8.1：`__zilt.plugins` 转发到宿主（status/restart/permissions.*）。
+        fn pluginsApiDispatch(backend_ptr: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
             const h = self.plugins orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
             if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
+            if (std.mem.eql(u8, action, "permissions.list")) return h.aclJson(alloc);
+            var parsed = if (args_json) |j| std.json.parseFromSlice(std.json.Value, alloc, j, .{}) catch null else null;
+            defer if (parsed) |*p| p.deinit();
+            const obj = if (parsed) |p| (if (p.value == .object) p.value.object else null) else null;
             if (std.mem.eql(u8, action, "restart")) {
-                const ok = if (name) |n| h.restart(n) else false;
+                const ok = if (obj) |o| (if (o.get("name")) |v| (if (v == .string) h.restart(v.string) else false) else false) else false;
                 return alloc.dupe(u8, if (ok) "true" else "false");
             }
+            if (std.mem.eql(u8, action, "permissions.respond")) {
+                const id = numField(obj, "id") orelse 0;
+                const allow = boolField(obj, "allow");
+                const remember = boolField(obj, "remember");
+                return alloc.dupe(u8, if (h.respondPermission(id, allow, remember)) "true" else "false");
+            }
+            if (std.mem.eql(u8, action, "permissions.grant") or std.mem.eql(u8, action, "permissions.revoke")) {
+                const plugin = strField(obj, "plugin") orelse return alloc.dupe(u8, "false");
+                const kind = plugin_acl.Kind.fromString(strField(obj, "kind") orelse "") orelse return alloc.dupe(u8, "false");
+                const pattern = strField(obj, "pattern") orelse return alloc.dupe(u8, "false");
+                if (std.mem.eql(u8, action, "permissions.grant")) h.applyGrant(plugin, kind, pattern) else h.revokeGrant(plugin, kind, pattern);
+                return h.aclJson(alloc);
+            }
             return error.UnknownPluginsAction;
+        }
+
+        fn strField(o: ?std.json.ObjectMap, key: []const u8) ?[]const u8 {
+            const om = o orelse return null;
+            const v = om.get(key) orelse return null;
+            return if (v == .string) v.string else null;
+        }
+
+        fn numField(o: ?std.json.ObjectMap, key: []const u8) ?u32 {
+            const om = o orelse return null;
+            const v = om.get(key) orelse return null;
+            return if (v == .integer and v.integer >= 0) @intCast(v.integer) else null;
+        }
+
+        fn boolField(o: ?std.json.ObjectMap, key: []const u8) bool {
+            const om = o orelse return false;
+            const v = om.get(key) orelse return false;
+            return v == .bool and v.bool;
         }
 
         /// v0.8.0：把插件子进程加入宿主 Job Object（内存/进程数上限 + 随宿主退出 kill）。

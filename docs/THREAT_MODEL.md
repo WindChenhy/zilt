@@ -170,6 +170,9 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 
 ## 7. 变更记录
 
+- 2026-12-02 v0.8.1：运行时权限（allow/prompt/deny + `plugin-acl.json` 持久化 + remember/revoke）；
+  prompt 30s 超时拒绝；无 UI（headless）按策略兜底（`ZILT_PLUGIN_PERMISSIONS`）。T8.2/T8.3 的
+  "manifest glob 命中即放行"升级为"manifest glob × 运行时策略/授权"两级。
 - 2026-12-02 v0.8.0：沙箱档位（off/auto/strict + manifest `sandbox: required`）；Windows Job Object、
   Linux bwrap、macOS sandbox-exec 的降级/拒载规则与 `sandboxMode` 上报；R-8 更新为"auto 尽力而为、
   strict 才阻断"，并显式记录 Windows strict 在 AppContainer 实装前不可用。

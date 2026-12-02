@@ -127,6 +127,9 @@ pub const ProxyCtx = struct {
     /// 分块回调（`stream:true` 时按块回调；data_b64 为该块 base64）
     chunk_fn: ?*const fn (user: ?*anyopaque, id: u32, kind: []const u8, seq: u32, data_b64: []const u8) void = null,
     chunk_user: ?*anyopaque = null,
+    /// v0.8.1：运行时授权钩子（null = 只按 manifest 放行，v0.7 行为）
+    authorize: ?*const fn (user: ?*anyopaque, kind: plugin_acl.Kind, resource: []const u8) bool = null,
+    auth_user: ?*anyopaque = null,
 
     fn cancelled(self: ProxyCtx) bool {
         const c = self.cancel orelse return false;
@@ -249,9 +252,15 @@ pub const Options = struct {
     /// v0.8.0：Job Object 模式在 spawn 后把子进程加入 Job（Windows 注入；失败即杀）
     apply_job_fn: ?*const fn (user: ?*anyopaque, child_id: std.process.Child.Id) bool = null,
     apply_job_user: ?*anyopaque = null,
+    /// v0.8.1：运行时权限策略（allow/prompt/deny）+ 持久化 ACL 路径
+    permission_policy: plugin_acl.Policy = .allow,
+    acl_path: ?[]const u8 = null,
+    /// prompt 等待前端的超时（超时按拒绝处理）
+    prompt_timeout_ms: u32 = 30_000,
 };
 
 const plugin_sandbox = @import("plugin_sandbox.zig");
+const plugin_acl = @import("plugin_acl.zig");
 
 /// 子进程 PID（Windows 经 GetProcessId 转换；POSIX 的 Id 就是 pid）。
 fn childPid(id: ?std.process.Child.Id, hook: ?*const fn (std.process.Child.Id) u32) u32 {
@@ -264,7 +273,19 @@ fn childPid(id: ?std.process.Child.Id, hook: ?*const fn (std.process.Child.Id) u
 }
 
 
+/// 行队列上限（与 prompt 挂起表无关）
+const LINE_QUEUE_MAX = 8;
+
+/// v0.8.1：prompt 挂起项（0=等待 1=允许 2=允许并记住 -1=拒绝）。
 const PENDING_MAX = 8;
+const PendingGrant = struct {
+    used: bool = false,
+    id: u32 = 0,
+    decision: std.atomic.Value(i8) = .init(0),
+    plugin: []const u8 = "",
+    kind: plugin_acl.Kind = .fs,
+    resource: []const u8 = "",
+};
 
 /// v0.7.8：取消槽（固定数组，指针稳定——worker 持 `*atomic.Value(bool)`）。
 const CancelSlot = struct {
@@ -408,7 +429,7 @@ const Instance = struct {
     fn queueLine(self: *Instance, line: []u8) void {
         spinLock(&self.lines_lock);
         defer spinUnlock(&self.lines_lock);
-        if (self.lines.items.len >= PENDING_MAX) {
+        if (self.lines.items.len >= LINE_QUEUE_MAX) {
             // 队列满：丢弃最旧（防失控插件撑爆内存）
             const oldest = self.lines.orderedRemove(0);
             std.heap.page_allocator.free(oldest);
@@ -448,6 +469,11 @@ pub const Host = struct {
     proxy_total: std.atomic.Value(u32) = .init(0),
     cancel_lock: std.atomic.Value(bool) = .init(false),
     cancel_slots: [CANCEL_SLOTS]CancelSlot = @splat(.{}),
+    /// v0.8.1：运行时授权（持久化 ACL + prompt 挂起表）
+    acl: plugin_acl.Acl = .{},
+    acl_lock: std.atomic.Value(bool) = .init(false),
+    pending_ids: std.atomic.Value(u32) = .init(1000),
+    pending: [PENDING_MAX]PendingGrant = @splat(.{}),
 
     /// 装载全部来源（只做 manifest 读取 + 校验 + deny，不 spawn）。
     /// 每来源独立 arena：拒绝装载即整段释放。
@@ -459,14 +485,143 @@ pub const Host = struct {
                 Io.Dir.cwd().createDirPath(hostIo(), d) catch {};
                 self.state_path = std.fmt.allocPrint(self.alloc, "{s}/state.json", .{d}) catch null;
             }
+            // v0.8.1：持久化 ACL 默认与 appData 同级（`<appData>/plugin-acl.json`）
+            if (self.opts.acl_path == null) {
+                self.opts.acl_path = std.fmt.allocPrint(self.alloc, "{s}/plugin-acl.json", .{root}) catch null;
+            }
         }
         for (self.opts.sources) |src| {
             self.loadOne(src.path) catch |e| {
                 log.print("[plugin] '{s}' load failed: {s}", .{ src.path, @errorName(e) });
             };
         }
+        self.loadAcl();
         self.loaded = true;
         self.writeState();
+    }
+
+    /// v0.8.1：加载 `<appData>/plugin-acl.json`；策略可被 `ZILT_PLUGIN_PERMISSIONS` 覆盖
+    /// （allow/prompt/deny）——headless/CI 无 UI 时的兜底。
+    fn loadAcl(self: *Host) void {
+        if (getEnvAlloc(self.alloc, "ZILT_PLUGIN_PERMISSIONS")) |v| {
+            if (plugin_acl.Policy.fromString(v)) |p| self.opts.permission_policy = p;
+        }
+        const path = self.opts.acl_path orelse return;
+        const text = Io.Dir.cwd().readFileAlloc(hostIo(), path, self.alloc, .limited(1 << 20)) catch return;
+        self.acl = plugin_acl.parse(self.alloc, text) catch .{};
+    }
+
+    fn persistAcl(self: *Host) void {
+        const path = self.opts.acl_path orelse return;
+        const text = plugin_acl.render(self.alloc, self.acl) catch return;
+        const tmp = std.fmt.allocPrint(self.alloc, "{s}.tmp", .{path}) catch return;
+        const io = hostIo();
+        if (std.fs.path.dirname(path)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
+        Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = text }) catch return;
+        Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), path, io) catch {
+            Io.Dir.cwd().deleteFile(io, tmp) catch {};
+        };
+    }
+
+    // ---- v0.8.1：运行时授权 ----
+
+    /// 代理执行前的授权判定（manifest scope 已通过后的第二层）。
+    fn authorize(self: *Host, inst: *Instance, kind: plugin_acl.Kind, resource: []const u8) bool {
+        const pol = self.opts.permission_policy;
+        if (pol == .allow) return true;
+        if (self.aclAllows(inst.manifest.name, kind, resource)) return true;
+        if (pol == .deny) {
+            inst.logLine(std.fmt.allocPrint(self.alloc, "permission denied (policy=deny): {s} {s}", .{ kind.name(), resource }) catch "permission denied");
+            return false;
+        }
+        // prompt：挂起等前端；无 UI（无 emit 通道）时按策略兜底拒绝
+        const slot = self.newPending(inst, kind, resource) orelse return false;
+        self.emitHostEvent("pluginPermissionRequest", std.fmt.allocPrint(self.alloc,
+            "{{\"id\":{d},\"plugin\":{f},\"kind\":{f},\"resource\":{f}}}", .{
+                slot.id,
+                std.json.fmt(inst.manifest.name, .{}),
+                std.json.fmt(kind.name(), .{}),
+                std.json.fmt(resource, .{}),
+            }) catch "{}");
+        inst.logLine(std.fmt.allocPrint(self.alloc, "permission prompt raised: {s} {s}", .{ kind.name(), resource }) catch "prompt");
+
+        const deadline = nowMs() + @as(i64, self.opts.prompt_timeout_ms);
+        while (nowMs() < deadline) {
+            const d = slot.decision.load(.acquire);
+            if (d != 0) {
+                const allow = d > 0;
+                if (d == 2) self.applyGrant(inst.manifest.name, kind, resource);
+                slot.used = false;
+                inst.logLine(if (allow) "permission granted by user" else "permission denied by user");
+                return allow;
+            }
+            hostIo().sleep(.fromMilliseconds(25), .awake) catch {};
+        }
+        slot.used = false;
+        inst.logLine("permission prompt timeout → ScopeDenied");
+        return false;
+    }
+
+    fn newPending(self: *Host, inst: *Instance, kind: plugin_acl.Kind, resource: []const u8) ?*PendingGrant {
+        spinLock(&self.acl_lock);
+        defer spinUnlock(&self.acl_lock);
+        for (&self.pending) |*p| {
+            if (!p.used) {
+                p.used = true;
+                p.id = self.pending_ids.fetchAdd(1, .acq_rel);
+                p.decision.store(0, .release);
+                p.plugin = inst.manifest.name;
+                p.kind = kind;
+                p.resource = self.alloc.dupe(u8, resource) catch "";
+                return p;
+            }
+        }
+        return null;
+    }
+
+    /// 前端响应：`plugins.permissions.respond(id, allow, {remember})`
+    pub fn respondPermission(self: *Host, id: u32, allow: bool, remember: bool) bool {
+        spinLock(&self.acl_lock);
+        defer spinUnlock(&self.acl_lock);
+        for (&self.pending) |*p| {
+            if (p.used and p.id == id) {
+                p.decision.store(if (!allow) -1 else if (remember) 2 else 1, .release);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn aclAllows(self: *Host, plugin: []const u8, kind: plugin_acl.Kind, resource: []const u8) bool {
+        spinLock(&self.acl_lock);
+        defer spinUnlock(&self.acl_lock);
+        return plugin_acl.allows(self.acl, plugin, kind, resource);
+    }
+
+    /// 持久化授权（remember / 显式 grant）：按资源收敛到 glob 粒度。
+    pub fn applyGrant(self: *Host, plugin: []const u8, kind: plugin_acl.Kind, resource: []const u8) void {
+        const pattern = plugin_acl.suggestPattern(self.alloc, kind, resource) catch resource;
+        spinLock(&self.acl_lock);
+        self.acl = plugin_acl.grant(self.alloc, self.acl, .{ .plugin = plugin, .kind = kind, .pattern = pattern }) catch self.acl;
+        spinUnlock(&self.acl_lock);
+        self.persistAcl();
+    }
+
+    pub fn revokeGrant(self: *Host, plugin: []const u8, kind: plugin_acl.Kind, pattern: []const u8) void {
+        spinLock(&self.acl_lock);
+        self.acl = plugin_acl.revoke(self.alloc, self.acl, .{ .plugin = plugin, .kind = kind, .pattern = pattern }) catch self.acl;
+        spinUnlock(&self.acl_lock);
+        self.persistAcl();
+    }
+
+    pub fn aclJson(self: *Host, alloc: std.mem.Allocator) ![]u8 {
+        spinLock(&self.acl_lock);
+        defer spinUnlock(&self.acl_lock);
+        return plugin_acl.render(alloc, self.acl);
+    }
+
+    pub fn policy(self: *Host) plugin_acl.Policy {
+        return self.opts.permission_policy;
     }
 
     fn loadOne(self: *Host, root: []const u8) !void {
@@ -1251,11 +1406,20 @@ pub const Host = struct {
             .cancel = cancel,
             .chunk_fn = emitProxyChunk,
             .chunk_user = inst,
+            .authorize = hostAuthorizeHook,
+            .auth_user = inst,
         }, line) orelse return;
         defer std.heap.page_allocator.free(resp);
         host.writeLine(inst, resp) catch |e| {
             inst.logLine(std.fmt.allocPrint(std.heap.page_allocator, "proxy response write failed: {s}", .{@errorName(e)}) catch "proxy write failed");
         };
+    }
+
+    /// v0.8.1：ProxyCtx 的授权回调（policy=allow 时零成本直通）。
+    fn hostAuthorizeHook(user: ?*anyopaque, kind: plugin_acl.Kind, resource: []const u8) bool {
+        const inst: *Instance = @ptrCast(@alignCast(user orelse return false));
+        if (inst.host.opts.permission_policy == .allow) return true;
+        return inst.host.authorize(inst, kind, resource);
     }
 
     /// `zilt/proxy-chunk` 通知（流式）——worker 线程直接写插件 stdin（写锁串行）。
@@ -1529,6 +1693,10 @@ fn buildFsResponse(
         }
     }
     if (!allowed) return errorLine(alloc, id, "ScopeDenied");
+    // v0.8.1：运行时授权（policy=allow 时直通；prompt/deny 见 Host.authorize）
+    if (ctx.authorize) |f| {
+        if (!f(ctx.auth_user, .fs, resource)) return errorLine(alloc, id, "ScopeDenied");
+    }
 
     var data: []const u8 = "";
     if (op == .write) {
@@ -1701,6 +1869,9 @@ fn buildHttpResponse(
         }
     }
     if (!allowed) return errorLine(alloc, id, "Blocked");
+    if (ctx.authorize) |f| {
+        if (!f(ctx.auth_user, .http, url)) return errorLine(alloc, id, "ScopeDenied");
+    }
 
     var headers: std.ArrayListUnmanaged(HttpHeader) = .empty;
     var header_bytes: usize = 0;
@@ -1911,6 +2082,19 @@ fn isoNow(alloc: std.mem.Allocator) []const u8 {
     return std.fmt.allocPrint(alloc, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
         yd.year, md.month.numeric(), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
     }) catch "";
+}
+
+/// v0.8.1：读环境变量（Windows 经 win32；POSIX 走 std.c）——headless/CI 的策略覆盖。
+fn getEnvAlloc(alloc: std.mem.Allocator, name: []const u8) ?[]const u8 {
+    if (comptime @import("builtin").os.tag == .windows) {
+        const w = @import("platform/windows/win32.zig");
+        return w.getEnvUtf8(alloc, name);
+    }
+    const name_z = alloc.allocSentinel(u8, name.len, 0) catch return null;
+    defer alloc.free(name_z);
+    @memcpy(name_z[0..name.len], name);
+    const v = std.c.getenv(name_z.ptr) orelse return null;
+    return alloc.dupe(u8, std.mem.span(v)) catch null;
 }
 
 fn nowMs() i64 {

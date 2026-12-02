@@ -372,8 +372,9 @@ pub const Context = struct {
     /// v0.7.0：进程外插件路由钩子（plugin_host.Host.invoke）。dispatch 未命中
     /// 应用命令时调用；返回 null = 非插件方法（继续 UnknownCommand 路径）。
     plugin_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 = null,
-    /// v0.7.7：插件运行时 API（`__zilt.plugins`：status/restart）。返回 allocator 分配的 JSON。
-    plugins_key_fn: ?*const fn (backend: *anyopaque, alloc: std.mem.Allocator, action: []const u8, name: ?[]const u8) anyerror![]u8 = null,
+    /// v0.7.7/v0.8.1：插件运行时 API（`__zilt.plugins`：status/restart/permissions.*）。
+    /// args_json 为动作参数对象（可能为 null）。返回 allocator 分配的 JSON。
+    plugins_key_fn: ?*const fn (backend: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 = null,
     /// v0.3.6：SharedBuffer 二进制通道（Zig→JS；ICoreWebView2_17::
     /// PostSharedBufferToScript）。additional_json 为 JS 侧
     /// `sharedbufferreceived` 事件 additionalData 的 JSON（如 {"rid":N}）。
@@ -1792,6 +1793,19 @@ const runtime_js_head =
     \\    plugins: {
     \\      status: () => builtin('__zilt.plugins', { action: 'status' }),
     \\      restart: (name) => builtin('__zilt.plugins', { action: 'restart', name }),
+    \\      // v0.8.1：运行时权限（prompt 响应 / 查看 / 授权 / 撤销；持久化在 <appData>/plugin-acl.json）
+    \\      permissions: {
+    \\        list: () => builtin('__zilt.plugins', { action: 'permissions.list' }),
+    \\        respond: (id, allow, opts) => builtin('__zilt.plugins', {
+    \\          action: 'permissions.respond', id, allow: !!allow, remember: !!(opts && opts.remember),
+    \\        }),
+    \\        grant: (plugin, kind, pattern) => builtin('__zilt.plugins', {
+    \\          action: 'permissions.grant', plugin, kind, pattern,
+    \\        }),
+    \\        revoke: (plugin, kind, pattern) => builtin('__zilt.plugins', {
+    \\          action: 'permissions.revoke', plugin, kind, pattern,
+    \\        }),
+    \\      },
     \\    },
     \\    // v0.1.16: 应用服务（只查询状态 + 触发 start/stop；方法调用请用 commands）
     \\    services: {

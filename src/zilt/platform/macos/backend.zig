@@ -28,6 +28,7 @@ const sysinfo_mod = @import("../../sysinfo.zig");
 const macos_sysinfo = @import("sysinfo.zig");
 const plugin_host = @import("../../plugin_host.zig");
 const plugin_sandbox = @import("../../plugin_sandbox.zig");
+const plugin_acl = @import("../../plugin_acl.zig");
 const fs_api = @import("../../fs_api.zig");
 const builtin = @import("builtin");
 
@@ -2707,6 +2708,7 @@ fn Backend(comptime config: Config) type {
                 // v0.8.0：沙箱（auto → sandbox-exec 若存在，否则 cooperative）
                 .sandbox_mode = config.plugin_sandbox,
                 .sandbox_available = plugin_sandbox.detect(),
+            .permission_policy = config.plugin_permissions,
             } };
             host.loadAll();
             self.plugins = host;
@@ -2727,17 +2729,52 @@ fn Backend(comptime config: Config) type {
             return h.invoke(alloc, method, args_json);
         }
 
-        /// v0.7.7：`__zilt.plugins` 转发到宿主。
-        fn pluginsApiEntry(backend: *anyopaque, alloc: std.mem.Allocator, action: []const u8, name: ?[]const u8) anyerror![]u8 {
-            const self: *Self = @ptrCast(@alignCast(backend));
+        /// v0.7.7/v0.8.1：`__zilt.plugins` 转发到宿主（status/restart/permissions.*）。
+        fn pluginsApiEntry(backend_ptr: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 {{
+            const self: *Self = @ptrCast(@alignCast(backend_ptr));
             const h = self.plugins orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
             if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
-            if (std.mem.eql(u8, action, "restart")) {
-                const ok = if (name) |n| h.restart(n) else false;
+            if (std.mem.eql(u8, action, "permissions.list")) return h.aclJson(alloc);
+            var parsed = if (args_json) |j| std.json.parseFromSlice(std.json.Value, alloc, j, .{{}}) catch null else null;
+            defer if (parsed) |*p| p.deinit();
+            const obj: ?std.json.ObjectMap = if (parsed) |p| (if (p.value == .object) p.value.object else null) else null;
+            if (std.mem.eql(u8, action, "restart")) {{
+                const ok = if (obj) |o| (if (o.get("name")) |v| (if (v == .string) h.restart(v.string) else false) else false) else false;
                 return alloc.dupe(u8, if (ok) "true" else "false");
-            }
+            }}
+            if (std.mem.eql(u8, action, "permissions.respond")) {{
+                const id = numField(obj, "id") orelse 0;
+                const allow = boolField(obj, "allow");
+                const remember = boolField(obj, "remember");
+                return alloc.dupe(u8, if (h.respondPermission(id, allow, remember)) "true" else "false");
+            }}
+            if (std.mem.eql(u8, action, "permissions.grant") or std.mem.eql(u8, action, "permissions.revoke")) {{
+                const plugin = strField(obj, "plugin") orelse return alloc.dupe(u8, "false");
+                const kind = plugin_acl.Kind.fromString(strField(obj, "kind") orelse "") orelse return alloc.dupe(u8, "false");
+                const pattern = strField(obj, "pattern") orelse return alloc.dupe(u8, "false");
+                if (std.mem.eql(u8, action, "permissions.grant")) h.applyGrant(plugin, kind, pattern) else h.revokeGrant(plugin, kind, pattern);
+                return h.aclJson(alloc);
+            }}
             return error.UnknownPluginsAction;
-        }
+        }}
+
+        fn strField(o: ?std.json.ObjectMap, key: []const u8) ?[]const u8 {{
+            const om = o orelse return null;
+            const v = om.get(key) orelse return null;
+            return if (v == .string) v.string else null;
+        }}
+
+        fn numField(o: ?std.json.ObjectMap, key: []const u8) ?u32 {{
+            const om = o orelse return null;
+            const v = om.get(key) orelse return null;
+            return if (v == .integer and v.integer >= 0) @intCast(v.integer) else null;
+        }}
+
+        fn boolField(o: ?std.json.ObjectMap, key: []const u8) bool {{
+            const om = o orelse return false;
+            const v = om.get(key) orelse return false;
+            return v == .bool and v.bool;
+        }}
 
         /// 插件事件（reader 线程）→ JS `pluginEvent`（{event,payload}；deliver 内部转主线程）。
         fn pluginEmitEvent(user: ?*anyopaque, event_name: []const u8, payload_json: []const u8) void {

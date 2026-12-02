@@ -1,4 +1,4 @@
-# Zilt 插件开发指南（v0.8.0）
+# Zilt 插件开发指南（v0.8.1）
 
 > 进程外插件（ADR_v0.7_plugin_loading.md）：独立进程 + MCP stdio 行协议，语言无关。
 > 配套：`zilt plugin new`（脚手架）/ `add`（安装，写 lock）/ `list`/`update`/`remove`/`verify`
@@ -334,6 +334,38 @@ manifest 可声明 `"sandbox": "required"`：在 `auto` 下按 `strict` 处理�
   资源访问必须走 `zilt/fs`/`zilt/http`（stdio 不受影响）。
 - CI 的 Ubuntu runner 限制非特权 userns，bwrap 常不可用 → `sandboxMode=cooperative`，
   E2E 断言按实际能力取值（不写死 bwrap）。
+
+## 6.2 运行时权限（v0.8.1）
+
+`Config.plugin_permissions`（默认 `allow`，保持 v0.7 行为；**第三方插件建议 `prompt`**）：
+
+| 策略 | 行为 |
+|---|---|
+| `allow` | manifest scope 命中即放行（v0.7 语义）|
+| `prompt` | 未命中持久化/会话授权 → 发 `pluginEvent{event:"pluginPermissionRequest"}`，**30s 超时按拒绝** |
+| `deny` | 只允许已持久化/会话授权的资源 |
+
+环境变量 `ZILT_PLUGIN_PERMISSIONS=allow|prompt|deny` 覆盖策略（headless / CI 无 UI 时兜底）。
+
+前端交互：
+
+```js
+window.zilt.on('pluginEvent', async (p) => {
+  if (p.event !== 'pluginPermissionRequest') return;
+  // p.payload = { id, plugin, kind: 'fs'|'http', resource }
+  const allow = await askUser(p.payload);          // 你自己的 UI
+  await window.zilt.plugins.permissions.respond(p.payload.id, allow, { remember: true });
+});
+
+await window.zilt.plugins.permissions.list();                    // {plugin:{fs:[],http:[]}}
+await window.zilt.plugins.permissions.grant('github', 'http', 'https://api.github.com/**');
+await window.zilt.plugins.permissions.revoke('github', 'http', 'https://api.github.com/**');
+```
+
+- 持久化：`<appData>/plugin-acl.json`（原子替换；`remember:true` 时按资源收敛的 glob 落盘）
+- `grant/revoke` 幂等；`list` 返回确定性排序的 JSON
+- 授权只影响**代理**（`zilt/fs`/`zilt/http`）；沙箱 `strict` 下插件本来就无法绕过代理
+- `plugin update` 的权限 diff 仍按 lock 快照逐条打印（§5.1）
 
 ## 6. 已知边界
 

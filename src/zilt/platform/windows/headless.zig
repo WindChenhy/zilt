@@ -141,6 +141,36 @@ fn headlessChildPid(handle: std.process.Child.Id) u32 {
     return @intCast(win32.GetProcessId(handle));
 }
 
+/// v0.8.1：headless 的 `__zilt.plugins`（status/restart/permissions.*）——供 CI/E2E 读取。
+fn pluginsApiHeadless(_: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 {
+    const h = g_plugin_host orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+    if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
+    if (std.mem.eql(u8, action, "permissions.list")) return h.aclJson(alloc);
+    var parsed = if (args_json) |j| std.json.parseFromSlice(std.json.Value, alloc, j, .{}) catch null else null;
+    defer if (parsed) |*p| p.deinit();
+    const obj: ?std.json.ObjectMap = if (parsed) |p| (if (p.value == .object) p.value.object else null) else null;
+    if (std.mem.eql(u8, action, "restart")) {
+        const ok = if (obj) |o| (if (o.get("name")) |v| (if (v == .string) h.restart(v.string) else false) else false) else false;
+        return alloc.dupe(u8, if (ok) "true" else "false");
+    }
+    if (std.mem.eql(u8, action, "permissions.respond")) {
+        const id: u32 = if (obj) |o| (if (o.get("id")) |v| (if (v == .integer and v.integer >= 0) @intCast(v.integer) else 0) else 0) else 0;
+        const allow = if (obj) |o| (if (o.get("allow")) |v| (v == .bool and v.bool) else false) else false;
+        const remember = if (obj) |o| (if (o.get("remember")) |v| (v == .bool and v.bool) else false) else false;
+        return alloc.dupe(u8, if (h.respondPermission(id, allow, remember)) "true" else "false");
+    }
+    if (std.mem.eql(u8, action, "permissions.grant") or std.mem.eql(u8, action, "permissions.revoke")) {
+        const plugin = if (obj) |o| (if (o.get("plugin")) |v| (if (v == .string) v.string else null) else null) else null;
+        const kind_s = if (obj) |o| (if (o.get("kind")) |v| (if (v == .string) v.string else null) else null) else null;
+        const pattern = if (obj) |o| (if (o.get("pattern")) |v| (if (v == .string) v.string else null) else null) else null;
+        const kind = @import("../../plugin_acl.zig").Kind.fromString(kind_s orelse "") orelse return alloc.dupe(u8, "false");
+        if (plugin == null or pattern == null) return alloc.dupe(u8, "false");
+        if (std.mem.eql(u8, action, "permissions.grant")) h.applyGrant(plugin.?, kind, pattern.?) else h.revokeGrant(plugin.?, kind, pattern.?);
+        return h.aclJson(alloc);
+    }
+    return error.UnknownPluginsAction;
+}
+
 fn pluginRouteHeadless(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 {
     _ = backend_ptr;
     _ = window_id;
@@ -163,6 +193,7 @@ pub fn run(comptime config: zilt.Config, alloc: std.mem.Allocator) !void {
             .apply_job_fn = headlessApplyJob,
             .apply_job_user = null,
             .child_pid_fn = headlessChildPid,
+            .permission_policy = config.plugin_permissions,
         } };
         host.loadAll();
         g_plugin_host = host;
@@ -294,6 +325,7 @@ fn runMcpStdio(
         .window_id = 0,
         .emit_fn = headlessEmit,
         .plugin_fn = pluginRouteHeadless,
+        .plugins_key_fn = pluginsApiHeadless,
         .quit_fn = headlessQuit,
         .system_fn = headlessSystem,
     };
@@ -645,6 +677,7 @@ fn handleIpc(
         .window_id = 0,
         .emit_fn = headlessEmit,
         .plugin_fn = pluginRouteHeadless,
+        .plugins_key_fn = pluginsApiHeadless,
         .quit_fn = headlessQuit,
         .system_fn = headlessSystem,
     };
@@ -696,6 +729,7 @@ fn handleMcp(
         .window_id = 0,
         .emit_fn = headlessEmit,
         .plugin_fn = pluginRouteHeadless,
+        .plugins_key_fn = pluginsApiHeadless,
         .quit_fn = headlessQuit,
         .system_fn = headlessSystem,
     };

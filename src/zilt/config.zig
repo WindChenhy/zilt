@@ -85,6 +85,9 @@ pub const Config = struct {
     /// v0.8.0：插件沙箱模式（off/auto/strict）。auto = 平台尽力而为（资源限制 +
     /// 可用则 FS/网络隔离），strict = 平台能力不足则拒绝装载。默认 auto 不破坏现有插件。
     plugin_sandbox: @import("plugin_sandbox.zig").Mode = .auto,
+    /// v0.8.1：插件运行时权限策略（allow 保持 v0.7 行为；第三方插件建议 prompt）。
+    /// 可被 `ZILT_PLUGIN_PERMISSIONS`（allow/prompt/deny）覆盖——headless/CI 兜底。
+    plugin_permissions: @import("plugin_acl.zig").Policy = .allow,
     /// v0.3.10 C2：isolation pattern（对齐 Tauri isolation——invoke 经随机 origin
     /// 隔离 iframe 的 WebCrypto AES-256-GCM 密封，Zig 侧解密分发；明文 invoke 拒绝）。
     /// null = 不启用（明文 IPC）。key 为 64 字符 hex（32 字节；应用自行生成并保守）。

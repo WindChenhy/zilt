@@ -166,8 +166,12 @@ pub const Args = struct {
     items: ?[]const []const u8 = null,
     level: ?[]const u8 = null,
     message: ?[]const u8 = null,
-    /// 服务名（__zilt.services）
+    /// 服务名（__zilt.services）/ 插件名（__zilt.plugins）
     name: ?[]const u8 = null,
+    /// v0.8.1：运行时权限（__zilt.plugins permissions.*）；pattern 复用上方同名字段
+    plugin: ?[]const u8 = null,
+    allow: ?bool = null,
+    remember: ?bool = null,
     /// HTTP 方法 / 头 / 超时（__zilt.http）；body 复用上面的同名字段
     method: ?[]const u8 = null,
     headers: ?[]const u8 = null,
@@ -229,13 +233,30 @@ pub fn dispatch(ctx: ipc.Context, method: []const u8, args_json: []const u8) !?[
 ///   restart(name)   → true/false（仅 disabled/stopped 状态可恢复）
 fn pluginsCmd(ctx: ipc.Context, a: Args) ![]u8 {
     const f = ctx.plugins_key_fn orelse return error.PluginsNotAvailable;
-    if (std.mem.eql(u8, a.action, "status")) {
-        const json = try f(ctx.backend, ctx.allocator, "status", null);
-        return json;
-    }
+    if (std.mem.eql(u8, a.action, "status")) return f(ctx.backend, ctx.allocator, "status", null);
     if (std.mem.eql(u8, a.action, "restart")) {
         const name = a.name orelse return error.MissingName;
-        return f(ctx.backend, ctx.allocator, "restart", name);
+        const args = try std.fmt.allocPrint(ctx.allocator, "{{\"name\":{f}}}", .{std.json.fmt(name, .{})});
+        return f(ctx.backend, ctx.allocator, "restart", args);
+    }
+    if (std.mem.eql(u8, a.action, "permissions.list")) {
+        return f(ctx.backend, ctx.allocator, "permissions.list", null);
+    }
+    if (std.mem.eql(u8, a.action, "permissions.respond")) {
+        const id = a.id orelse return error.MissingId;
+        const args = try std.fmt.allocPrint(ctx.allocator, "{{\"id\":{d},\"allow\":{s},\"remember\":{s}}}", .{
+            id, if (a.allow orelse false) "true" else "false", if (a.remember orelse false) "true" else "false",
+        });
+        return f(ctx.backend, ctx.allocator, "permissions.respond", args);
+    }
+    if (std.mem.eql(u8, a.action, "permissions.grant") or std.mem.eql(u8, a.action, "permissions.revoke")) {
+        const plugin = a.plugin orelse return error.MissingName;
+        const kind = a.kind orelse return error.MissingKind;
+        const pattern = a.pattern orelse return error.MissingPattern;
+        const args = try std.fmt.allocPrint(ctx.allocator, "{{\"plugin\":{f},\"kind\":{f},\"pattern\":{f}}}", .{
+            std.json.fmt(plugin, .{}), std.json.fmt(kind, .{}), std.json.fmt(pattern, .{}),
+        });
+        return f(ctx.backend, ctx.allocator, a.action, args);
     }
     return error.UnknownPluginsAction;
 }

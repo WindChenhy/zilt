@@ -244,6 +244,51 @@ else
   echo "  SKIP 无状态快照"
 fi
 
+# ---------------------------------------------------------------------------
+# 9) 运行时权限（v0.8.1）：deny → ScopeDenied；grant 后放行（headless 无 exec →
+#    ScopeUnavailable 也算"授权已通过"）；revoke 后再次拒绝；ACL 文件落盘
+# ---------------------------------------------------------------------------
+echo "== 9. 运行时权限 =="
+if [ -z "${APP_GUI:-}" ]; then
+  echo "  SKIP 无 zilt-app"
+else
+  P2=$(( PORT + 1 ))
+  export XDG_DATA_HOME="$TMP/data2"
+  mkdir -p "$XDG_DATA_HOME"
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) AD2="$LOCALAPPDATA/app.zilt.desktop" ;;
+    Darwin) AD2="$HOME/Library/Application Support/app.zilt.desktop" ;;
+    *) AD2="$XDG_DATA_HOME/app.zilt.desktop" ;;
+  esac
+  ( cd "$ROOT" && ZILT_HEADLESS=1 ZILT_HEADLESS_PORT="$P2" ZILT_PLUGIN_PERMISSIONS=deny "$APP_GUI" >/dev/null 2>&1 & echo $! > "$TMP/app2.pid" )
+  APP_PID="$(cat "$TMP/app2.pid")"
+  ready2=0
+  for _ in $(seq 1 80); do
+    if curl -s -m 1 "http://127.0.0.1:$P2/zilt/health" 2>/dev/null | grep -q '^ok$'; then ready2=1; break; fi
+    sleep 0.5
+  done
+  if [ "$ready2" != "1" ]; then
+    bad "权限段 headless 启动失败"
+  else
+    ipc2() { curl -s -m 10 -X POST "http://127.0.0.1:$P2/zilt/ipc" -d "$1"; }
+    # 首次调用启动插件，且 fs 写被策略拒绝
+    r1=$(ipc2 '{"method":"demo.hostFs","args":{"op":"write","scope":"appData","path":"perm/a.txt","data_b64":"YWJj"}}')
+    echo "$r1" | grep -q 'ScopeDenied' && ok "policy=deny 拒绝未授权 fs" || bad "deny 未拒绝（$r1）"
+    # grant 后不再 ScopeDenied
+    ipc2 '{"method":"__zilt.plugins","args":{"action":"permissions.grant","plugin":"demo","kind":"fs","pattern":"appData/**"}}' >/dev/null
+    r2=$(ipc2 '{"method":"demo.hostFs","args":{"op":"write","scope":"appData","path":"perm/b.txt","data_b64":"YWJj"}}')
+    echo "$r2" | grep -q 'ScopeDenied' && bad "grant 后仍拒绝（$r2）" || ok "grant 后授权通过"
+    [ -f "$AD2/plugin-acl.json" ] && ok "plugin-acl.json 已落盘" || bad "ACL 文件缺失"
+    # revoke 后再次拒绝
+    ipc2 '{"method":"__zilt.plugins","args":{"action":"permissions.revoke","plugin":"demo","kind":"fs","pattern":"appData/**"}}' >/dev/null
+    r3=$(ipc2 '{"method":"demo.hostFs","args":{"op":"write","scope":"appData","path":"perm/c.txt","data_b64":"YWJj"}}')
+    echo "$r3" | grep -q 'ScopeDenied' && ok "revoke 后重新拒绝" || bad "revoke 未生效（$r3）"
+    kill "$APP_PID" 2>/dev/null
+    wait "$APP_PID" 2>/dev/null
+    APP_PID=""
+  fi
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "plugin E2E: all passed"

@@ -21,6 +21,8 @@ pub const plugin_manifest = @import("plugin_manifest.zig");
 pub const plugin_host = @import("plugin_host.zig");
 /// v0.8.0：插件沙箱策略（off/auto/strict）
 pub const plugin_sandbox = @import("plugin_sandbox.zig");
+/// v0.8.1：插件运行时权限（持久化 ACL + prompt 策略）
+pub const plugin_acl = @import("plugin_acl.zig");
 pub const Asset = @import("config.zig").Asset;
 pub const Context = ipc.Context;
 pub const security = @import("security.zig");
@@ -94,6 +96,7 @@ test {
     _ = @import("plugin_manifest.zig");
     _ = @import("plugin_host.zig");
     _ = @import("plugin_sandbox.zig");
+    _ = @import("plugin_acl.zig");
     _ = @import("security.zig");
     _ = @import("asset_routes.zig");
     _ = @import("builtin.zig");
