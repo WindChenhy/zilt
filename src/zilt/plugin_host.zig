@@ -1303,7 +1303,11 @@ pub const Host = struct {
         var threaded: Io.Threaded = .init(std.heap.page_allocator, .{});
         const io = threaded.io();
         var wbuf: [8192]u8 = undefined;
-        var wr = inst.child.?.stdin.?.writer(io, &wbuf);
+        // v0.8.5：插件可能在别的线程被 killInstance（崩溃/禁用）——child 或 stdin 已被
+        // 置空时直接报错，不能 `.?` 解包（会让整个应用 abort：菜单点一下插件刚好挂了就崩）。
+        const child = inst.child orelse return error.PluginNotRunning;
+        const stdin = child.stdin orelse return error.PluginNotRunning;
+        var wr = stdin.writer(io, &wbuf);
         wr.interface.writeAll(line) catch return error.CallFailed;
         wr.interface.writeAll("\n") catch return error.CallFailed;
         wr.interface.flush() catch return error.CallFailed;
@@ -1342,7 +1346,8 @@ pub const Host = struct {
 
     fn readerMain(inst: *Instance) void {
         log.print("[plugin:{s}] reader started", .{inst.manifest.name});
-        const stdout = inst.child.?.stdout orelse return;
+        const child = inst.child orelse return; // 已被 killInstance 清空（极短窗口）
+        const stdout = child.stdout orelse return;
         // 独立 Threaded 实例：共享 hostIo() 的 Threaded 在 GUI UI 线程上初始化后，
         // reader 线程经它读管道实测收不到数据（headless 正常——共享实例首用于
         // 非 UI 线程）；reader 自己的调度器就地初始化规避。
@@ -1397,7 +1402,8 @@ pub const Host = struct {
 
     /// v0.7.7：stderr 行 → `<appData>/plugins/<name>.log`（`[plugin:<name>]` 前缀）。
     fn stderrMain(inst: *Instance) void {
-        const stderr = inst.child.?.stderr orelse return;
+        const child = inst.child orelse return;
+        const stderr = child.stderr orelse return;
         // 与 reader 同理：独立调度器（GUI UI 线程初始化过共享实例时管道读不到）
         var threaded: Io.Threaded = .init(std.heap.page_allocator, .{});
         const io = threaded.io();

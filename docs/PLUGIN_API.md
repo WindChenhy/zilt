@@ -1,6 +1,6 @@
 # Zilt Plugin API
 
-> 由 `zig build gen-plugin-api` 生成（框架版本 **0.8.4**）——不要手改。
+> 由 `zig build gen-plugin-api` 生成（框架版本 **0.8.5**）——不要手改。
 > 漂移检查：`zig build check-plugin-api`。
 
 ## 1. 生命周期与 MCP stdio 分帧
