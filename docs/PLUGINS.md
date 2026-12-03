@@ -414,12 +414,18 @@ manifest 可声明 `"sandbox": "required"`：在 `auto` 下按 `strict` 处理�
 | 平台 | auto 实际手段 | strict |
 |---|---|---|
 | Windows | **Job Object**：16 进程 / 512 MiB 进程内存 / 2 GiB Job 内存 / 随宿主退出 kill（`KILL_ON_JOB_CLOSE`） | **拒绝**（AppContainer 未实装；`SandboxUnavailable`）|
-| Linux | **bwrap**（存在时）：`--die-with-parent --new-session --unshare-pid --unshare-net` + `/usr` 等只读 + 插件目录读写 + `/tmp` `$HOME` 私有 tmpfs | bwrap 缺失则拒绝 |
-| macOS | **sandbox-exec**（SBPL）：`deny default` + 只读系统目录/插件目录 + `deny network*` | sandbox-exec 缺失则拒绝 |
+| Linux | **bwrap**（**实测可用**时）：`--die-with-parent --new-session --unshare-pid --unshare-net` + `/usr` 等只读 + 插件目录读写 + `/tmp` `$HOME` 私有 tmpfs | 不可用则拒绝 |
+| macOS | **sandbox-exec**（SBPL）：`deny default` + 只读系统目录/插件目录 + `deny network*` | 不可用则拒绝 |
 
 `plugins.status()` 的 `sandboxMode` = `cooperative` / `job` / `bwrap` / `sandbox-exec`（装载期即定，
 未启动的插件也如实上报）。bwrap / sandbox-exec 的 argv 包装已在 v0.8.2 修复并真正接入
 spawn 路径（此前只检测可用性、未应用包装）。
+
+> **v0.8.4：「存在 ≠ 可用」。** 探测改为真跑一次最小命令——macOS 用生产同款
+> SBPL 跑 `/usr/bin/true`，Linux 用 `bwrap --ro-bind / / --unshare-net true`。
+> 依据：macOS 15.8 runner 的 `/usr/bin/sandbox-exec` 一带 profile 就 `Abort trap 6`；
+> GitHub Ubuntu runner 的 bwrap 建 netns 后配 loopback 失败（`RTM_NEWADDR: Operation
+> not permitted`）。两者都会让插件一 spawn 就死，降级 `cooperative` 才是诚实结果。
 
 **验收边界（诚实声明）**：
 - Windows `auto` 只有**资源限制**——文件/网络仍可直达；要阻断必须等 AppContainer（0.8.x）。

@@ -727,9 +727,11 @@ jobs:
           node-version: "20"
 
       # v0.8.4：同一套插件 v2 E2E 在 GTK3 legacy 栈上再跑一次
+      # check-plugin-api 也会跑 build.zig（要 pkg-config）——本 job 只装了 GTK3 开发包，
+      # 必须带 -Dgtk=gtk3，否则 build.zig 默认按 gtk4 探测并 panic。
       - name: Plugin v2 checks (API docs / official plugins / E2E)
         run: |
-          zig build check-plugin-api
+          zig build check-plugin-api -Dgtk=gtk3
           node scripts/test-official-plugins.mjs
           node scripts/plugin-v2-e2e.mjs
 
