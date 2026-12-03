@@ -313,6 +313,13 @@ async function main() {
       await pluginSettingsE2E(join(base, 'settings'));
     } catch (err) {
       console.error(`[plugin-v2-e2e] app log tail:\n${appLogTail(60)}`);
+      const pluginLog = join(appDataPath(join(base, 'settings')), 'plugins', 'demo.log');
+      try {
+        const tail = readFileSync(pluginLog, 'utf8').split(/\r?\n/).slice(-40).join('\n');
+        console.error(`[plugin-v2-e2e] plugin log tail (${pluginLog}):\n${tail}`);
+      } catch {
+        console.error(`[plugin-v2-e2e] plugin log missing: ${pluginLog}`);
+      }
       throw err;
     }
   } finally {
