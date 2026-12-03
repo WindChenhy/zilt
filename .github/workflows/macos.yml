@@ -66,6 +66,15 @@ jobs:
         with:
           node-version: "20"
 
+      # v0.8.4：demo 插件二进制自检——headless E2E 在 macOS 上曾看到插件 SIGABRT，
+      # 这一步把「二进制本身能启停」与「宿主 spawn/沙箱上下文」两类原因分开。
+      - name: Demo plugin binary probe
+        run: |
+          set -euo pipefail
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            | ./zig-out/plugins/demo/bin/demo-plugin | tee plugin-probe.out
+          grep -q '"result"' plugin-probe.out
+
       # v0.8.4：插件 v2 文档漂移 / 官方插件 mock-host / 跨平台插件 E2E
       - name: Plugin v2 checks (API docs / official plugins / E2E)
         run: |
@@ -83,6 +92,9 @@ jobs:
           if-no-files-found: warn
 
       - name: Smoke (window + WKWebView + asset + IPC roundtrip + screenshot)
+        # 前面的插件检查失败时仍跑冒烟：GUI 侧插件回环（[macos] plugin ok）是
+        # 判断「插件二进制坏了」还是「headless 上下文问题」的关键对照。
+        if: always()
         run: |
           set -euo pipefail
           rm -f smoke.log shot.png zilt.log
