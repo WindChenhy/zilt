@@ -4,7 +4,8 @@
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
 > 当前：**v0.8.4**（插件平台 2.0 收口——`contributes.menus/settings` + 三平台原生菜单、
 > registry v2 + 离线 `plugin publish`、四个官方插件、`PLUGIN_API.md` 生成器与三平台 CI；
-> 2026-12-03，spec 见 [DESIGN_v0.7.7-v0.8.md](DESIGN_v0.7.7-v0.8.md) §3.7，
+> 2026-12-03，tag `v0.8.4` → `a038eaa`，push CI run **47145764707** 与 macOS run
+> **47145764614** 全绿；spec 见 [DESIGN_v0.7.7-v0.8.md](DESIGN_v0.7.7-v0.8.md) §3.7，
 > 交付台账见 §6 与 [IMPLEMENTATION_STATUS_v0.8.2-v0.8.4.md](IMPLEMENTATION_STATUS_v0.8.2-v0.8.4.md)）。
 > 上一版：**v0.8.1**（权限 v2——prompt/remember/revoke + `plugin-acl.json` 持久化；
 > tag `v0.8.1`）。

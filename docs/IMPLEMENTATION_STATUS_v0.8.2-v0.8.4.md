@@ -2,17 +2,17 @@
 
 > 状态日期：2026-12-03
 > 起点版本：v0.8.1（基线提交 `357f870da483b2c01299c66b869034ccd5e8e52d`）
-> 目标版本：v0.8.4（当前源码版本）
-> 发布边界：未创建 commit、未 push、未打 tag、未发 Release
+> 发布版本：v0.8.4（tag `v0.8.4` → `a038eaa`）
+> 发布边界：**已提交、已 push、已打 tag、Release 由 tag CI 的 `Sign & Release` job 发布**。
 
 ## 1. 结论摘要
 
-任务台账 Task 1–12 已全部实现，源码版本升到 **0.8.4**。Windows 主机上的完整
-本地验证矩阵全部通过；Linux GTK3/GTK4 与 macOS 的原生运行验证由 CI 承担
-（Windows 主机无法本地执行）。
+任务台账 Task 1–12 已全部实现，tag **v0.8.4** 已推送，三平台 CI 全绿
+（Windows / Linux GTK4 / Linux GTK3 / Linux arm64 QEMU / Windows ARM64 / 打包
++macOS）。
 
-一句话：**v0.8.2–v0.8.4 的功能、文档、生成器与 CI 接线已完成，等待本地提交与
-三平台 CI 复核。**
+一句话：**v0.8.2–v0.8.4 的功能、文档、生成器与 CI 接线已完成并发版；
+发布过程中发现并修掉的 7 个缺陷见 §3.4。**
 
 ## 2. 任务进度
 
@@ -83,6 +83,24 @@
   plugin-v2 E2E，并断言 `[plugin-menu] platform=... location=... ok=true`。
 - 版本：`src/project.zig` 与 `build.zig.zon` 均升到 `0.8.4`；绑定与 API 文档重新生成。
 
+### 3.4 发布期修复（2026-12-03，提交 → 全绿的过程）
+
+功能代码写完并不等于能发版——首次推送后 CI 连续暴露出 7 个真实缺陷，逐个修完才拿到
+全绿。它们都不在 Task 1–12 的描述里，但都在 v0.8.4 的交付范围内：
+
+| # | 现象 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | GTK3/GTK4 构建失败：`expected optional type, found 'bool'` | `resolveMenuCommand(...) catch return false orelse return false`——`orelse` 优先级高于 `catch`，被解析成 `catch (return false orelse …)` | 加括号 |
+| 2 | macOS 构建失败（两处） | F1–F24 的 `0xF704 + (n-1)` 在 u8 上求值溢出；Zig 0.17 无 `std.Thread.sleep` | 先落 u16 再 `@intCast` 到 u21；改用 `sys.sleepMs(1)` |
+| 3 | Linux 单测 `libsecret` 全挂（`StoreFailed`） | libsecret ≥ 0.21 对 **NULL schema** 直接断言失败；`secret_password_lookup_sync` 被多声明了 `collection` 参数，`&err` 被顶进变参当属性名 | 用 `secret_schema_new` 建 ad-hoc schema；修正签名并补 NULL 终结符；无密钥环服务时按 SKIP |
+| 4 | `demo.settingsAll` 让 headless 进程**段错误**（Linux/macOS CI，WSL 复现） | headless 每连接线程栈只有 512 KiB，Debug 下内建 JSON 解析 + 设置反向 RPC 往返打穿栈 | `sys.threadStackSize(4 MiB)` |
+| 5 | 插件一 spawn 就死：macOS `SIGABRT`、Linux `exit 1` | 「沙箱文件存在 ≠ 可用」：macOS 15.8 runner 的 sandbox-exec 一带 profile 就 `Abort trap 6`；runner 的 bwrap 建 netns 后配 loopback 失败（`RTM_NEWADDR: Operation not permitted`） | `detect()` 用生产同款包装器真跑一次最小命令，失败降级 `cooperative` 并如实上报 `sandboxMode` |
+| 6 | GTK3 冒烟 `bwrap: Can't chdir to …` | bwrap 按参数顺序挂载：先 `--bind` 插件目录（在 `/home/runner/…` 下）再 `--tmpfs /home` 把它盖掉 | 调整顺序（tmpfs 先）；v0.8.0 起 `wrapArgv` 只是生成包装、`Host.start` 未调用，该 bug 一直被掩盖 |
+| 7 | GTK3 冒烟 `bwrap: execvp node: No such file or directory` | runner 的 node 在 `/opt/hostedtoolcache/…`，沙箱只绑了 `/usr` 等系统目录 | 只读绑定 `/opt`、`/usr/local`；并按 PATH 解析解释器，绑其目录并把 argv[0] 换成绝对路径 |
+
+顺带修掉的发版一致性问题：`create-zilt-app` 的 package 版本仍停在 0.8.1，
+`check-templates` 门禁直接拦下（两处必须一起发版）。
+
 ## 4. 验证状态
 
 ### 4.1 本地已验证（Windows，2026-12-03）
@@ -104,22 +122,32 @@ git diff --check                                exit 0
 
 补充本地证据：
 
-- macOS 交叉编译检查：`zig build test -Dtarget=aarch64-macos -Dtest-compile-only=true` exit 0。
+- macOS **应用**交叉编译：`zig build -Dtarget=aarch64-macos` exit 0（此前只跑
+  `test -Dtest-compile-only`，漏掉后端代码——发布期 macOS 两处编译错误正是从这里补上的）。
+- WSL（Ubuntu 24.04，GTK3 + GTK4 双栈）：
+  - `zig build -Dgtk=gtk3` / `-Dgtk=gtk4` 各 25/25 步成功，`ldd` 分别命中
+    `libgtk-3`/`webkit2gtk-4.1` 与 `libgtk-4`/`webkitgtk-6.0`；
+  - `scripts/linux/dev-smoke.sh` 两栈各 98/98 通过，且 `zilt.log` 有
+    `[plugin-menu] platform=linux location=app|tray ok=true`；
+  - `node scripts/plugin-v2-e2e.mjs` 连续 5 轮全绿（修复栈溢出后）。
 - headless 手工回环：`__zilt.plugins settings/setSetting`、`demo.settingsAll/settingsSet`
   在 0.8.4 产物上通过；`settings.json` 原子落盘与重启读取通过。
 - `plugin publish` 本地 E2E：v2 字段、checksum、同版本拒绝、min_zilt 门槛均通过。
 
-### 4.2 尚未在本地验证（CI 门禁）
+### 4.2 CI 复核结果（tag `v0.8.4` → `a038eaa`）
 
-- Linux GTK3 / GTK4 原生菜单构建、运行与点击探针（Windows 主机无法执行）。
-- macOS AppKit 原生菜单/托盘运行与点击探针。
-- bwrap / sandbox-exec 的实际执行路径。
-- 三平台 CI 的实际 job 结果（提交后触发）。
+- push 运行 `47145764707`（Windows 单测/冒烟/E2E、Linux GTK4、Linux GTK3、
+  Linux arm64 QEMU、Windows ARM64 交叉与原生、打包）**全绿**；
+- macOS 运行 `47145764614`（arm64 + x86_64：单测、插件 v2 检查、原生菜单/托盘冒烟、
+  打包）**全绿**；
+- tag 运行 `47149966929` 复用同一提交，**全绿**并发布 Release **v0.8.4**（Latest）：
+  `Zilt-0.8.4-x64-setup.exe` + `Zilt-0.8.4-x64.zip`。
 
 ### 4.3 约束与已知边界
 
-- 工作树为未提交状态；未创建 commit / tag / Release。
 - 插件代理仍是**协作式边界**；`sandboxMode` 如实上报。
+- 沙箱可用性是**运行时实测**的结果，同一份二进制在不同宿主上可能报
+  `bwrap` / `sandbox-exec` / `cooperative` 三种值（CI runner 多为 `cooperative`）。
 - 设置不是 secret store；官方插件密钥只从环境变量读取。
 - `plugin publish` 的 checksum 以 git HEAD 干净检出为准；非 git 目录回退为工作树哈希。
 

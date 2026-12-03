@@ -6,12 +6,13 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.8.4（开发中，未发版）** —— 插件平台 v2：manifest
+**当前状态：v0.8.4（2026-12-03 发布，tag `v0.8.4` → `a038eaa`）** —— 插件平台 v2：manifest
 `contributes.menus/settings` + 三平台原生菜单、设置存储与反向 `zilt/settings`、
 registry v1/v2 兼容与离线 `plugin publish`、递归发现与四个官方 Node 插件
 （`github` / `llm` / `rss` / `backup`）、生成式 [PLUGIN_API.md](docs/PLUGIN_API.md)
-与三平台 CI 门禁。插件权限仍是**协作式边界**，`sandboxMode` 如实上报
-（见 [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) R-8）。
+与三平台 CI 门禁（Windows / Linux GTK4 / Linux GTK3 / arm64 / macOS 全绿）。插件权限仍是
+**协作式边界**，`sandboxMode` 如实上报（沙箱能力是运行时实测：不可用即降级
+`cooperative`，见 [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) R-8）。
 v0.7.6（2026-11-30，插件安全收口 + macOS 宿主）—— `zilt/fs` / `zilt/http` 宿主代理
 （scope/路径逃逸/manifest glob/大小与超时上限）、双向事件，并把插件宿主接到 macOS
 （Windows/Linux/macOS 三平台）。
