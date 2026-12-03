@@ -270,9 +270,12 @@ pub fn run(comptime config: zilt.Config, alloc: std.mem.Allocator) !void {
         };
         // v0.3.7：每连接一线程——WS 会话的阻塞帧读循环不能阻塞 accept 与
         // 其他连接（HTTP 短连接与长会话并存）。
+        // v0.8.4：512 KiB 在 Debug 构建下不够——内建 JSON 解析 + 插件设置 RPC 往返
+        // 在 Linux/macOS 上把栈打穿（0x… 高地址段错误，插件被连带 SIGKILL）。
+        // 走 sys.threadStackSize：POSIX 下限 1 MiB，这里给 4 MiB 留余量。
         const conn = try alloc.create(ConnJob);
         conn.* = .{ .io = io, .stream = stream, .mcp_opts = mcp_opts };
-        const t = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, connThread, .{ config, alloc, conn }) catch {
+        const t = std.Thread.spawn(.{ .stack_size = zilt.sys.threadStackSize(4 * 1024 * 1024) }, connThread, .{ config, alloc, conn }) catch {
             alloc.destroy(conn);
             stream.close(io);
             continue;

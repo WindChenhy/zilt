@@ -74,6 +74,12 @@ jobs:
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
             | ./zig-out/plugins/demo/bin/demo-plugin | tee plugin-probe.out
           grep -q '"result"' plugin-probe.out
+          # 同一二进制在宿主用的 SBPL 下再跑一次：区分「二进制坏了」与「沙箱策略拒绝」
+          root="$PWD/zig-out/plugins/demo"
+          sbpl="(version 1)(deny default)(allow process-exec)(allow process-fork)(allow file-read* (subpath \"$root\"))(allow file-read* (subpath \"/usr\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/bin\") (subpath \"/sbin\"))(allow file-write* (subpath \"/tmp\") (subpath \"/private/tmp\") (subpath \"$root\"))(allow file-read-metadata)(deny network*)"
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+            | sandbox-exec -p "$sbpl" ./zig-out/plugins/demo/bin/demo-plugin | tee plugin-probe-sandbox.out
+          grep -q '"result"' plugin-probe-sandbox.out
 
       # v0.8.4：插件 v2 文档漂移 / 官方插件 mock-host / 跨平台插件 E2E
       - name: Plugin v2 checks (API docs / official plugins / E2E)
@@ -116,6 +122,8 @@ jobs:
           ls -l "$HOME/Library/Application Support/app.zilt" || true
           wait "$pid"; app_code=$?
           echo "zilt-app exit=$app_code"
+          # 插件自身的 stderr（dyld / sandbox 拒绝 / panic 都落这里）——插件启动失败时的第一现场
+          cat "$HOME/Library/Application Support/app.zilt.desktop/plugins/demo.log" 2>/dev/null || true
           if [ "$app_code" -ne 0 ]; then
             echo "::error::zilt-app exited non-zero（见 smoke.log）"
             cat smoke.log
