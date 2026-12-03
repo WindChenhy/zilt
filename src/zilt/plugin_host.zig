@@ -340,9 +340,16 @@ fn sandboxSpawnArgv(
     // 解析解释器真实路径，把它所在目录与其上一级（bin + lib 布局）只读绑进去。
     var extra: [2][]const u8 = .{ "", "" };
     var extra_len: usize = 0;
+    var exec_argv: []const []const u8 = argv;
     if (kind == .bwrap and argv.len > 0 and std.mem.indexOfScalar(u8, argv[0], '/') == null) {
         if (resolveOnPath(alloc, argv[0])) |exe| {
             log.print("[sandbox] bwrap: 解释器 {s} → {s}", .{ argv[0], exe });
+            // 同时把 argv[0] 换成绝对路径：沙箱内 PATH 查找依赖环境，绝对路径更稳。
+            if (alloc.alloc([]const u8, argv.len)) |copy| {
+                @memcpy(copy, argv);
+                copy[0] = exe;
+                exec_argv = copy;
+            } else |_| {}
             if (std.fs.path.dirname(exe)) |dir| {
                 extra[extra_len] = dir;
                 extra_len += 1;
@@ -359,7 +366,13 @@ fn sandboxSpawnArgv(
             log.print("[sandbox] bwrap: PATH 里找不到解释器 '{s}'（沙箱内会 execvp 失败）", .{argv[0]});
         }
     }
-    return plugin_sandbox.wrapArgvExtra(alloc, kind, plugin_root_abs, argv, io, extra[0..extra_len]);
+    const wrapped = try plugin_sandbox.wrapArgvExtra(alloc, kind, plugin_root_abs, exec_argv, io, extra[0..extra_len]);
+    if (kind == .bwrap) {
+        if (std.mem.join(alloc, " ", wrapped)) |joined| {
+            log.print("[sandbox] bwrap argv: {s}", .{joined});
+        } else |_| {}
+    }
+    return wrapped;
 }
 
 /// 路径深度（"/a/b" = 2，"a" = 1）。
