@@ -10,6 +10,7 @@
 //! 直接走 `ipc.dispatch`（暂无 isolation/ACL——macOS 的安全面随 v0.4.6 补）。
 const std = @import("std");
 const log = @import("../../log.zig");
+const sys = @import("../../sys.zig");
 const ipc = @import("../../ipc.zig");
 const webview = @import("../../webview.zig");
 const asset_routes = @import("../../asset_routes.zig");
@@ -2388,7 +2389,9 @@ fn Backend(comptime config: Config) type {
             } else if (k.len >= 2 and (k[0] == 'f' or k[0] == 'F')) {
                 const n = std.fmt.parseInt(u8, k[1..], 10) catch return;
                 if (n < 1 or n > 24) return;
-                const len = std.unicode.utf8Encode(@intCast(0xF704 + (n - 1)), &buf) catch return;
+                // F1–F24 = U+F704–U+F71B；先落到 u16 再窄化，避免 u8 溢出。
+                const code: u21 = @intCast(0xF704 + @as(u16, n - 1));
+                const len = std.unicode.utf8Encode(code, &buf) catch return;
                 key_slice = buf[0..len];
             } else return;
             _ = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) void)(
@@ -2558,7 +2561,7 @@ fn Backend(comptime config: Config) type {
 
         fn waitForPluginMenuWorkers(self: *Self) void {
             while (self.plugin_menu_workers.load(.acquire) != 0) {
-                std.Thread.sleep(1 * std.time.ns_per_ms);
+                sys.sleepMs(1);
             }
         }
 

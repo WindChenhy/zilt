@@ -2521,7 +2521,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn pluginActionOk(self: *Self, host: *plugin_host.Host, id: []const u8) bool {
-            const command = host.resolveMenuCommand(self.allocator, id) catch return false orelse return false;
+            const command = (host.resolveMenuCommand(self.allocator, id) catch return false) orelse return false;
             defer self.allocator.free(command);
             const result = host.invoke(self.allocator, command, "{}") catch return false;
             if (result) |value| self.allocator.free(value);
