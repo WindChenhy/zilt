@@ -2490,7 +2490,8 @@ test "v0.8.2: Host sandbox argv selection wraps only bwrap and sandbox-exec" {
 
     const bwrap = try sandboxSpawnArgv(a, .bwrap, "/tmp/p", argv, testing.io);
     try testing.expectEqualStrings("bwrap", bwrap[0]);
-    try testing.expectEqualStrings("node", bwrap[bwrap.len - 2]);
+    // 解释器会被解析成绝对路径（PATH 里找不到时保持 "node" 原样）
+    try testing.expect(std.mem.endsWith(u8, bwrap[bwrap.len - 2], "node"));
     try testing.expectEqualStrings("plugin.mjs", bwrap[bwrap.len - 1]);
 
     const sandbox_exec = try sandboxSpawnArgv(a, .sandbox_exec, "/tmp/p", argv, testing.io);
