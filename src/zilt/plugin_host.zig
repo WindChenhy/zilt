@@ -342,6 +342,7 @@ fn sandboxSpawnArgv(
     var extra_len: usize = 0;
     if (kind == .bwrap and argv.len > 0 and std.mem.indexOfScalar(u8, argv[0], '/') == null) {
         if (resolveOnPath(alloc, argv[0])) |exe| {
+            log.print("[sandbox] bwrap: 解释器 {s} → {s}", .{ argv[0], exe });
             if (std.fs.path.dirname(exe)) |dir| {
                 extra[extra_len] = dir;
                 extra_len += 1;
@@ -354,6 +355,8 @@ fn sandboxSpawnArgv(
                     }
                 }
             }
+        } else {
+            log.print("[sandbox] bwrap: PATH 里找不到解释器 '{s}'（沙箱内会 execvp 失败）", .{argv[0]});
         }
     }
     return plugin_sandbox.wrapArgvExtra(alloc, kind, plugin_root_abs, argv, io, extra[0..extra_len]);
