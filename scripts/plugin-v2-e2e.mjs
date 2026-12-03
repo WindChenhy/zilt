@@ -8,7 +8,7 @@
 // 用法：node scripts/plugin-v2-e2e.mjs [--zilt <path>] [--app <path>]
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
 const exeSuffix = isWindows ? '.exe' : '';
+// headless 应用的 stderr 留档：CI 失败时能直接看到插件装载/握手/超时原因。
+const appLogPath = join(repoRoot, 'plugin-v2-e2e-app.log');
 
 function argValue(name) {
   const index = process.argv.indexOf(name);
@@ -119,17 +121,28 @@ async function waitHealth(port) {
 
 async function startApp(env) {
   const port = await freePort();
+  const errFd = openSync(appLogPath, 'a');
   const child = spawn(app, [], {
     cwd: repoRoot,
     env: { ...process.env, ...env, ZILT_HEADLESS: '1', ZILT_HEADLESS_PORT: String(port) },
-    stdio: ['ignore', 'ignore', 'ignore'],
+    stdio: ['ignore', 'ignore', errFd],
   });
+  closeSync(errFd);
   const ready = await waitHealth(port);
   if (!ready) {
     try { child.kill(); } catch {}
-    throw new Error(`zilt-app headless did not become healthy on port ${port}`);
+    throw new Error(`zilt-app headless did not become healthy on port ${port}\n${appLogTail()}`);
   }
   return { child, port };
+}
+
+function appLogTail(lines = 40) {
+  try {
+    const text = readFileSync(appLogPath, 'utf8');
+    return text.split(/\r?\n/).filter((line) => line.trim() !== '').slice(-lines).join('\n');
+  } catch {
+    return '(no app log)';
+  }
 }
 
 async function stopApp(handle) {
@@ -160,6 +173,11 @@ async function pluginSettingsE2E(base) {
     handle = await startApp(env);
     const ipc = (body) => httpJson(`http://127.0.0.1:${handle.port}/zilt/ipc`, body);
     const builtin = (action, extra = {}) => ipc({ method: '__zilt.plugins', args: { action, name: 'demo', ...extra } });
+
+    // 先确认插件进程能启动并回包：后续 settingsAll 首次调用后才暴露启动/握手问题，
+    // 会让失败点看起来像反向 RPC 挂起（macOS headless 排查用）。
+    const echo = await ipc({ method: 'demo.echo', args: { msg: 'v2' } });
+    check(echo.status === 200 && echo.text.includes('v2'), '插件命令回环（demo.echo）', echo.text.slice(0, 160));
 
     const read = await builtin('settings');
     check(read.status === 200, 'settings 读取成功', read.text.slice(0, 160));
@@ -291,7 +309,12 @@ async function main() {
     check(r.code !== 0 && r.text.includes('需要 Zilt'), 'min_zilt 高于当前版本被拒', r.text);
     check(!existsSync(join(gateProject, 'plugins', 'e2e-v2')), 'min_zilt 拒绝时未安装');
 
-    await pluginSettingsE2E(join(base, 'settings'));
+    try {
+      await pluginSettingsE2E(join(base, 'settings'));
+    } catch (err) {
+      console.error(`[plugin-v2-e2e] app log tail:\n${appLogTail(60)}`);
+      throw err;
+    }
   } finally {
     try { rmSync(base, { recursive: true, force: true }); } catch {}
   }

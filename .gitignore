@@ -16,6 +16,7 @@ smoke_log.txt
 dev_watch_log.txt
 smoke_log.txt
 mcp_e2e*.log
+plugin-v2-e2e-app.log
 headless_final.log
 driver_e2e.log
 scripts/dev-cert.pem
