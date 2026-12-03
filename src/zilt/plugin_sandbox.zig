@@ -195,9 +195,13 @@ pub fn wrapArgv(
             inline for (.{ "/lib", "/lib64", "/bin", "/sbin", "/etc" }) |sys| {
                 if (exists(io, sys)) try list.appendSlice(alloc, &.{ "--ro-bind", sys, sys });
             }
-            // 插件目录可读写（日志/自持状态），$HOME 私有 tmpfs（不可读写宿主家目录）
-            try list.appendSlice(alloc, &.{ "--bind", plugin_root_abs, plugin_root_abs });
+            // $HOME 私有 tmpfs（不可读写宿主家目录）**必须排在插件目录 bind 之前**：
+            // bwrap 按参数顺序挂载，插件目录常落在 /home/<user>/... 下（CI 的
+            // /home/runner/work/...），先 bind 再 tmpfs /home 会把它整个盖掉——
+            // 现象是 `bwrap: Can't chdir to ...: No such file or directory`。
             try list.appendSlice(alloc, &.{ "--tmpfs", "/home" });
+            // 插件目录可读写（日志/自持状态）
+            try list.appendSlice(alloc, &.{ "--bind", plugin_root_abs, plugin_root_abs });
             try list.appendSlice(alloc, &.{ "--chdir", plugin_root_abs });
             try list.appendSlice(alloc, argv);
             return list.items;
@@ -263,6 +267,14 @@ test "v0.8.0: wrapArgv 只对 bwrap/sandbox-exec 生效" {
     try testing.expect(std.mem.indexOf(u8, joined, "--unshare-net") != null);
     try testing.expectEqualStrings("node", wrapped[wrapped.len - 2]);
     try testing.expectEqualStrings("plugin.mjs", wrapped[wrapped.len - 1]);
+
+    // $HOME 私有 tmpfs 必须排在插件目录 bind 之前——插件目录常在 /home/<user>/… 下，
+    // 顺序反了会被 tmpfs 盖掉（bwrap: Can't chdir ...，v0.8.4 GTK3 CI 实证）。
+    const home_idx = std.mem.indexOfScalar(u8, joined, 0) orelse joined.len;
+    _ = home_idx;
+    const tmpfs_pos = std.mem.indexOf(u8, joined, "--tmpfs /home") orelse unreachable;
+    const bind_pos = std.mem.indexOf(u8, joined, "--bind /tmp/p /tmp/p") orelse unreachable;
+    try testing.expect(tmpfs_pos < bind_pos);
 
     // sandbox-exec：SBPL 里 deny network + 允许插件目录
     const se = try wrapArgv(a, .sandbox_exec, "/tmp/p", &argv, testing.io);
