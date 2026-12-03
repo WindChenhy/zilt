@@ -474,6 +474,11 @@ jobs:
             exec ./zig-out/bin/zilt-app
           ' || code=$?
           grep -a "\[linux-smoke\]" zilt.log | tail -2
+          # 插件自身 stderr（沙箱拒绝 / node 解析失败等）——插件类失败的第一现场
+          for f in "$HOME/.local/share/app.zilt.desktop/plugins/"*.log; do
+            [ -f "$f" ] || continue
+            echo "== $f"; tail -15 "$f"
+          done
           if [ $code -ne 0 ]; then
             # 已知 CI 环境差异（本机 WSL 96/96；CI runner 无桌面会话/xdg-open 处理器）：
             # deeplink.startup —— pending_launch 未送达前端（CI 45025651776 取证：
@@ -761,6 +766,11 @@ jobs:
             exec ./zig-out/bin/zilt-app
           ' || code=$?
           grep -a "\[linux-smoke\]" zilt.log | tail -2
+          # 插件自身 stderr（沙箱拒绝 / node 解析失败等）——插件类失败的第一现场
+          for f in "$HOME/.local/share/app.zilt.desktop/plugins/"*.log; do
+            [ -f "$f" ] || continue
+            echo "== $f"; tail -15 "$f"
+          done
           if [ $code -ne 0 ]; then
             echo "== 逐项失败 =="
             grep -a "FAIL" zilt.log | tail -40 || true
