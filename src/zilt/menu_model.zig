@@ -10,6 +10,8 @@
 //! 也避免 `ModifyMenu` 与 owner-draw 的状态错位。
 const std = @import("std");
 const Config = @import("config.zig").Config;
+const plugin_host = @import("plugin_host.zig");
+const plugin_manifest = @import("plugin_manifest.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -57,6 +59,51 @@ pub const Model = struct {
         errdefer model.deinit();
         try model.appendConfigItems(&model.roots, items);
         return model;
+    }
+
+    /// Deep-copy the current tree into a new arena. Used for native snapshots that
+    /// append platform-owned entries without mutating the runtime menu model.
+    pub fn clone(self: *const Model, backing: Allocator) !Model {
+        var model = Model.init(backing);
+        errdefer model.deinit();
+        for (self.roots.items) |node| {
+            const copy = try model.cloneNode(node);
+            try model.roots.append(model.arenaAlloc(), copy);
+        }
+        return model;
+    }
+
+    fn cloneNode(self: *Model, node: *const Node) !*Node {
+        const copy = try self.arenaAlloc().create(Node);
+        copy.* = .{
+            .id = try self.arenaAlloc().dupe(u8, node.id),
+            .label = try self.arenaAlloc().dupe(u8, node.label),
+            .accel = if (node.accel) |value| try self.arenaAlloc().dupe(u8, value) else null,
+            .enabled = node.enabled,
+            .checked = node.checked,
+            .default_item = node.default_item,
+            .role = if (node.role) |value| try self.arenaAlloc().dupe(u8, value) else null,
+            .icon = if (node.icon) |value| try self.arenaAlloc().dupe(u8, value) else null,
+        };
+        for (node.children.items) |child| {
+            const child_copy = try self.cloneNode(child);
+            try copy.children.append(self.arenaAlloc(), child_copy);
+        }
+        return copy;
+    }
+
+    /// Append Host menu contributions for one location, preserving Host order.
+    /// The runtime model itself stays unchanged so menu.* operations keep their
+    /// existing config-driven semantics.
+    pub fn appendPluginMenuEntries(self: *Model, entries: []const plugin_host.MenuEntry, location: plugin_manifest.MenuLocation) !void {
+        for (entries) |entry| {
+            if (entry.location != location) continue;
+            _ = try self.add(null, -1, .{
+                .id = entry.id,
+                .label = entry.label,
+                .accel = entry.accel,
+            });
+        }
     }
 
     fn appendConfigItems(self: *Model, out: *std.ArrayListUnmanaged(*Node), items: []const Config.MenuItem) !void {
@@ -288,6 +335,17 @@ pub const Spec = struct {
     children: ?[]const Config.MenuItem = null,
 };
 
+/// Host menu ids are reserved as `plugin:<name>:<manifest-id>`. Incomplete or
+/// non-plugin ids keep the ordinary config-driven menu event route.
+pub fn isPluginMenuId(id: []const u8) bool {
+    const prefix = "plugin:";
+    if (!std.mem.startsWith(u8, id, prefix)) return false;
+    const rest = id[prefix.len..];
+    const separator = std.mem.indexOfScalar(u8, rest, ':') orelse return false;
+    if (separator == 0 or separator + 1 == rest.len) return false;
+    return true;
+}
+
 const testing = std.testing;
 
 const sample_menu = [_]Config.MenuItem{
@@ -396,4 +454,70 @@ test "unknown parent is reported" {
     defer model.deinit();
     try testing.expectError(error.ParentNotFound, model.add("nope", -1, .{ .label = "x" }));
     try testing.expect(!model.setChecked("nope/child", true));
+}
+
+test "plugin menu id routing recognizes only complete namespaced ids" {
+    try testing.expect(isPluginMenuId("plugin:demo:open"));
+    try testing.expect(isPluginMenuId("plugin:demo:nested.id"));
+    try testing.expect(!isPluginMenuId("open"));
+    try testing.expect(!isPluginMenuId("plugin:demo"));
+    try testing.expect(!isPluginMenuId("plugin::open"));
+    try testing.expect(!isPluginMenuId("plugin:demo:"));
+    try testing.expect(!isPluginMenuId("Plugin:demo:open"));
+}
+
+test "plugin tray snapshot clones runtime state and appends filtered entries in host order" {
+    var source = try Model.fromConfig(testing.allocator, &.{
+        .{ .label = "File", .items = &.{
+            .{ .label = "Open", .id = "open", .accel = "Ctrl+O" },
+        } },
+        .{ .label = "Runtime", .id = "runtime" },
+    });
+    defer source.deinit();
+    try testing.expect(source.setChecked("runtime", true));
+    try testing.expect(source.setEnabled("runtime", false));
+    try testing.expect(source.setAccel("runtime", "Ctrl+R"));
+
+    var snapshot = try source.clone(testing.allocator);
+    defer snapshot.deinit();
+    const entries = [_]plugin_host.MenuEntry{
+        .{
+            .plugin = "demo",
+            .id = "plugin:demo:app",
+            .location = .app,
+            .label = "App action",
+            .command = "app",
+            .accel = null,
+        },
+        .{
+            .plugin = "demo",
+            .id = "plugin:demo:tray-first",
+            .location = .tray,
+            .label = "Tray first",
+            .command = "first",
+            .accel = "Ctrl+T",
+        },
+        .{
+            .plugin = "other",
+            .id = "plugin:other:tray-second",
+            .location = .tray,
+            .label = "Tray second",
+            .command = "second",
+            .accel = null,
+        },
+    };
+    try snapshot.appendPluginMenuEntries(&entries, .tray);
+
+    try testing.expectEqual(@as(usize, 2), source.roots.items.len);
+    try testing.expectEqual(@as(usize, 4), snapshot.roots.items.len);
+    try testing.expectEqualStrings("open", snapshot.roots.items[0].children.items[0].id);
+    try testing.expectEqualStrings("Ctrl+O", snapshot.roots.items[0].children.items[0].accel.?);
+    try testing.expect(snapshot.roots.items[1].checked);
+    try testing.expect(!snapshot.roots.items[1].enabled);
+    try testing.expectEqualStrings("Ctrl+R", snapshot.roots.items[1].accel.?);
+    try testing.expectEqualStrings("plugin:demo:tray-first", snapshot.roots.items[2].id);
+    try testing.expectEqualStrings("Tray first", snapshot.roots.items[2].label);
+    try testing.expectEqualStrings("Ctrl+T", snapshot.roots.items[2].accel.?);
+    try testing.expectEqualStrings("plugin:other:tray-second", snapshot.roots.items[3].id);
+    try testing.expect(snapshot.roots.items[3].accel == null);
 }

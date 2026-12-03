@@ -74,6 +74,11 @@ pub fn generateTs(comptime Commands: type, comptime Events: type) []const u8 {
             \\  disable(): void;
             \\}
             \\
+            \\export interface PluginSettings {
+            \\  schema: Record<string, unknown>;
+            \\  values: Record<string, unknown>;
+            \\}
+            \\
             \\export interface ZiltGlobal {
             \\  invoke<K extends keyof ZiltCommandMap>(method: K, args?: ZiltCommandMap[K]["args"]): Promise<ZiltCommandMap[K]["result"]>;
             \\  invoke(method: string, args?: unknown): Promise<unknown>;
@@ -83,6 +88,18 @@ pub fn generateTs(comptime Commands: type, comptime Events: type) []const u8 {
             \\  on(name: string, cb: (payload: any) => void): void;
             \\  version: string;
             \\  wml: ZiltWmlApi;
+            \\  plugins: {
+            \\    status(): Promise<Array<Record<string, unknown>>>;
+            \\    restart(name: string): Promise<boolean>;
+            \\    settings(name: string): Promise<PluginSettings>;
+            \\    setSetting(name: string, key: string, value: unknown): Promise<unknown>;
+            \\    permissions: {
+            \\      list(): Promise<unknown>;
+            \\      respond(id: number, allow: boolean, opts?: { remember?: boolean }): Promise<boolean>;
+            \\      grant(plugin: string, kind: string, pattern: string): Promise<unknown>;
+            \\      revoke(plugin: string, kind: string, pattern: string): Promise<unknown>;
+            \\    };
+            \\  };
             \\}
             \\
             \\declare global {
@@ -624,6 +641,16 @@ test "v0.6.2: WML 类型 + 命令/事件名联合" {
     try testing.expect(std.mem.indexOf(u8, ts, "export type ZiltEventName = keyof ZiltEventPayloads;") != null);
     // v0.6.2：`await invoke(...)` 已解包，不能再断言成 Promise<T>（strict 下 TS2352）
     try testing.expect(std.mem.indexOf(u8, ts, "as Promise<") == null);
+}
+
+test "v0.8.2: generated TypeScript declares plugin settings APIs" {
+    const ts = comptime generateTs(SampleCommands, SampleEvents);
+    try testing.expect(std.mem.indexOf(u8, ts, "export interface PluginSettings {") != null);
+    try testing.expect(std.mem.indexOf(u8, ts, "schema: Record<string, unknown>;") != null);
+    try testing.expect(std.mem.indexOf(u8, ts, "values: Record<string, unknown>;") != null);
+    try testing.expect(std.mem.indexOf(u8, ts, "settings(name: string): Promise<PluginSettings>;") != null);
+    try testing.expect(std.mem.indexOf(u8, ts, "setSetting(name: string, key: string, value: unknown): Promise<unknown>;") != null);
+    try testing.expect(std.mem.indexOf(u8, ts, "permissions: {") != null);
 }
 
 test "v0.6.2: 生成物与声明顺序无关（确定性）" {

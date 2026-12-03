@@ -22,6 +22,14 @@ pub const Error = error{
     InvalidCommandName,
     InvalidEventName,
     InvalidScopePattern,
+    InvalidContributes,
+    InvalidMenuLocation,
+    InvalidMenuId,
+    InvalidMenuLabel,
+    DuplicateMenuId,
+    MenuCommandNotProvided,
+    InvalidAccel,
+    InvalidSettingsSchema,
     OutOfMemory,
 };
 
@@ -67,6 +75,30 @@ pub const EventSpec = struct {
     payload: ?[]const u8 = null,
 };
 
+pub const MenuLocation = enum {
+    app,
+    tray,
+
+    pub fn fromString(s: []const u8) ?MenuLocation {
+        if (std.mem.eql(u8, s, "app")) return .app;
+        if (std.mem.eql(u8, s, "tray")) return .tray;
+        return null;
+    }
+};
+
+pub const MenuContribution = struct {
+    location: MenuLocation,
+    id: []const u8,
+    label: []const u8,
+    command: []const u8,
+    accel: ?[]const u8 = null,
+};
+
+pub const Contributes = struct {
+    menus: []const MenuContribution = &.{},
+    settings_schema: ?[]const u8 = null,
+};
+
 pub const Manifest = struct {
     name: []const u8,
     version: []const u8,
@@ -88,6 +120,8 @@ pub const Manifest = struct {
     event_specs: []const EventSpec = &.{},
     /// v0.8.0：沙箱要求（optional 默认；required 在 auto 模式下按 strict 处理）
     sandbox: @import("plugin_sandbox.zig").Requirement = .optional,
+    /// v0.8.2：菜单与设置面声明（缺省为空）。
+    contributes: Contributes = .{},
 
     /// 前端调用名（DESIGN §1.1：`plugin.method`）
     pub fn invokeName(self: Manifest, alloc: std.mem.Allocator, command: []const u8) ![]u8 {
@@ -99,6 +133,7 @@ pub const Manifest = struct {
 const known_fields = [_][]const u8{
     "name",          "version",   "description", "platforms", "entry",
     "provides",      "subscribes", "permissions", "sandbox",
+    "contributes",
 };
 
 /// 解析并校验。**alloc 必须是 arena**：parse 有意不回收 JSON 树（Manifest 中的
@@ -228,6 +263,11 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Manifest {
         sandbox = @import("plugin_sandbox.zig").Requirement.fromString(sv.string) orelse return error.InvalidJson;
     }
 
+    const contributes = if (obj.get("contributes")) |cv|
+        try parseContributes(alloc, cv, commands)
+    else
+        Contributes{};
+
     return .{
         .name = name,
         .version = version,
@@ -242,7 +282,83 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Manifest {
         .command_specs = command_specs,
         .event_specs = event_specs,
         .sandbox = sandbox,
+        .contributes = contributes,
     };
+}
+
+fn parseContributes(alloc: std.mem.Allocator, v: std.json.Value, commands: []const []const u8) Error!Contributes {
+    if (v != .object) return error.InvalidContributes;
+    var contributes_it = v.object.iterator();
+    while (contributes_it.next()) |kv| {
+        const key = kv.key_ptr.*;
+        if (!std.mem.eql(u8, key, "menus") and !std.mem.eql(u8, key, "settings"))
+            return error.UnknownField;
+    }
+
+    var menus: []const MenuContribution = &.{};
+    if (v.object.get("menus")) |mv| {
+        if (mv != .array) return error.InvalidContributes;
+        const items = try alloc.alloc(MenuContribution, mv.array.items.len);
+        for (mv.array.items, 0..) |item, i| {
+            if (item != .object) return error.InvalidContributes;
+            var menu_it = item.object.iterator();
+            while (menu_it.next()) |kv| {
+                const key = kv.key_ptr.*;
+                const known = std.mem.eql(u8, key, "location") or
+                    std.mem.eql(u8, key, "id") or
+                    std.mem.eql(u8, key, "label") or
+                    std.mem.eql(u8, key, "command") or
+                    std.mem.eql(u8, key, "accel");
+                if (!known) return error.UnknownField;
+            }
+
+            const location_v = item.object.get("location") orelse return error.InvalidMenuLocation;
+            if (location_v != .string) return error.InvalidMenuLocation;
+            const location = MenuLocation.fromString(location_v.string) orelse return error.InvalidMenuLocation;
+
+            const id_v = item.object.get("id") orelse return error.InvalidMenuId;
+            if (id_v != .string or !validMenuId(id_v.string)) return error.InvalidMenuId;
+            for (items[0..i]) |prev| {
+                if (std.mem.eql(u8, prev.id, id_v.string)) return error.DuplicateMenuId;
+            }
+
+            const label_v = item.object.get("label") orelse return error.InvalidMenuLabel;
+            if (label_v != .string or label_v.string.len == 0 or label_v.string.len > 128)
+                return error.InvalidMenuLabel;
+
+            const command_v = item.object.get("command") orelse return error.InvalidCommandName;
+            if (command_v != .string or !validIdent(command_v.string)) return error.InvalidCommandName;
+            var provided = false;
+            for (commands) |candidate| {
+                if (std.mem.eql(u8, candidate, command_v.string)) {
+                    provided = true;
+                    break;
+                }
+            }
+            if (!provided) return error.MenuCommandNotProvided;
+
+            var accel: ?[]const u8 = null;
+            if (item.object.get("accel")) |av| {
+                if (av != .string or !validAccel(av.string)) return error.InvalidAccel;
+                accel = av.string;
+            }
+            items[i] = .{
+                .location = location,
+                .id = id_v.string,
+                .label = label_v.string,
+                .command = command_v.string,
+                .accel = accel,
+            };
+        }
+        menus = items;
+    }
+
+    var settings_schema: ?[]const u8 = null;
+    if (v.object.get("settings")) |sv| {
+        if (sv != .object) return error.InvalidSettingsSchema;
+        settings_schema = try schemaText(alloc, sv);
+    }
+    return .{ .menus = menus, .settings_schema = settings_schema };
 }
 
 const SpecKind = enum { command, event };
@@ -354,6 +470,32 @@ pub fn validIdent(s: []const u8) bool {
     return true;
 }
 
+/// 菜单 id：ASCII 字母/数字或 `-`、`_`、`.`，长度 1..=80。
+fn validMenuId(s: []const u8) bool {
+    if (s.len == 0 or s.len > 80) return false;
+    for (s) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c != '.') return false;
+    }
+    return true;
+}
+
+/// 快捷键：非空 ≤64 字节、无空白、`+` 分隔且至少一个非修饰键。
+fn validAccel(s: []const u8) bool {
+    if (s.len == 0 or s.len > 64) return false;
+    var has_key = false;
+    var it = std.mem.splitScalar(u8, s, '+');
+    while (it.next()) |token| {
+        if (token.len == 0) return false;
+        for (token) |c| if (std.ascii.isWhitespace(c)) return false;
+        const modifier = std.mem.eql(u8, token, "Ctrl") or
+            std.mem.eql(u8, token, "Cmd") or
+            std.mem.eql(u8, token, "Alt") or
+            std.mem.eql(u8, token, "Shift");
+        if (!modifier) has_key = true;
+    }
+    return has_key;
+}
+
 // ---------------------------------------------------------------------------
 // 测试（parse 有意泄漏进调用方 arena —— 每个用例自带 arena，deinit 整体回收）
 // ---------------------------------------------------------------------------
@@ -404,6 +546,131 @@ test "parse: 最小 manifest（provides/permissions 缺省）" {
             try testing.expectEqual(@as(usize, 0), m.commands.len);
             try testing.expectEqual(@as(usize, 0), m.events.len);
             try testing.expectEqual(@as(usize, 0), m.fs_scopes.len);
+        }
+    }.run);
+}
+
+test "parse: contributes menus and settings" {
+    try withArena(struct {
+        fn run(a: std.mem.Allocator) anyerror!void {
+            const m = try parse(a,
+                \\{"name":"p","version":"1.0.0","platforms":["linux"],"entry":{"linux":"b"},
+                \\ "provides":{"commands":["open","toggle"]},
+                \\ "contributes":{
+                \\   "menus":[
+                \\     {"location":"app","id":"open-main","label":"Open","command":"open","accel":"Ctrl+Shift+O"},
+                \\     {"location":"tray","id":"toggle","label":"Toggle","command":"toggle"}
+                \\   ],
+                \\   "settings":{"type":"object","properties":{"enabled":{"type":"boolean"}}}
+                \\ }}
+            );
+            try testing.expectEqual(@as(usize, 2), m.contributes.menus.len);
+            try testing.expectEqual(MenuLocation.app, m.contributes.menus[0].location);
+            try testing.expectEqualStrings("open-main", m.contributes.menus[0].id);
+            try testing.expectEqualStrings("Open", m.contributes.menus[0].label);
+            try testing.expectEqualStrings("open", m.contributes.menus[0].command);
+            try testing.expectEqualStrings("Ctrl+Shift+O", m.contributes.menus[0].accel.?);
+            try testing.expectEqual(MenuLocation.tray, m.contributes.menus[1].location);
+            try testing.expect(m.contributes.menus[1].accel == null);
+            const settings = try std.json.parseFromSlice(std.json.Value, a, m.contributes.settings_schema.?, .{});
+            defer settings.deinit();
+            try testing.expect(settings.value == .object);
+            try testing.expectEqualStrings("object", settings.value.object.get("type").?.string);
+            const enabled = settings.value.object.get("properties").?.object.get("enabled").?;
+            try testing.expectEqualStrings("boolean", enabled.object.get("type").?.string);
+        }
+    }.run);
+}
+
+test "parse: contributes rejects malformed menus and settings" {
+    try withArena(struct {
+        fn run(a: std.mem.Allocator) anyerror!void {
+            const cases = [_]struct { contributes: []const u8, want: Error }{
+                .{ .contributes = "null", .want = error.InvalidContributes },
+                .{ .contributes = "[]", .want = error.InvalidContributes },
+                .{ .contributes = "{\"unknown\":true}", .want = error.UnknownField },
+                .{ .contributes = "{\"menus\":{}}", .want = error.InvalidContributes },
+                .{ .contributes = "{\"menus\":[true]}", .want = error.InvalidContributes },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"unknown\":true}]}", .want = error.UnknownField },
+                .{ .contributes = "{\"menus\":[{\"id\":\"m\",\"label\":\"M\",\"command\":\"go\"}]}", .want = error.InvalidMenuLocation },
+                .{ .contributes = "{\"menus\":[{\"location\":1,\"id\":\"m\",\"label\":\"M\",\"command\":\"go\"}]}", .want = error.InvalidMenuLocation },
+                .{ .contributes = "{\"menus\":[{\"location\":\"main\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\"}]}", .want = error.InvalidMenuLocation },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"label\":\"M\",\"command\":\"go\"}]}", .want = error.InvalidMenuId },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":1,\"label\":\"M\",\"command\":\"go\"}]}", .want = error.InvalidMenuId },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"\",\"label\":\"M\",\"command\":\"go\"}]}", .want = error.InvalidMenuId },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"bad id\",\"label\":\"M\",\"command\":\"go\"}]}", .want = error.InvalidMenuId },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\"}]}", .want = error.InvalidMenuLabel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":false,\"command\":\"go\"}]}", .want = error.InvalidMenuLabel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"\",\"command\":\"go\"}]}", .want = error.InvalidMenuLabel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\"}]}", .want = error.InvalidCommandName },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":1}]}", .want = error.InvalidCommandName },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"bad.name\"}]}", .want = error.InvalidCommandName },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"missing\"}]}", .want = error.MenuCommandNotProvided },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\"},{\"location\":\"tray\",\"id\":\"m\",\"label\":\"M2\",\"command\":\"go\"}]}", .want = error.DuplicateMenuId },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"accel\":1}]}", .want = error.InvalidAccel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"accel\":\"\"}]}", .want = error.InvalidAccel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"accel\":\"Ctrl+Shift\"}]}", .want = error.InvalidAccel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"accel\":\"Ctrl+O \"}]}", .want = error.InvalidAccel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"accel\":\"Ctrl+\\tO\"}]}", .want = error.InvalidAccel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"accel\":\"Ctrl++O\"}]}", .want = error.InvalidAccel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"accel\":\"+O\"}]}", .want = error.InvalidAccel },
+                .{ .contributes = "{\"menus\":[{\"location\":\"app\",\"id\":\"m\",\"label\":\"M\",\"command\":\"go\",\"accel\":\"O+\"}]}", .want = error.InvalidAccel },
+                .{ .contributes = "{\"settings\":null}", .want = error.InvalidSettingsSchema },
+                .{ .contributes = "{\"settings\":[]}", .want = error.InvalidSettingsSchema },
+                .{ .contributes = "{\"settings\":\"x\"}", .want = error.InvalidSettingsSchema },
+            };
+            for (cases) |c| {
+                const text = try std.fmt.allocPrint(
+                    a,
+                    "{{\"name\":\"p\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{{\"linux\":\"b\"}},\"provides\":{{\"commands\":[\"go\"]}},\"contributes\":{s}}}",
+                    .{c.contributes},
+                );
+                try testing.expectError(c.want, parse(a, text));
+            }
+            try testing.expectError(error.InvalidJson, parse(a, "{\"name\":\"p\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{\"linux\":\"b\"},\"contributes\":{\"menus\":["));
+        }
+    }.run);
+}
+
+test "parse: contributes byte limits are inclusive" {
+    try withArena(struct {
+        fn run(a: std.mem.Allocator) anyerror!void {
+            const id = try a.alloc(u8, 80);
+            @memset(id, 'a');
+            const label = try a.alloc(u8, 128);
+            @memset(label, 'L');
+            const accel = try a.alloc(u8, 64);
+            @memcpy(accel[0..5], "Ctrl+");
+            @memset(accel[5..], 'k');
+            const valid = try std.fmt.allocPrint(
+                a,
+                "{{\"name\":\"p\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{{\"linux\":\"b\"}},\"provides\":{{\"commands\":[\"go\"]}},\"contributes\":{{\"menus\":[{{\"location\":\"app\",\"id\":\"{s}\",\"label\":\"{s}\",\"command\":\"go\",\"accel\":\"{s}\"}}]}}}}",
+                .{ id, label, accel },
+            );
+            const m = try parse(a, valid);
+            try testing.expectEqual(@as(usize, 80), m.contributes.menus[0].id.len);
+            try testing.expectEqual(@as(usize, 128), m.contributes.menus[0].label.len);
+            try testing.expectEqual(@as(usize, 64), m.contributes.menus[0].accel.?.len);
+
+            const bad_cases = [_]struct { id_len: usize, label_len: usize, accel_len: usize, want: Error }{
+                .{ .id_len = 81, .label_len = 1, .accel_len = 1, .want = error.InvalidMenuId },
+                .{ .id_len = 1, .label_len = 129, .accel_len = 1, .want = error.InvalidMenuLabel },
+                .{ .id_len = 1, .label_len = 1, .accel_len = 65, .want = error.InvalidAccel },
+            };
+            for (bad_cases) |c| {
+                const bad_id = try a.alloc(u8, c.id_len);
+                @memset(bad_id, 'a');
+                const bad_label = try a.alloc(u8, c.label_len);
+                @memset(bad_label, 'L');
+                const bad_accel = try a.alloc(u8, c.accel_len);
+                @memset(bad_accel, 'K');
+                const invalid = try std.fmt.allocPrint(
+                    a,
+                    "{{\"name\":\"p\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{{\"linux\":\"b\"}},\"provides\":{{\"commands\":[\"go\"]}},\"contributes\":{{\"menus\":[{{\"location\":\"app\",\"id\":\"{s}\",\"label\":\"{s}\",\"command\":\"go\",\"accel\":\"{s}\"}}]}}}}",
+                    .{ bad_id, bad_label, bad_accel },
+                );
+                try testing.expectError(c.want, parse(a, invalid));
+            }
         }
     }.run);
 }

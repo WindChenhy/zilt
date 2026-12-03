@@ -5,6 +5,10 @@ on:
     branches: [main, master]
     paths:
       - "src/**"
+      - "plugins/**"
+      - "scripts/**"
+      - "frontend/**"
+      - "docs/**"
       - "build.zig"
       - "build.zig.zon"
       - ".github/workflows/macos.yml"
@@ -12,6 +16,10 @@ on:
     branches: [main, master]
     paths:
       - "src/**"
+      - "plugins/**"
+      - "scripts/**"
+      - "frontend/**"
+      - "docs/**"
       - "build.zig"
       - "build.zig.zon"
       - ".github/workflows/macos.yml"
@@ -52,6 +60,27 @@ jobs:
 
       - name: Unit tests
         run: zig build test
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # v0.8.4：插件 v2 文档漂移 / 官方插件 mock-host / 跨平台插件 E2E
+      - name: Plugin v2 checks (API docs / official plugins / E2E)
+        run: |
+          set -o pipefail
+          zig build check-plugin-api
+          node scripts/test-official-plugins.mjs
+          node scripts/plugin-v2-e2e.mjs 2>&1 | tee plugin-v2-e2e.log
+
+      - name: Upload plugin E2E log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-plugin-e2e-${{ matrix.arch }}
+          path: plugin-v2-e2e.log
+          if-no-files-found: warn
 
       - name: Smoke (window + WKWebView + asset + IPC roundtrip + screenshot)
         run: |
@@ -129,6 +158,9 @@ jobs:
           grep -qF "[macos] updater ok=true" smoke.log
           # v0.7.6：进程外插件（demo 回环 + hostFs 允许/拒绝）
           grep -qF "[macos] plugin ok=true" smoke.log
+          # v0.8.2：原生插件菜单探针（app + tray）
+          grep -qF "[plugin-menu] platform=macos location=app ok=true" smoke.log
+          grep -qF "[plugin-menu] platform=macos location=tray ok=true" smoke.log
           # v0.5.8：系统信息 / 光标 / Shell / 系统事件观察者 / Accessibility 标签
           grep -qF "[macos] sysinfo ok=true" smoke.log
           grep -qF "[macos] cursor ok=true" smoke.log

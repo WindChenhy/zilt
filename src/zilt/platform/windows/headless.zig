@@ -141,14 +141,33 @@ fn headlessChildPid(handle: std.process.Child.Id) u32 {
     return @intCast(win32.GetProcessId(handle));
 }
 
-/// v0.8.1：headless 的 `__zilt.plugins`（status/restart/permissions.*）——供 CI/E2E 读取。
+fn pluginsStrField(obj: ?std.json.ObjectMap, key: []const u8) ?[]const u8 {
+    const o = obj orelse return null;
+    const value = o.get(key) orelse return null;
+    return if (value == .string) value.string else null;
+}
+
+/// v0.8.1：headless 的 `__zilt.plugins`（status/restart/settings/permissions.*）——供 CI/E2E 读取。
 fn pluginsApiHeadless(_: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 {
-    const h = g_plugin_host orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+    const h = g_plugin_host orelse {
+        if (std.mem.eql(u8, action, "settings") or std.mem.eql(u8, action, "setSetting")) return error.PluginsNotAvailable;
+        return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+    };
     if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
     if (std.mem.eql(u8, action, "permissions.list")) return h.aclJson(alloc);
     var parsed = if (args_json) |j| std.json.parseFromSlice(std.json.Value, alloc, j, .{}) catch null else null;
     defer if (parsed) |*p| p.deinit();
     const obj: ?std.json.ObjectMap = if (parsed) |p| (if (p.value == .object) p.value.object else null) else null;
+    if (std.mem.eql(u8, action, "settings")) {
+        const name = pluginsStrField(obj, "name") orelse return error.MissingName;
+        return h.settingsJson(alloc, name);
+    }
+    if (std.mem.eql(u8, action, "setSetting")) {
+        const name = pluginsStrField(obj, "name") orelse return error.MissingName;
+        const key = pluginsStrField(obj, "key") orelse return error.MissingKey;
+        const value = pluginsStrField(obj, "value") orelse return error.MissingValue;
+        return h.setSettingJson(alloc, name, key, value);
+    }
     if (std.mem.eql(u8, action, "restart")) {
         const ok = if (obj) |o| (if (o.get("name")) |v| (if (v == .string) h.restart(v.string) else false) else false) else false;
         return alloc.dupe(u8, if (ok) "true" else "false");

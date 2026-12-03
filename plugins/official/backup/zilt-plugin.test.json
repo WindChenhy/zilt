@@ -1,0 +1,1 @@
+{"calls":[{"name":"createBackup","arguments":{"paths":["../secret.txt"]},"expectError":"invalid path"}]}

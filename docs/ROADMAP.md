@@ -1,9 +1,13 @@
-# Zilt 路线图 —— v0.4.x–v0.7 系列规划（v0.5.x 进行中）
+# Zilt 路线图 —— v0.4.x–v0.10 系列规划（v0.8.x 已交付，v0.9 移动端待启动）
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.8.1**（权限 v2——prompt/remember/revoke + `plugin-acl.json` 持久化；2026-12-02，
-> spec 见 [DESIGN_v0.7.7-v0.8.md](DESIGN_v0.7.7-v0.8.md) §3.2）。
+> 当前：**v0.8.4**（插件平台 2.0 收口——`contributes.menus/settings` + 三平台原生菜单、
+> registry v2 + 离线 `plugin publish`、四个官方插件、`PLUGIN_API.md` 生成器与三平台 CI；
+> 2026-12-03，spec 见 [DESIGN_v0.7.7-v0.8.md](DESIGN_v0.7.7-v0.8.md) §3.7，
+> 交付台账见 §6 与 [IMPLEMENTATION_STATUS_v0.8.2-v0.8.4.md](IMPLEMENTATION_STATUS_v0.8.2-v0.8.4.md)）。
+> 上一版：**v0.8.1**（权限 v2——prompt/remember/revoke + `plugin-acl.json` 持久化；
+> tag `v0.8.1`）。
 > 上一版：**v0.8.0**（沙箱基础 off/auto/strict + Job Object / bwrap / sandbox-exec + `sandboxMode`；
 > tag `v0.8.0` → `e4630f6`）。
 > 上一版：**v0.7.8**（插件运行时与类型——异步代理/取消/流式 + manifest schema 与 TS codegen +
@@ -888,6 +892,26 @@ permission / drop 均 `grep -qF` 强制）：
 - Universal：x86_64 + arm64 双构建 + `lipo`（需 macOS 宿主）
 - 安全存储：Security.framework Keychain（`kSecClassGenericPassword`，与 Linux
   libsecret 的 `secret:` 标记同语义）
+
+## 6. v0.8.2–v0.8.4 交付（2026-12）
+
+| 版本 | 主题 | 交付 | 验收证据 |
+|---|---|---|---|
+| v0.8.2 | 插件贡献面 | manifest `contributes.menus/settings` + 严格校验；设置存储（schema 子集/默认值/原子写）；Host 设置 RPC + 前端 `plugins.settings/setSetting`；Host 菜单注册表；Windows / Linux GTK3+GTK4 / macOS 原生 app+tray 菜单与 detached 命令派发 | `zig build test`；三平台 `[plugin-menu] platform=... location=... ok=true` 冒烟标记 |
+| v0.8.3 | 分发与官方插件 | registry v1 读取兼容 + v2 校验/确定性渲染；`min_zilt` 硬门槛；相对 repo 解析；离线 `zilt plugin publish`；递归插件发现；四个官方 Node 插件（github/llm/rss/backup）+ mock-host 测试 | `zig build test`；`node scripts/test-official-plugins.mjs`；`zig build` 后 `zig-out/plugins/official/*` 存在 |
+| v0.8.4 | 文档与 CI 收口 | `zig build gen-plugin-api` / `check-plugin-api` 生成 `docs/PLUGIN_API.md`；README/PLUGINS/ROADMAP/THREAT_MODEL/SECURITY_CHECKLIST 同步；三平台 CI 接入插件 v2 E2E | `zig build check-plugin-api`；`node scripts/plugin-v2-e2e.mjs`；CI 三平台 job |
+
+### v0.9 冻结/弃用准备（候选，未批准）
+
+- **稳定面候选**：manifest v2 字段与校验错误名、`window.zilt.plugins.*`、
+  `zilt/fs|http|settings` 的参数/结果/错误名、`plugin:<name>:<id>` 菜单路由、
+  registry v2 语义。
+- **拟弃用候选**：纯字符串形式的 `provides.commands/events`（迁移到对象 + schema）；
+  registry v1 写入（读取继续保留）。
+- **迁移提示**：新增必填字段走 major；错误名只增不改；schema 子集扩展需同步
+  `gen-plugin-api` 与漂移检查。
+- **外审清单**：API 命名一致性、错误名穷举、沙箱平台矩阵复核、registry 供应链
+  元数据、官方插件最小权限。**本清单为候选，不代表冻结已批准。**
 - 更新器：Zilt 现有 ed25519 清单 + DMG 替换/Sparkle appcast 选型（对齐 Wails
   Updater 的 Sparkle AppCast provider）
 - WebDriver：safaridriver / WebKit automation 可行性验证（Tauri 的 tauri-driver

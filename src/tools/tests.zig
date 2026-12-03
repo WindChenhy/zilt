@@ -25,6 +25,8 @@ test {
     _ = @import("plugin_tsgen.zig");
     // v0.7.8：plugin dev/test（测试文件解析 + MCP 行匹配 + 结果提取）
     _ = @import("plugin_dev.zig");
+    // v0.8.4：PLUGIN_API 文档生成（确定性 + 官方插件索引排序）
+    _ = @import("gen_plugin_api.zig");
 
     if (builtin.os.tag == .windows) {
         _ = @import("win_env.zig");

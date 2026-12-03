@@ -1,0 +1,15 @@
+{
+  "name": "llm",
+  "version": "1.0.0",
+  "description": "OpenAI 兼容 Chat Completions 官方参考插件（密钥仅从 ZILT_LLM_API_KEY 读取）",
+  "platforms": ["windows", "linux", "macos"],
+  "entry": {"windows": "bin/llm.mjs", "linux": "bin/llm.mjs", "macos": "bin/llm.mjs"},
+  "provides": {
+    "commands": [
+      {"name": "chat", "input": {"type": "object", "properties": {"messages": {"type": "array", "items": {"type": "object", "properties": {"role": {"type": "string", "enum": ["system", "user", "assistant"]}, "content": {"type": "string"}}, "required": ["role", "content"]}}, "model": {"type": "string"}, "temperature": {"type": "number"}, "maxTokens": {"type": "integer"}}, "required": ["messages"]}, "output": {"type": "object", "properties": {"model": {"type": "string"}, "text": {"type": "string"}}}}
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {"http": ["https://api.openai.com/**"]}
+}

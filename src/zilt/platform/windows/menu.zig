@@ -7,18 +7,75 @@ const std = @import("std");
 const win32 = @import("win32.zig");
 const Config = @import("../../config.zig").Config;
 const accel_mod = @import("../../accel.zig");
+const plugin_host = @import("../../plugin_host.zig");
+const plugin_manifest = @import("../../plugin_manifest.zig");
+
+const APP_RESERVED_ID_BEGIN: usize = 0xE000; // windowKeyBinding
+const APP_RESERVED_ID_END: usize = 0xF000; // Escape
+
+/// Win32 命令 id 分配游标。usize 计数避免 u16 回绕；app 菜单跳过窗口按键绑定保留区。
+pub const NativeIdCursor = struct {
+    next: usize,
+    skip_app_reserved: bool,
+
+    pub fn init(first: usize, skip_app_reserved: bool) NativeIdCursor {
+        return .{ .next = first, .skip_app_reserved = skip_app_reserved };
+    }
+
+    pub fn take(self: *NativeIdCursor) ?u16 {
+        if (self.skip_app_reserved and self.next >= APP_RESERVED_ID_BEGIN and self.next <= APP_RESERVED_ID_END) {
+            self.next = APP_RESERVED_ID_END + 1;
+        }
+        if (self.next > std.math.maxInt(u16)) return null;
+        const id: u16 = @intCast(self.next);
+        self.next += 1;
+        return id;
+    }
+};
+
+/// 原生插件命令 id → Host namespaced id。字符串由本表持有，直到菜单重建/销毁。
+pub const PluginMenuMap = struct {
+    const Item = struct { win_id: u16, id: []const u8 };
+
+    items: std.ArrayListUnmanaged(Item) = .empty,
+
+    pub fn add(self: *PluginMenuMap, alloc: std.mem.Allocator, win_id: u16, id: []const u8) !void {
+        const owned = try alloc.dupe(u8, id);
+        errdefer alloc.free(owned);
+        try self.items.append(alloc, .{ .win_id = win_id, .id = owned });
+    }
+
+    pub fn resolve(self: *const PluginMenuMap, win_id: u16) ?[]const u8 {
+        for (self.items.items) |item| {
+            if (item.win_id == win_id) return item.id;
+        }
+        return null;
+    }
+
+    pub fn deinit(self: *PluginMenuMap, alloc: std.mem.Allocator) void {
+        for (self.items.items) |item| alloc.free(item.id);
+        self.items.deinit(alloc);
+        self.* = .{};
+    }
+};
+
+/// 运行时统计叶子 id 数量；顺序与 collectIds / buildWin32 的深度优先顺序一致。
+pub fn countIds(items: []const Config.MenuItem) usize {
+    var count: usize = 0;
+    for (items) |it| {
+        if (it.items) |children| {
+            count += countIds(children);
+        } else if (it.id != null) {
+            count += 1;
+        }
+    }
+    return count;
+}
 
 /// 深度优先收集全部叶子项的字符串 id（comptime）。
 pub fn collectIds(comptime items: []const Config.MenuItem) []const []const u8 {
     comptime {
-        var count: usize = 0;
-        for (items) |it| {
-            if (it.items) |children| {
-                count += collectIds(children).len;
-            } else if (it.id != null) {
-                count += 1;
-            }
-        }
+        const count = countIds(items);
         var ids: [count][]const u8 = undefined;
         var i: usize = 0;
         for (items) |it| {
@@ -67,6 +124,64 @@ pub fn buildPopup(allocator: std.mem.Allocator, items: []const Config.MenuItem, 
     errdefer _ = win32.DestroyMenu(hmenu);
     try fill(allocator, hmenu, items, &counter, null);
     return hmenu;
+}
+
+pub const PluginAppendResult = struct {
+    next_id: usize = 0,
+    appended: usize = 0,
+    exhausted: usize = 0,
+};
+
+/// 把指定 location 的 Host 菜单项追加到已有 HMENU，并登记原生 id → namespaced id。
+/// id 空间耗尽时跳过后续项，由调用方根据 exhausted 计数记录日志。
+pub fn appendPluginEntries(
+    alloc: std.mem.Allocator,
+    hmenu: win32.HMENU,
+    entries: []const plugin_host.MenuEntry,
+    location: plugin_manifest.MenuLocation,
+    cursor: *NativeIdCursor,
+    map: *PluginMenuMap,
+) !PluginAppendResult {
+    var result = PluginAppendResult{ .next_id = cursor.next };
+    for (entries) |entry| {
+        if (entry.location != location) continue;
+        const win_id = cursor.take() orelse {
+            result.exhausted += 1;
+            continue;
+        };
+        const label_text = if (entry.accel) |accel|
+            try std.fmt.allocPrint(alloc, "{s}\t{s}", .{ entry.label, accel })
+        else
+            try alloc.dupe(u8, entry.label);
+        defer alloc.free(label_text);
+        const label_w = try std.unicode.utf8ToUtf16LeAllocZ(alloc, label_text);
+        defer alloc.free(label_w);
+        if (win32.AppendMenuW(hmenu, win32.MF_STRING, win_id, label_w.ptr) == 0) return error.AppendMenuFailed;
+        try map.add(alloc, win_id, entry.id);
+        result.appended += 1;
+    }
+    result.next_id = cursor.next;
+    return result;
+}
+
+pub const BuiltWin32Menu = struct {
+    hmenu: win32.HMENU,
+    plugins: PluginAppendResult,
+};
+
+/// 构建完整应用菜单：保留 Config.MenuItem 的原生行为，再按 Host 顺序追加 app 插件项。
+pub fn buildWin32WithPluginEntries(
+    alloc: std.mem.Allocator,
+    items: []const Config.MenuItem,
+    entries: []const plugin_host.MenuEntry,
+    bitmaps: ?*std.ArrayListUnmanaged(win32.HBITMAP),
+    plugin_ids: *PluginMenuMap,
+) !BuiltWin32Menu {
+    const hmenu = try buildWin32WithIcons(alloc, items, bitmaps);
+    errdefer _ = win32.DestroyMenu(hmenu);
+    var cursor = NativeIdCursor.init(countIds(items) + 1, true);
+    const plugins = try appendPluginEntries(alloc, hmenu, entries, .app, &cursor, plugin_ids);
+    return .{ .hmenu = hmenu, .plugins = plugins };
 }
 
 /// 弹出菜单 id → 字符串 id（base 为 buildPopup 起始值；运行时查找，
@@ -213,6 +328,82 @@ test "collectIds: 深度优先叶子 id" {
     try testing.expectEqualStrings("open", ids[0]);
     try testing.expectEqualStrings("exit", ids[1]);
     try testing.expectEqualStrings("about", ids[2]);
+}
+
+test "countIds: runtime menu trees match the comptime leaf order" {
+    try testing.expectEqual(@as(usize, 3), countIds(&TestMenu));
+    const no_ids = [_]Config.MenuItem{
+        .{ .label = "Display only" },
+        .{ .label = "-" },
+        .{ .label = "Nested", .items = &.{.{
+            .label = "Action",
+            .id = "nested.action",
+        }} },
+    };
+    try testing.expectEqual(@as(usize, 1), countIds(&no_ids));
+    try testing.expectEqual(@as(usize, 0), countIds(&[_]Config.MenuItem{}));
+}
+
+test "NativeIdCursor assigns collision-free ids and never wraps" {
+    var app = NativeIdCursor.init(4, true);
+    try testing.expectEqual(@as(u16, 4), app.take().?);
+    try testing.expectEqual(@as(u16, 5), app.take().?);
+
+    var reserved = NativeIdCursor.init(0xE000, true);
+    try testing.expectEqual(@as(u16, 0xF001), reserved.take().?);
+    try testing.expectEqual(@as(u16, 0xF002), reserved.take().?);
+
+    var tray = NativeIdCursor.init(0xE000, false);
+    try testing.expectEqual(@as(u16, 0xE000), tray.take().?);
+
+    var exhausted = NativeIdCursor.init(0xFFFF, false);
+    try testing.expectEqual(@as(u16, 0xFFFF), exhausted.take().?);
+    try testing.expect(exhausted.take() == null);
+    try testing.expect(exhausted.take() == null);
+
+    var beyond = NativeIdCursor.init(0x10000, false);
+    try testing.expect(beyond.take() == null);
+}
+
+test "PluginMenuMap owns namespaced ids and ignores unknown commands" {
+    var map = PluginMenuMap{};
+    defer map.deinit(testing.allocator);
+    try map.add(testing.allocator, 7, "plugin:demo:open");
+    try map.add(testing.allocator, 8, "plugin:demo:quit");
+    try testing.expectEqualStrings("plugin:demo:open", map.resolve(7).?);
+    try testing.expectEqualStrings("plugin:demo:quit", map.resolve(8).?);
+    try testing.expect(map.resolve(6) == null);
+    try testing.expect(map.resolve(9) == null);
+}
+
+test "appendPluginEntries filters locations and skips exhausted native ids" {
+    const MenuEntry = @import("../../plugin_host.zig").MenuEntry;
+    const entries = [_]MenuEntry{
+        .{
+            .plugin = "demo",
+            .id = "plugin:demo:app",
+            .location = .app,
+            .label = "App action",
+            .command = "app",
+            .accel = null,
+        },
+        .{
+            .plugin = "demo",
+            .id = "plugin:demo:tray",
+            .location = .tray,
+            .label = "Tray action",
+            .command = "tray",
+            .accel = null,
+        },
+    };
+    var cursor = NativeIdCursor.init(0x10000, false);
+    var map = PluginMenuMap{};
+    defer map.deinit(testing.allocator);
+    const result = try appendPluginEntries(testing.allocator, null, &entries, .app, &cursor, &map);
+    try testing.expectEqual(@as(usize, 0), result.appended);
+    try testing.expectEqual(@as(usize, 1), result.exhausted);
+    try testing.expectEqual(@as(usize, 0x10000), result.next_id);
+    try testing.expectEqual(@as(usize, 0), map.items.items.len);
 }
 
 test "idFromIndex: 双向映射" {

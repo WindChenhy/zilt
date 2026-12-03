@@ -4,7 +4,7 @@
 > 定位：v0.7 插件线的**分发/运维/运行时收口**（v0.7.7–v0.7.8），以及 v0.8「插件平台 2.0」。
 > 对标：**Wails v3.1.0（2026-11-01）+ v3.2.0-nightly（2026-11-23）**、**Tauri 2.13.0（2026-11-28）**。
 > 用户拍板（2026-12-01）：v0.8 主轴 = **插件平台 2.0**；移动端不进入 v0.8，留 v0.9/1.x。
-> 状态：规划稿，未实施；切片实施前允许按实测微调。
+> 状态：v0.8.0 / v0.8.1 已实施；v0.8.2–v0.8.4 实施细化已于 2026-12-02 用户确认，待实现；切片实施前允许按实测微调。
 
 ---
 
@@ -412,6 +412,72 @@ manifest 新增 `contributes`（均可选）：
 | 0.8.2 | `contributes.menus` + `contributes.settings` + `zilt/settings` | 菜单回环；设置读写；schema 枚举；demo 示例 |
 | 0.8.3 | registry v2 + 官方插件 4 个 + `plugin publish` | 搜索/安装/升级/验签；官方插件 E2E；发布校验 |
 | 0.8.4 | 文档/示例/CI 收口 + 1.0 准备清单 | 三平台 CI 绿；文档齐全；零回归 |
+
+### 3.7 v0.8.2–v0.8.4 实施细化（2026-12-02 用户确认）
+
+> 基线：v0.8.1（`357f870`）。本节是 §3.3–§3.6 的实施补充，不改变既有目标；如与上文冲突，以本节为准。
+> 发布边界：实现到 v0.8.4，逐阶段升版本；**不打 tag、不 push、不发 Release**。
+
+#### 3.7.1 已核实的前置缺陷
+
+| 缺陷 | 证据 | 修复 |
+|---|---|---|
+| `keepManifest` 未复制 `sandbox`，导致 `sandbox: "required"` 装载后丢失 | `src/zilt/plugin_host.zig:690-722` | 保留完整 manifest，并补装载回归测试 |
+| `wrapArgv` 已生成 bwrap/sandbox-exec 包装，但 `Host.start` 未调用，Linux/macOS 实际未按报告模式隔离 | `src/zilt/plugin_sandbox.zig:132-183`、`src/zilt/plugin_host.zig:904-927` | spawn 前应用 `wrapArgv`，补 argv/启动路径测试；Windows Job Object 逻辑保持 |
+
+#### 3.7.2 总体架构
+
+采用 **Host 中心化扩展**：
+
+1. `plugin_manifest.zig` 统一解析 `contributes.menus/settings`，严格校验菜单 location/id/command/accel 与设置 schema 子集。
+2. 新增 `plugin_settings.zig`，统一负责 `<appData>/plugins/<name>/settings.json` 的读取、默认值合并、schema 校验、原子写入与大小限制。
+3. `plugin_host.zig` 完整保留 manifest，统一管理菜单注册/注销与设置 RPC；反向 `zilt/settings` 与 fs/http 共用 reader、并发上限和 stdin 写锁。
+4. Windows/Linux/macOS 后端只实现原生菜单注册、重建与点击路由；点击统一进入 `Host.invoke("插件名.命令")`，不直接阻塞 UI 线程。headless 提供设置 API，不注册原生菜单。
+5. registry 在现有模块上演进，不另起平行实现；四套 `plugins` runtime API 统一复用 Host 能力。
+
+#### 3.7.3 v0.8.2 接口与语义
+
+**菜单**
+
+- `contributes.menus[]` 字段：`location`（`app` / `tray`）、`id`、`label`、`command`、可选 `accel`。
+- 装载时注册，禁用/卸载时注销；内部 id 为 `plugin:<name>:<id>`，避免与宿主菜单冲突。
+- Windows/Linux 增加动态 app menu 重建；macOS 新建动态 app menu 模型；三平台 tray 均接入原生菜单。
+- 菜单点击走与 IPC 相同的插件 dispatch 路径；平台 smoke 探针程序化触发菜单 action，断言插件命令回环。
+
+**设置**
+
+- `window.zilt.plugins.settings(name)` → `{schema, values}`。
+- `window.zilt.plugins.setSetting(name,key,value)` → 更新后的值。
+- 反向 `zilt/settings`：`get` → `{value}`；`set` → `{value}`；`all` → `{values}`。
+- schema 子集：`object/properties/required`、`string`、`integer`、`number`、`boolean`、`array/items`、`enum`、`nullable`、`default`；未知 type、未知设置 key、越界值返回结构化错误。
+- 默认值在读取时合并，不强制落盘；写入原子替换，文件大小设上限。
+- `settings.json` 不是 secret store；官方 LLM 插件的 API key 从环境变量读取，不写入设置文件。
+
+#### 3.7.4 v0.8.3 registry 与官方插件
+
+- registry 兼容读取 v1/v2，新产出统一为 v2；校验 categories、多版本、checksum、min_zilt、sandbox 与 semver，拒绝重复版本和非法摘要。
+- `search/info` 展示分类、最低 Zilt 版本与沙箱提示；`add/update` 重新解析 registry 元数据并校验 checksum。
+- `min_zilt` 为硬性兼容门槛；`sandbox` 为安装前提示。相对 `repo` 路径以 registry 文件所在目录解析。
+- `zilt plugin publish <dir> [--out <file>] [--registry <path>]`：校验 manifest、入口、schema、权限与树哈希，生成 v2 条目；不自动改 manifest、不接触远端；同一 registry 中版本必须递增，重复版本拒绝。
+- 官方插件位于 `plugins/official/{github,llm,rss,backup}`，每个都是无外部依赖的独立 Node MCP 插件，只使用 `zilt/http` 或 `zilt/fs`。
+- 递归发现 `plugins/official/*`，接入 TS 生成、CLI 扫描和 CI；默认示例应用仍只装载 demo/pilot。
+
+#### 3.7.5 v0.8.4 文档、示例与 CI
+
+- 新增 `docs/PLUGIN_API.md`，覆盖 manifest v2、反向代理、权限、菜单/设置、沙箱矩阵、registry v2 与 publish。
+- API 文档为 checked-in 静态文件，由 Zig 侧生成器从 manifest 类型、协议/API 声明与官方 manifest 示例生成；CI 检查无漂移。
+- 同步更新 `docs/PLUGINS.md`、README、ROADMAP、THREAT_MODEL/SECURITY_CHECKLIST，清理“HTTP 同步、尚无沙箱”等旧描述。
+- demo 升级为 v2 示例：命令/事件 schema、app/tray 菜单、设置 schema 与插件读取设置回环；`plugin new` 增加 `--with-settings` / `--with-menu`。
+- 新增跨平台 `plugin-v2-e2e.mjs`，覆盖 registry v2、publish、官方插件 mock-host 与 settings RPC；三平台均运行。
+- 现有 Linux plugin lifecycle E2E 扩展菜单/设置/registry v2；Windows/macOS smoke 增加平台菜单动作探针；macOS workflow 路径过滤纳入 `plugins/**`、`scripts/**`、`frontend/**`。
+- 按 0.8.2 → 0.8.3 → 0.8.4 逐阶段升版本，最终 `src/project.zig` 与 `build.zig.zon` 为 `0.8.4`。
+- 补充 v0.9 API 冻结/弃用策略草案与外审清单，仅文档，不执行外审。
+
+#### 3.7.6 验收与未决项
+
+- Windows 本地执行：`zig build test`、`zig build`、`zig build gen`、插件 TS 检查、plugin-v2 E2E、文档生成检查。
+- Linux/macOS 执行可用的交叉编译/静态检查；原生菜单与三平台 CI 在推送后验证，未本地执行项明确记录。
+- 无剩余阻塞决策；tag/push/Release 不在本次范围。
 
 ---
 

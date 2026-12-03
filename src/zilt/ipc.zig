@@ -1793,6 +1793,11 @@ const runtime_js_head =
     \\    plugins: {
     \\      status: () => builtin('__zilt.plugins', { action: 'status' }),
     \\      restart: (name) => builtin('__zilt.plugins', { action: 'restart', name }),
+    \\      // v0.8.2：插件设置（schema + values；值按 JSON 类型传递）
+    \\      settings: (name) => builtin('__zilt.plugins', { action: 'settings', name }),
+    \\      setSetting: (name, key, value) => builtin('__zilt.plugins', {
+    \\        action: 'setSetting', name, key, value: JSON.stringify(value),
+    \\      }),
     \\      // v0.8.1：运行时权限（prompt 响应 / 查看 / 授权 / 撤销；持久化在 <appData>/plugin-acl.json）
     \\      permissions: {
     \\        list: () => builtin('__zilt.plugins', { action: 'permissions.list' }),
@@ -2200,6 +2205,24 @@ test "v0.1.23: runtime_js 的版本号来自 version.zig（拼接无语法破坏
     };
     // 版本行必须自成一行（前后都是换行），否则拼进 JS 会破坏语法
     try testing.expect(at == 0 or runtime_js[at - 1] == '\n');
+}
+
+test "v0.8.2: runtime_js exposes plugin settings and setSetting" {
+    try testing.expect(std.mem.indexOf(
+        u8,
+        runtime_js,
+        "settings: (name) => builtin('__zilt.plugins', { action: 'settings', name }),",
+    ) != null);
+    try testing.expect(std.mem.indexOf(
+        u8,
+        runtime_js,
+        "setSetting: (name, key, value) => builtin('__zilt.plugins', {",
+    ) != null);
+    try testing.expect(std.mem.indexOf(
+        u8,
+        runtime_js,
+        "action: 'setSetting', name, key, value: JSON.stringify(value),",
+    ) != null);
 }
 
 const TestCommands = struct {

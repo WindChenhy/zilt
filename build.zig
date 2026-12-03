@@ -562,6 +562,22 @@ pub fn build(b: *std.Build) void {
     const gen_step = b.step("gen", "Generate frontend TS bindings");
     gen_step.dependOn(&gen_run.step);
 
+    // ---- v0.8.4：插件 API 文档生成 / 漂移检查 ----
+    const plugin_api_mod = b.createModule(.{
+        .root_source_file = b.path("src/tools/gen_plugin_api.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zilt", .module = zilt_mod }},
+    });
+    const plugin_api_exe = b.addExecutable(.{ .name = "zilt-gen-plugin-api", .root_module = plugin_api_mod });
+    const plugin_api_run = b.addRunArtifact(plugin_api_exe);
+    const plugin_api_step = b.step("gen-plugin-api", "Generate docs/PLUGIN_API.md");
+    plugin_api_step.dependOn(&plugin_api_run.step);
+    const plugin_api_check_run = b.addRunArtifact(plugin_api_exe);
+    plugin_api_check_run.setEnvironmentVariable("ZILT_CHECK_PLUGIN_API", "1");
+    const plugin_api_check_step = b.step("check-plugin-api", "Verify docs/PLUGIN_API.md matches the generator");
+    plugin_api_check_step.dependOn(&plugin_api_check_run.step);
+
     // ---- capability 清单（v0.1.11）：构建时由编译期 security 配置生成 ----
     const cap_mod = b.createModule(.{
         .root_source_file = b.path("src/tools/gen_capabilities.zig"),
@@ -646,6 +662,12 @@ pub fn build(b: *std.Build) void {
             .source_dir = b.path("plugins/pilot-store"),
             .install_dir = .{ .custom = "plugins" },
             .install_subdir = "pilot-store",
+        }).step);
+        // v0.8.3：官方插件树（递归发现；安装后 zig-out/plugins/official/<name>/）
+        b.getInstallStep().dependOn(&b.addInstallDirectory(.{
+            .source_dir = b.path("plugins/official"),
+            .install_dir = .{ .custom = "plugins" },
+            .install_subdir = "official",
         }).step);
     }
 

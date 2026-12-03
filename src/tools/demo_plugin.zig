@@ -8,13 +8,15 @@
 //!   hostFs —— v0.7.6：反向 zilt/fs 请求经宿主代理执行，结果回 → {"fs":<result>}
 //!             （拒绝时为 {"error":"<名称>"}，供冒烟断言 ScopeDenied/PathEscape）
 //!   hostHttp —— v0.7.6：反向 zilt/http（结果 → {"http":<result>}；拒绝 → {"error":...}）
+//!   menuApp / menuTray —— v0.8.2：原生 app/tray 菜单点击探针（{} 即可调用）
+//!   settingsAll / settingsSet —— v0.8.2：反向 zilt/settings（全量读 / 单键写）
 //!
 //! stdin EOF → 退出。
 
 const std = @import("std");
 
 // 行协议：响应必须单行（宿主按 \n 分帧——多行 JSON 会被逐行误解析）
-const tools_json = "{\"tools\":[{\"name\":\"echo\",\"description\":\"回显 arguments\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"fail\",\"description\":\"恒定失败（冒烟断言错误传导）\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"emit\",\"description\":\"发一条 zilt/plugin-event 通知\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"hostFs\",\"description\":\"经宿主代理执行 zilt/fs\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"hostHttp\",\"description\":\"经宿主代理执行 zilt/http\",\"inputSchema\":{\"type\":\"object\"}}]}";
+const tools_json = "{\"tools\":[{\"name\":\"echo\",\"description\":\"回显 arguments\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"fail\",\"description\":\"恒定失败（冒烟断言错误传导）\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"emit\",\"description\":\"发一条 zilt/plugin-event 通知\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"hostFs\",\"description\":\"经宿主代理执行 zilt/fs\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"hostHttp\",\"description\":\"经宿主代理执行 zilt/http\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"menuApp\",\"description\":\"app 菜单点击探针\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"menuTray\",\"description\":\"tray 菜单点击探针\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"settingsAll\",\"description\":\"读取全部设置（反向 zilt/settings）\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"settingsSet\",\"description\":\"写入单键设置（反向 zilt/settings）\",\"inputSchema\":{\"type\":\"object\"}}]}";
 
 /// 插件 → 宿主反向请求 id（与宿主 tools/call id 空间无关）。
 var g_host_req_id: u32 = 900000;
@@ -99,12 +101,48 @@ fn respond(alloc: std.mem.Allocator, rd: *std.Io.Reader, wr: anytype, line: []co
             return writeToolResult(alloc, wr, id_json, "{\"emitted\":true}");
         }
         if (std.mem.eql(u8, name_v.string, "hostFs")) {
-            const text = try hostCall(alloc, rd, wr, "zilt/fs", "fs", params);
+            const args_text = try toolArguments(alloc, params);
+            defer alloc.free(args_text);
+            const text = try hostCall(alloc, rd, wr, "zilt/fs", "fs", args_text);
             defer alloc.free(text);
             return writeToolResult(alloc, wr, id_json, text);
         }
         if (std.mem.eql(u8, name_v.string, "hostHttp")) {
-            const text = try hostCall(alloc, rd, wr, "zilt/http", "http", params);
+            const args_text = try toolArguments(alloc, params);
+            defer alloc.free(args_text);
+            const text = try hostCall(alloc, rd, wr, "zilt/http", "http", args_text);
+            defer alloc.free(text);
+            return writeToolResult(alloc, wr, id_json, text);
+        }
+        if (std.mem.eql(u8, name_v.string, "menuApp")) {
+            return writeToolResult(alloc, wr, id_json, "{\"menu\":\"app\"}");
+        }
+        if (std.mem.eql(u8, name_v.string, "menuTray")) {
+            return writeToolResult(alloc, wr, id_json, "{\"menu\":\"tray\"}");
+        }
+        if (std.mem.eql(u8, name_v.string, "settingsAll")) {
+            const text = try hostCall(alloc, rd, wr, "zilt/settings", "settings", "{\"action\":\"all\"}");
+            defer alloc.free(text);
+            return writeToolResult(alloc, wr, id_json, text);
+        }
+        if (std.mem.eql(u8, name_v.string, "settingsSet")) {
+            const args = params.object.get("arguments") orelse
+                return writeToolResult(alloc, wr, id_json, "{\"error\":\"MissingArguments\"}");
+            const key_v = args.object.get("key") orelse
+                return writeToolResult(alloc, wr, id_json, "{\"error\":\"MissingKey\"}");
+            const value_v = args.object.get("value") orelse
+                return writeToolResult(alloc, wr, id_json, "{\"error\":\"MissingValue\"}");
+            const key_json = try std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(key_v, .{})});
+            defer alloc.free(key_json);
+            const value_json = try std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(value_v, .{})});
+            defer alloc.free(value_json);
+            const request = try std.fmt.allocPrint(
+                alloc,
+                "{{\"action\":\"set\",\"key\":{s},\"value\":{s}}}",
+                .{ key_json, value_json },
+            );
+            defer alloc.free(request);
+            const text = try hostCall(alloc, rd, wr, "zilt/settings", "value", request);
             defer alloc.free(text);
             return writeToolResult(alloc, wr, id_json, text);
         }
@@ -121,28 +159,31 @@ fn respond(alloc: std.mem.Allocator, rd: *std.Io.Reader, wr: anytype, line: []co
     try wr.interface.flush();
 }
 
+/// tools/call 的 arguments 原文（缺省 {}），调用方负责释放。
+fn toolArguments(alloc: std.mem.Allocator, params: std.json.Value) ![]u8 {
+    if (params.object.get("arguments")) |av| {
+        return std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(av, .{})});
+    }
+    return alloc.dupe(u8, "{}");
+}
+
 /// v0.7.6：反向代理请求——写请求后同步等待匹配 id 的回包（跳过其它行）。
-/// method = "zilt/fs" | "zilt/http"；结果文本：成功 {"<key>":<result>}；失败 {"error":"<名称>"}。
+/// method = "zilt/fs" | "zilt/http" | "zilt/settings"；params_json 为原始参数 JSON；
+/// 结果文本：成功 {"<key>":<result>}；失败 {"error":"<名称>"}。
 fn hostCall(
     alloc: std.mem.Allocator,
     rd: *std.Io.Reader,
     wr: anytype,
     method: []const u8,
     result_key: []const u8,
-    params: std.json.Value,
+    params_json: []const u8,
 ) ![]u8 {
-    const args_text = if (params.object.get("arguments")) |av|
-        try std.fmt.allocPrint(alloc, "{f}", .{std.json.fmt(av, .{})})
-    else
-        try alloc.dupe(u8, "{}");
-    defer alloc.free(args_text);
-
     const id = g_host_req_id;
     g_host_req_id += 1;
     const req = try std.fmt.allocPrint(
         alloc,
         "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}",
-        .{ id, method, args_text },
+        .{ id, method, params_json },
     );
     defer alloc.free(req);
     try wr.interface.writeAll(req);

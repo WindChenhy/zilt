@@ -1,0 +1,16 @@
+{
+  "name": "backup",
+  "version": "1.0.0",
+  "description": "appData 文件 JSON 归档官方参考插件（全部文件访问经 zilt/fs）",
+  "platforms": ["windows", "linux", "macos"],
+  "entry": {"windows": "bin/backup.mjs", "linux": "bin/backup.mjs", "macos": "bin/backup.mjs"},
+  "provides": {
+    "commands": [
+      {"name": "createBackup", "input": {"type": "object", "properties": {"paths": {"type": "array", "items": {"type": "string"}}, "name": {"type": "string"}}, "required": ["paths"]}, "output": {"type": "object", "properties": {"path": {"type": "string"}, "files": {"type": "integer"}, "bytes": {"type": "integer"}}}},
+      {"name": "listBackups", "input": {"type": "object"}, "output": {"type": "object", "properties": {"backups": {"type": "array", "items": {"type": "object"}}}}}
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {"fs": ["appData/**"]}
+}

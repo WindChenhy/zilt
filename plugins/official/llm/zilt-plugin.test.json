@@ -1,0 +1,1 @@
+{"calls":[{"name":"chat","arguments":{},"expectError":"messages is required"}]}

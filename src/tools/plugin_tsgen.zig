@@ -29,23 +29,25 @@ pub const Error = error{
     OutOfMemory,
 };
 
-/// 生成全部插件绑定 + index.ts（plugins 目录里的每个子目录各一份）。
+/// 生成全部插件绑定 + index.ts（递归扫描 plugins 根；跳过 .git / node_modules）。
 pub fn generate(alloc: std.mem.Allocator, io: std.Io, plugins_root: []const u8) Error!Output {
     var files: std.ArrayListUnmanaged(File) = .empty;
 
-    var dir = std.Io.Dir.cwd().openDir(io, plugins_root, .{ .iterate = true }) catch
-        return .{ .files = &.{}, .index = try renderIndex(alloc, &.{}) };
-    defer dir.close(io);
+    var paths: std.ArrayListUnmanaged([]const u8) = .empty;
+    try collectManifestPaths(alloc, io, plugins_root, &paths, 0);
+    // 目录遍历顺序不保证确定：按路径排序后再按 manifest 名去重（先到先得）。
+    std.mem.sort([]const u8, paths.items, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lt);
 
-    // 先收集 manifest 名的字典序（确定性）
-    var names: std.ArrayListUnmanaged([]const u8) = .empty;
-    var it = dir.iterate();
-    while (it.next(io) catch null) |entry| {
-        if (entry.kind != .directory) continue;
-        const path = std.fmt.allocPrint(alloc, "{s}/{s}/zilt-plugin.json", .{ plugins_root, entry.name }) catch return error.OutOfMemory;
+    var seen = std.StringHashMapUnmanaged(void){};
+    for (paths.items) |path| {
         const text = std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(1 << 20)) catch continue;
         const m = plugin_manifest.parse(alloc, text) catch continue;
-        names.append(alloc, m.name) catch return error.OutOfMemory;
+        const entry = seen.getOrPut(alloc, m.name) catch return error.OutOfMemory;
+        if (entry.found_existing) continue;
         const body = try renderPlugin(alloc, m);
         const fname = std.fmt.allocPrint(alloc, "{s}.ts", .{m.name}) catch return error.OutOfMemory;
         files.append(alloc, .{ .name = fname, .content = body }) catch return error.OutOfMemory;
@@ -64,6 +66,34 @@ pub fn generate(alloc: std.mem.Allocator, io: std.Io, plugins_root: []const u8) 
         mods.append(alloc, .{ .file = base, .ident = try camelAlloc(alloc, base) }) catch return error.OutOfMemory;
     }
     return .{ .files = files.items, .index = try renderIndex(alloc, mods.items) };
+}
+
+fn collectManifestPaths(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    root: []const u8,
+    out: *std.ArrayListUnmanaged([]const u8),
+    depth: u8,
+) Error!void {
+    if (depth > 8) return;
+    var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |entry| {
+        switch (entry.kind) {
+            .directory => {
+                if (std.mem.eql(u8, entry.name, ".git") or std.mem.eql(u8, entry.name, "node_modules")) continue;
+                const sub = std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, entry.name }) catch return error.OutOfMemory;
+                try collectManifestPaths(alloc, io, sub, out, depth + 1);
+            },
+            .file => {
+                if (!std.mem.eql(u8, entry.name, "zilt-plugin.json")) continue;
+                const path = std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, entry.name }) catch return error.OutOfMemory;
+                out.append(alloc, path) catch return error.OutOfMemory;
+            },
+            else => {},
+        }
+    }
 }
 
 const ModEntry = struct { file: []const u8, ident: []const u8 };
@@ -332,6 +362,36 @@ test "v0.7.8-b: enum 字面量联合 + 未识别关键字忽略" {
     try testing.expectEqualStrings("\"a\" | \"b\"", try ts(a, "{\"enum\":[\"a\",\"b\"]}"));
     try testing.expectEqualStrings("unknown", try ts(a, "{\"type\":\"weird\",\"x\":1}"));
     try testing.expectEqualStrings("Record<string, unknown>", try ts(a, "{}"));
+}
+
+test "v0.8.3: 递归发现跳过 .git/node_modules 并按 manifest 名去重" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const manifest = "{\"name\":\"github\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{\"linux\":\"b.mjs\"}}";
+    const manifest_llm = "{\"name\":\"llm\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{\"linux\":\"b.mjs\"}}";
+    try tmp.dir.createDirPath(io, "plugins/official/github");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/official/github/zilt-plugin.json", .data = manifest });
+    try tmp.dir.createDirPath(io, "plugins/official/llm");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/official/llm/zilt-plugin.json", .data = manifest_llm });
+    try tmp.dir.createDirPath(io, "plugins/copies/github");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/copies/github/zilt-plugin.json", .data = manifest });
+    try tmp.dir.createDirPath(io, "plugins/official/.git/hidden");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/official/.git/hidden/zilt-plugin.json", .data = manifest_llm });
+    try tmp.dir.createDirPath(io, "plugins/node_modules/dep");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/node_modules/dep/zilt-plugin.json", .data = manifest_llm });
+
+    var buf: [256]u8 = undefined;
+    const root = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/plugins", .{tmp.sub_path});
+    const out = try generate(a, io, root);
+    try testing.expectEqual(@as(usize, 2), out.files.len);
+    try testing.expectEqualStrings("github.ts", out.files[0].name);
+    try testing.expectEqualStrings("llm.ts", out.files[1].name);
+    try testing.expect(std.mem.indexOf(u8, out.index, "export * as github") != null);
+    try testing.expect(std.mem.indexOf(u8, out.index, "export * as llm") != null);
 }
 
 test "v0.7.8-b: 生成确定性（同一 manifest 两次字节一致）" {

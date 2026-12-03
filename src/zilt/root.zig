@@ -18,6 +18,7 @@ pub const patch = @import("patch.zig");
 pub const pack_formats = @import("pack_formats.zig");
 pub const Config = @import("config.zig").Config;
 pub const plugin_manifest = @import("plugin_manifest.zig");
+pub const plugin_settings = @import("plugin_settings.zig");
 pub const plugin_host = @import("plugin_host.zig");
 /// v0.8.0：插件沙箱策略（off/auto/strict）
 pub const plugin_sandbox = @import("plugin_sandbox.zig");
@@ -97,6 +98,7 @@ test {
     _ = @import("plugin_host.zig");
     _ = @import("plugin_sandbox.zig");
     _ = @import("plugin_acl.zig");
+    _ = @import("plugin_settings.zig");
     _ = @import("security.zig");
     _ = @import("asset_routes.zig");
     _ = @import("builtin.zig");

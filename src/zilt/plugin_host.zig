@@ -29,11 +29,66 @@ fn spinUnlock(cell: *std.atomic.Value(bool)) void {
     cell.store(false, .release);
 }
 const plugin_manifest = @import("plugin_manifest.zig");
+const plugin_settings = @import("plugin_settings.zig");
 const fs_api = @import("fs_api.zig");
 const net = @import("net.zig");
 const log = @import("log.zig");
 
 pub const Manifest = plugin_manifest.Manifest;
+
+/// v0.8.2：平台无关的插件菜单项；所有字符串由 menuEntries 的调用方分配器持有。
+pub const MenuEntry = struct {
+    plugin: []const u8,
+    id: []const u8, // namespaced: plugin:<name>:<manifest-id>
+    location: plugin_manifest.MenuLocation,
+    label: []const u8,
+    command: []const u8,
+    accel: ?[]const u8,
+};
+
+fn freeMenuEntry(alloc: std.mem.Allocator, entry: MenuEntry) void {
+    alloc.free(entry.plugin);
+    alloc.free(entry.id);
+    alloc.free(entry.label);
+    alloc.free(entry.command);
+    if (entry.accel) |accel| alloc.free(accel);
+}
+
+fn dupeMenuEntry(
+    alloc: std.mem.Allocator,
+    plugin: []const u8,
+    menu: plugin_manifest.MenuContribution,
+) !MenuEntry {
+    const plugin_copy = try alloc.dupe(u8, plugin);
+    errdefer alloc.free(plugin_copy);
+    const id = try std.fmt.allocPrint(alloc, "plugin:{s}:{s}", .{ plugin, menu.id });
+    errdefer alloc.free(id);
+    const label = try alloc.dupe(u8, menu.label);
+    errdefer alloc.free(label);
+    const command = try alloc.dupe(u8, menu.command);
+    errdefer alloc.free(command);
+    const accel = if (menu.accel) |value| try alloc.dupe(u8, value) else null;
+    errdefer if (accel) |value| alloc.free(value);
+    return .{
+        .plugin = plugin_copy,
+        .id = id,
+        .location = menu.location,
+        .label = label,
+        .command = command,
+        .accel = accel,
+    };
+}
+
+/// 已生成的 id 与 manifest 中的 plugin/menu id 是否指向同一个名字空间。
+fn menuIdMatches(entry: MenuEntry, plugin: []const u8, id: []const u8) bool {
+    const prefix = "plugin:";
+    if (!std.mem.startsWith(u8, entry.id, prefix)) return false;
+    const rest = entry.id[prefix.len..];
+    const separator = std.mem.indexOfScalar(u8, rest, ':') orelse return false;
+    return std.mem.eql(u8, rest[0..separator], plugin) and
+        std.mem.eql(u8, rest[separator + 1 ..], id);
+}
+
 pub const Error = error{
     PluginNotFound,
     PluginDisabled, // 平台缺 entry / deny 冲突
@@ -46,6 +101,8 @@ pub const Error = error{
     CallFailed,
     OutOfMemory,
 };
+
+const EMPTY_SETTINGS_SCHEMA = "{\"type\":\"object\",\"properties\":{}}";
 
 /// Config.plugins 的一个来源（DESIGN §1.4）。
 pub const Source = struct {
@@ -130,6 +187,9 @@ pub const ProxyCtx = struct {
     /// v0.8.1：运行时授权钩子（null = 只按 manifest 放行，v0.7 行为）
     authorize: ?*const fn (user: ?*anyopaque, kind: plugin_acl.Kind, resource: []const u8) bool = null,
     auth_user: ?*anyopaque = null,
+    /// v0.8.2：zilt/settings 的插件身份与声明 schema（null = 空 schema）
+    plugin_name: []const u8 = "",
+    settings_schema: ?[]const u8 = null,
 
     fn cancelled(self: ProxyCtx) bool {
         const c = self.cancel orelse return false;
@@ -206,7 +266,6 @@ const HTTP_MAX_HEADERS = 32;
 const HTTP_MAX_HEADER_BYTES = 16 * 1024;
 const HTTP_MAX_URL_BYTES = 8192;
 
-
 pub const Options = struct {
     /// 插件目录（path 来源相对应用 cwd；demo 插件在 plugins/ 下）
     sources: []const Source = &.{},
@@ -257,10 +316,28 @@ pub const Options = struct {
     acl_path: ?[]const u8 = null,
     /// prompt 等待前端的超时（超时按拒绝处理）
     prompt_timeout_ms: u32 = 30_000,
+    /// v0.8.2：插件设置 schema/值/文件上限（测试可调小）
+    settings_limits: plugin_settings.Limits = .{},
+    /// v0.8.2：插件菜单注册表变化回调（loadAll 完成后调用；不得持 self.lock）
+    menu_changed_fn: ?*const fn (user: ?*anyopaque) void = null,
+    menu_user: ?*anyopaque = null,
 };
 
 const plugin_sandbox = @import("plugin_sandbox.zig");
 const plugin_acl = @import("plugin_acl.zig");
+
+/// Host 层只对需要启动器包装的沙箱调用 wrapArgv；其它手段保持原 argv。
+fn sandboxSpawnArgv(
+    alloc: std.mem.Allocator,
+    kind: plugin_sandbox.Kind,
+    plugin_root_abs: []const u8,
+    argv: []const []const u8,
+    io: Io,
+) ![]const []const u8 {
+    if (kind == .bwrap or kind == .sandbox_exec)
+        return plugin_sandbox.wrapArgv(alloc, kind, plugin_root_abs, argv, io);
+    return argv;
+}
 
 /// 子进程 PID（Windows 经 GetProcessId 转换；POSIX 的 Id 就是 pid）。
 fn childPid(id: ?std.process.Child.Id, hook: ?*const fn (std.process.Child.Id) u32) u32 {
@@ -271,7 +348,6 @@ fn childPid(id: ?std.process.Child.Id, hook: ?*const fn (std.process.Child.Id) u
         else => 0,
     };
 }
-
 
 /// 行队列上限（与 prompt 挂起表无关）
 const LINE_QUEUE_MAX = 8;
@@ -455,7 +531,6 @@ const Instance = struct {
     }
 };
 
-
 pub const Host = struct {
     alloc: std.mem.Allocator,
     opts: Options,
@@ -474,6 +549,8 @@ pub const Host = struct {
     acl_lock: std.atomic.Value(bool) = .init(false),
     pending_ids: std.atomic.Value(u32) = .init(1000),
     pending: [PENDING_MAX]PendingGrant = @splat(.{}),
+    /// v0.8.2：所有设置读/写（含反向 RPC worker）共用，避免读写丢失
+    settings_lock: std.atomic.Value(bool) = .init(false),
 
     /// 装载全部来源（只做 manifest 读取 + 校验 + deny，不 spawn）。
     /// 每来源独立 arena：拒绝装载即整段释放。
@@ -498,6 +575,69 @@ pub const Host = struct {
         self.loadAcl();
         self.loaded = true;
         self.writeState();
+        self.notifyMenuChanged();
+    }
+
+    /// v0.8.2：菜单变化通知。调用方必须在释放 self.lock 后调用。
+    fn notifyMenuChanged(self: *Host) void {
+        if (self.opts.menu_changed_fn) |changed| changed(self.opts.menu_user);
+    }
+
+    /// v0.8.2：从已装载 manifest 派生菜单项；返回的切片与字符串均由 alloc 持有。
+    /// 顺序为 manifest 内顺序、instance 装载顺序；重复名字空间 id 保留首项。
+    pub fn menuEntries(self: *Host, alloc: std.mem.Allocator) ![]MenuEntry {
+        var entries: std.ArrayListUnmanaged(MenuEntry) = .empty;
+        defer {
+            for (entries.items) |entry| freeMenuEntry(alloc, entry);
+            entries.deinit(alloc);
+        }
+
+        spinLock(&self.lock);
+        defer spinUnlock(&self.lock);
+
+        for (self.instances.items) |*inst| {
+            if (inst.disabled_reason != null) continue;
+            for (inst.manifest.contributes.menus) |menu| {
+                var duplicate = false;
+                for (entries.items) |existing| {
+                    if (menuIdMatches(existing, inst.manifest.name, menu.id)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate) continue;
+
+                const entry = try dupeMenuEntry(alloc, inst.manifest.name, menu);
+                errdefer freeMenuEntry(alloc, entry);
+                try entries.append(alloc, entry);
+            }
+        }
+        return entries.toOwnedSlice(alloc);
+    }
+
+    /// v0.8.2：把原生菜单动作 id 解析为 `plugin.command`；未知/禁用 id 返回 null。
+    /// 返回值由调用方用同一 allocator 释放；本方法不触发菜单变化回调。
+    pub fn resolveMenuCommand(self: *Host, alloc: std.mem.Allocator, id: []const u8) !?[]u8 {
+        const prefix = "plugin:";
+        if (!std.mem.startsWith(u8, id, prefix)) return null;
+        const rest = id[prefix.len..];
+        const separator = std.mem.indexOfScalar(u8, rest, ':') orelse return null;
+        const plugin = rest[0..separator];
+        const menu_id = rest[separator + 1 ..];
+        if (plugin.len == 0 or menu_id.len == 0) return null;
+
+        spinLock(&self.lock);
+        defer spinUnlock(&self.lock);
+
+        for (self.instances.items) |*inst| {
+            if (inst.disabled_reason != null) continue;
+            if (!std.mem.eql(u8, inst.manifest.name, plugin)) continue;
+            for (inst.manifest.contributes.menus) |menu| {
+                if (std.mem.eql(u8, menu.id, menu_id))
+                    return @as(?[]u8, try inst.manifest.invokeName(alloc, menu.command));
+            }
+        }
+        return null;
     }
 
     /// v0.8.1：加载 `<appData>/plugin-acl.json`；策略可被 `ZILT_PLUGIN_PERMISSIONS` 覆盖
@@ -536,13 +676,12 @@ pub const Host = struct {
         }
         // prompt：挂起等前端；无 UI（无 emit 通道）时按策略兜底拒绝
         const slot = self.newPending(inst, kind, resource) orelse return false;
-        self.emitHostEvent("pluginPermissionRequest", std.fmt.allocPrint(self.alloc,
-            "{{\"id\":{d},\"plugin\":{f},\"kind\":{f},\"resource\":{f}}}", .{
-                slot.id,
-                std.json.fmt(inst.manifest.name, .{}),
-                std.json.fmt(kind.name(), .{}),
-                std.json.fmt(resource, .{}),
-            }) catch "{}");
+        self.emitHostEvent("pluginPermissionRequest", std.fmt.allocPrint(self.alloc, "{{\"id\":{d},\"plugin\":{f},\"kind\":{f},\"resource\":{f}}}", .{
+            slot.id,
+            std.json.fmt(inst.manifest.name, .{}),
+            std.json.fmt(kind.name(), .{}),
+            std.json.fmt(resource, .{}),
+        }) catch "{}");
         inst.logLine(std.fmt.allocPrint(self.alloc, "permission prompt raised: {s} {s}", .{ kind.name(), resource }) catch "prompt");
 
         const deadline = nowMs() + @as(i64, self.opts.prompt_timeout_ms);
@@ -624,6 +763,37 @@ pub const Host = struct {
         return self.opts.permission_policy;
     }
 
+    /// v0.8.2：查找设置操作目标。实例表锁只覆盖查找，随后按 brief 释放。
+    fn settingsInstance(self: *Host, name: []const u8) !*Instance {
+        spinLock(&self.lock);
+        const inst = self.findInstance(name) orelse {
+            spinUnlock(&self.lock);
+            return error.PluginNotFound;
+        };
+        const disabled = inst.disabled_reason != null or inst.state == .disabled;
+        spinUnlock(&self.lock);
+        if (disabled) return error.PluginDisabled;
+        return inst;
+    }
+
+    /// v0.8.2：`window.zilt.plugins.settings(name)` —— schema + 合并默认值/持久值。
+    pub fn settingsJson(self: *Host, alloc: std.mem.Allocator, name: []const u8) ![]u8 {
+        const inst = try self.settingsInstance(name);
+        spinLock(&self.settings_lock);
+        defer spinUnlock(&self.settings_lock);
+        const schema = inst.manifest.contributes.settings_schema orelse EMPTY_SETTINGS_SCHEMA;
+        return plugin_settings.readSettings(alloc, self.opts.app_data_root, inst.manifest.name, schema, self.opts.settings_limits);
+    }
+
+    /// v0.8.2：`window.zilt.plugins.setSetting(name, key, value)`。
+    pub fn setSettingJson(self: *Host, alloc: std.mem.Allocator, name: []const u8, key: []const u8, value_json: []const u8) ![]u8 {
+        const inst = try self.settingsInstance(name);
+        spinLock(&self.settings_lock);
+        defer spinUnlock(&self.settings_lock);
+        const schema = inst.manifest.contributes.settings_schema orelse EMPTY_SETTINGS_SCHEMA;
+        return plugin_settings.setValue(alloc, self.opts.app_data_root, inst.manifest.name, schema, key, value_json, self.opts.settings_limits);
+    }
+
     fn loadOne(self: *Host, root: []const u8) !void {
         var arena = std.heap.ArenaAllocator.init(self.alloc);
         defer arena.deinit();
@@ -634,6 +804,13 @@ pub const Host = struct {
         const text = Io.Dir.cwd().readFileAlloc(io, manifest_path, a, .limited(1 << 20)) catch
             return error.ManifestInvalid;
         var m = plugin_manifest.parse(a, text) catch return error.ManifestInvalid;
+        // v0.8.2：schema 在装载期验证；任何 schema/默认值错误都拒绝保留该插件。
+        if (m.contributes.settings_schema) |schema| {
+            plugin_settings.validateSchema(a, schema) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InvalidSettingsSchema,
+            };
+        }
 
         // 平台可用性：当前平台必须有 entry
         const cur: plugin_manifest.Platforms = switch (@import("builtin").os.tag) {
@@ -643,8 +820,7 @@ pub const Host = struct {
         };
         const entry_rel = m.entry.forPlatform(cur) orelse {
             log.print("[plugin] '{s}' no entry for {s} — disabled", .{ m.name, @tagName(cur) });
-            const inst = try self.newInstance(m, try self.alloc.dupe(u8, root), true);
-            inst.disabled_reason = "no entry for platform";
+            _ = try self.newDisabledInstance(m, root, "no entry for platform");
             return;
         };
         _ = entry_rel;
@@ -652,8 +828,7 @@ pub const Host = struct {
         // ACL 第一层：deny 冲突 → 拒绝装载
         if (!plugin_manifest.validateAgainstDeny(m, self.opts.deny_commands)) {
             log.print("[plugin] '{s}' provides conflict with deny_commands — rejected", .{m.name});
-            const inst = try self.newInstance(m, try self.alloc.dupe(u8, root), true);
-            inst.disabled_reason = "deny conflict";
+            _ = try self.newDisabledInstance(m, root, "deny conflict");
             return;
         }
 
@@ -683,6 +858,25 @@ pub const Host = struct {
             .payload = if (sp.payload) |x| try alloc.dupe(u8, x) else null,
         };
         return out;
+    }
+
+    fn dupeContributes(alloc: std.mem.Allocator, contributes: plugin_manifest.Contributes) !plugin_manifest.Contributes {
+        var menus: []const plugin_manifest.MenuContribution = &.{};
+        if (contributes.menus.len > 0) {
+            const out = try alloc.alloc(plugin_manifest.MenuContribution, contributes.menus.len);
+            for (contributes.menus, 0..) |menu, i| out[i] = .{
+                .location = menu.location,
+                .id = try alloc.dupe(u8, menu.id),
+                .label = try alloc.dupe(u8, menu.label),
+                .command = try alloc.dupe(u8, menu.command),
+                .accel = if (menu.accel) |x| try alloc.dupe(u8, x) else null,
+            };
+            menus = out;
+        }
+        return .{
+            .menus = menus,
+            .settings_schema = if (contributes.settings_schema) |x| try alloc.dupe(u8, x) else null,
+        };
     }
 
     const Kept = struct { manifest: Manifest, root: []const u8 };
@@ -716,9 +910,18 @@ pub const Host = struct {
                 .http_scopes = try dupe.list(alloc, m.http_scopes),
                 .command_specs = try dupeCommands(alloc, m.command_specs),
                 .event_specs = try dupeEvents(alloc, m.event_specs),
+                .sandbox = m.sandbox,
+                .contributes = try dupeContributes(alloc, m.contributes),
             },
             .root = try alloc.dupe(u8, root),
         };
+    }
+
+    fn newDisabledInstance(self: *Host, m: Manifest, root: []const u8, reason: []const u8) !*Instance {
+        const kept = try keepManifest(self.alloc, m, root);
+        const inst = try self.newInstance(kept.manifest, kept.root, true);
+        inst.disabled_reason = reason;
+        return inst;
     }
 
     fn newInstance(self: *Host, m: Manifest, root: []const u8, disabled: bool) !*Instance {
@@ -771,8 +974,7 @@ pub const Host = struct {
         inst.next_id += 1;
         _ = inst.inflight.fetchAdd(1, .acq_rel);
         defer _ = inst.inflight.fetchSub(1, .acq_rel);
-        const req = try encodeRequest(alloc, id, "tools/call",
-            try std.fmt.allocPrint(alloc, "{{\"name\":\"{s}\",\"arguments\":{s}}}", .{ command, if (args_json.len == 0) "{}" else args_json }));
+        const req = try encodeRequest(alloc, id, "tools/call", try std.fmt.allocPrint(alloc, "{{\"name\":\"{s}\",\"arguments\":{s}}}", .{ command, if (args_json.len == 0) "{}" else args_json }));
         try self.writeLine(inst, req);
 
         const deadline_ms = nowMs() + @as(i64, self.opts.call_timeout_secs) * 1000;
@@ -870,8 +1072,6 @@ pub const Host = struct {
             else => .linux,
         };
         const entry_rel = inst.manifest.entry.forPlatform(cur) orelse return error.PluginDisabled;
-        const entry_path = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ inst.root, entry_rel }) catch return error.OutOfMemory;
-        defer self.alloc.free(entry_path);
 
         // Windows：.cmd/.bat 入口（npm shim 标准）经 cmd /c exec——CreateProcess
         // 不能直接执行批处理（实测 HandshakeFailed）
@@ -888,10 +1088,9 @@ pub const Host = struct {
                 inst.setError(r.detail());
                 inst.state = .disabled;
                 inst.logLine(std.fmt.allocPrint(self.alloc, "sandbox refused: {s} ({s})", .{ r.name(), r.detail() }) catch "sandbox refused");
-                self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc,
-                    "{{\"name\":{f},\"reason\":{f}}}", .{
-                        std.json.fmt(inst.manifest.name, .{}), std.json.fmt(r.name(), .{}),
-                    }) catch "{}");
+                self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc, "{{\"name\":{f},\"reason\":{f}}}", .{
+                    std.json.fmt(inst.manifest.name, .{}), std.json.fmt(r.name(), .{}),
+                }) catch "{}");
                 self.writeState();
                 return error.SandboxUnavailable;
             },
@@ -900,6 +1099,18 @@ pub const Host = struct {
         if (self.opts.sandbox_mode == .auto and kind == .cooperative) {
             inst.logLine("sandbox: auto → cooperative（平台无可用隔离手段，仅 ACL）");
         }
+
+        // wrapArgv 的绑定路径与 SBPL subpath 需要绝对路径；局部 arena 同时持有
+        // 路径、wrapped argv 和 sandbox-exec profile，直到 spawn 完成后再释放。
+        var spawn_arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer spawn_arena.deinit();
+        const spawn_alloc = spawn_arena.allocator();
+        const plugin_root_abs = if (kind == .bwrap or kind == .sandbox_exec) blk: {
+            const cwd = try std.process.currentPathAlloc(hostIo(), spawn_alloc);
+            break :blk std.fs.path.resolveAlloc(spawn_alloc, &.{ cwd, inst.root }) catch return error.OutOfMemory;
+        } else inst.root;
+        const entry_path = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ plugin_root_abs, entry_rel }) catch return error.OutOfMemory;
+        defer self.alloc.free(entry_path);
 
         var spawn_argv: []const []const u8 = &.{entry_path};
         var cmd_wrap_buf: [512]u8 = undefined;
@@ -911,6 +1122,7 @@ pub const Host = struct {
         } else if (std.mem.endsWith(u8, entry_rel, ".mjs") or std.mem.endsWith(u8, entry_rel, ".js")) {
             spawn_argv = &.{ "node", entry_path };
         }
+        spawn_argv = try sandboxSpawnArgv(spawn_alloc, kind, plugin_root_abs, spawn_argv, hostIo());
 
         inst.intentional.store(false, .release);
         var child = std.process.spawn(hostIo(), .{
@@ -982,8 +1194,7 @@ pub const Host = struct {
         const id = inst.next_id;
         inst.next_id += 1;
         var buf: [256]u8 = undefined;
-        const params = std.fmt.bufPrint(&buf,
-            "{{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"zilt\",\"version\":\"1.0.0\"}}}}", .{}) catch unreachable;
+        const params = std.fmt.bufPrint(&buf, "{{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"zilt\",\"version\":\"1.0.0\"}}}}", .{}) catch unreachable;
         const req = try encodeRequest(self.alloc, id, "initialize", params);
         defer self.alloc.free(req);
         try self.writeLine(inst, req);
@@ -1160,7 +1371,7 @@ pub const Host = struct {
         var signal: ?u32 = null;
         if (term) |t| switch (t) {
             .exited => |c| code = c,
-            .signal => |s| signal = @intCast(@intFromEnum(s)),
+            .signal => |s| signal = @intCast(@backingInt(s)),
             else => {},
         };
         // 崩潰：状态/日志/事件三处留痕
@@ -1172,17 +1383,15 @@ pub const Host = struct {
             "exited (unknown term)";
         inst.setError(desc);
         inst.logLine(std.fmt.allocPrint(self.alloc, "crashed: {s}", .{desc}) catch "crashed");
-        self.emitHostEvent("pluginCrashed", std.fmt.allocPrint(self.alloc,
-            "{{\"name\":{f},\"code\":{?d},\"signal\":{?d}}}", .{
-                std.json.fmt(inst.manifest.name, .{}), code, signal,
-            }) catch "{}");
+        self.emitHostEvent("pluginCrashed", std.fmt.allocPrint(self.alloc, "{{\"name\":{f},\"code\":{?d},\"signal\":{?d}}}", .{
+            std.json.fmt(inst.manifest.name, .{}), code, signal,
+        }) catch "{}");
 
         if (!self.shouldRestart(inst)) {
             inst.state = .disabled;
             inst.setError("crash loop: restarts exceeded");
             inst.logLine("disabled (restart budget exhausted)");
-            self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc,
-                "{{\"name\":{f},\"reason\":\"crash loop\"}}", .{std.json.fmt(inst.manifest.name, .{})}) catch "{}");
+            self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc, "{{\"name\":{f},\"reason\":\"crash loop\"}}", .{std.json.fmt(inst.manifest.name, .{})}) catch "{}");
             self.writeState();
             return;
         }
@@ -1230,16 +1439,14 @@ pub const Host = struct {
             inst.state = .disabled;
             inst.setError(@errorName(e));
             inst.logLine(std.fmt.allocPrint(self.alloc, "restart failed: {s}", .{@errorName(e)}) catch "restart failed");
-            self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc,
-                "{{\"name\":{f},\"reason\":{f}}}", .{
-                    std.json.fmt(inst.manifest.name, .{}), std.json.fmt(@errorName(e), .{}),
-                }) catch "{}");
+            self.emitHostEvent("pluginDisabled", std.fmt.allocPrint(self.alloc, "{{\"name\":{f},\"reason\":{f}}}", .{
+                std.json.fmt(inst.manifest.name, .{}), std.json.fmt(@errorName(e), .{}),
+            }) catch "{}");
             self.writeState();
             return;
         };
         inst.logLine(std.fmt.allocPrint(self.alloc, "restarted (attempt {d})", .{attempt}) catch "restarted");
-        self.emitHostEvent("pluginRestarted", std.fmt.allocPrint(self.alloc,
-            "{{\"name\":{f},\"attempt\":{d}}}", .{ std.json.fmt(inst.manifest.name, .{}), attempt }) catch "{}");
+        self.emitHostEvent("pluginRestarted", std.fmt.allocPrint(self.alloc, "{{\"name\":{f},\"attempt\":{d}}}", .{ std.json.fmt(inst.manifest.name, .{}), attempt }) catch "{}");
         self.writeState();
     }
 
@@ -1352,7 +1559,7 @@ pub const Host = struct {
             _ = self.requestCancel(inst, frame.id);
             return;
         }
-        if (frame.kind == .fs or frame.kind == .http) {
+        if (frame.kind == .fs or frame.kind == .http or frame.kind == .settings) {
             if (inst.proxy_active.load(.acquire) >= self.opts.proxy_per_plugin or
                 self.proxy_total.load(.acquire) >= self.opts.proxy_global)
             {
@@ -1370,7 +1577,7 @@ pub const Host = struct {
                 return;
             };
             const flag = self.registerCancel(frame.id);
-            const t = std.Thread.spawn(.{}, proxyWorker, .{ inst, copy, flag, frame.id }) catch {
+            const t = std.Thread.spawn(.{}, proxyWorker, .{ inst, copy, flag, frame.id, frame.kind }) catch {
                 std.heap.page_allocator.free(copy);
                 _ = inst.proxy_active.fetchSub(1, .acq_rel);
                 _ = self.proxy_total.fetchSub(1, .acq_rel);
@@ -1391,7 +1598,7 @@ pub const Host = struct {
         }
     }
 
-    fn proxyWorker(inst: *Instance, line: []u8, cancel: *std.atomic.Value(bool), id: u32) void {
+    fn proxyWorker(inst: *Instance, line: []u8, cancel: *std.atomic.Value(bool), id: u32, kind: ProxyFrame.Kind) void {
         const host = inst.host;
         defer {
             std.heap.page_allocator.free(line);
@@ -1399,6 +1606,10 @@ pub const Host = struct {
             _ = host.proxy_total.fetchSub(1, .acq_rel);
             host.releaseCancel(id);
         }
+        // v0.8.2：设置操作必须从读/校验/持久化到回包 stdin 写入全程串行。
+        // 其它反向代理不获取该锁，避免无关 fs/http 请求互相阻塞。
+        if (kind == .settings) spinLock(&host.settings_lock);
+        defer if (kind == .settings) spinUnlock(&host.settings_lock);
         const resp = buildProxyResponseCtx(std.heap.page_allocator, .{
             .fs_scopes = inst.manifest.fs_scopes,
             .http_scopes = inst.manifest.http_scopes,
@@ -1408,6 +1619,8 @@ pub const Host = struct {
             .chunk_user = inst,
             .authorize = hostAuthorizeHook,
             .auth_user = inst,
+            .plugin_name = inst.manifest.name,
+            .settings_schema = inst.manifest.contributes.settings_schema,
         }, line) orelse return;
         defer std.heap.page_allocator.free(resp);
         host.writeLine(inst, resp) catch |e| {
@@ -1425,9 +1638,7 @@ pub const Host = struct {
     /// `zilt/proxy-chunk` 通知（流式）——worker 线程直接写插件 stdin（写锁串行）。
     fn emitProxyChunk(user: ?*anyopaque, id: u32, kind: []const u8, seq: u32, data_b64: []const u8) void {
         const inst: *Instance = @ptrCast(@alignCast(user orelse return));
-        const note = std.fmt.allocPrint(std.heap.page_allocator,
-            "{{\"jsonrpc\":\"2.0\",\"method\":\"zilt/proxy-chunk\",\"params\":{{\"id\":{d},\"kind\":\"{s}\",\"seq\":{d},\"data_b64\":\"{s}\"}}}}",
-            .{ id, kind, seq, data_b64 }) catch return;
+        const note = std.fmt.allocPrint(std.heap.page_allocator, "{{\"jsonrpc\":\"2.0\",\"method\":\"zilt/proxy-chunk\",\"params\":{{\"id\":{d},\"kind\":\"{s}\",\"seq\":{d},\"data_b64\":\"{s}\"}}}}", .{ id, kind, seq, data_b64 }) catch return;
         defer std.heap.page_allocator.free(note);
         inst.host.writeLine(inst, note) catch {};
     }
@@ -1592,7 +1803,7 @@ pub const ProxyFrame = struct {
     id: u32,
     kind: Kind,
 
-    pub const Kind = enum { fs, http, cancel, other };
+    pub const Kind = enum { fs, http, settings, cancel, other };
 };
 
 pub fn parseProxyFrame(line: []const u8) ?ProxyFrame {
@@ -1613,6 +1824,8 @@ pub fn parseProxyFrame(line: []const u8) ?ProxyFrame {
         .fs
     else if (std.mem.eql(u8, mv.string, "zilt/http"))
         .http
+    else if (std.mem.eql(u8, mv.string, "zilt/settings"))
+        .settings
     else if (std.mem.eql(u8, mv.string, "zilt/cancel"))
         .cancel
     else
@@ -1655,10 +1868,76 @@ pub fn buildProxyResponseCtx(alloc: std.mem.Allocator, ctx: ProxyCtx, line: []co
     if (ctx.cancelled()) return errorLine(alloc, id, "Cancelled");
     const params_v = obj.get("params") orelse return errorLine(alloc, id, "BadRequest");
     if (params_v != .object) return errorLine(alloc, id, "BadRequest");
-    // 只交付 fs / http；其它 zilt/* 明确回错，避免插件侧 await 悬挂。
+    // 只交付 fs / http / settings；其它 zilt/* 明确回错，避免插件侧 await 悬挂。
     if (std.mem.eql(u8, method, "zilt/fs")) return buildFsResponse(alloc, a, id, params_v.object, ctx);
     if (std.mem.eql(u8, method, "zilt/http")) return buildHttpResponse(alloc, a, id, params_v.object, ctx);
+    if (std.mem.eql(u8, method, "zilt/settings")) return buildSettingsResponse(alloc, a, id, params_v.object, ctx);
     return errorLine(alloc, id, "MethodNotFound");
+}
+
+/// v0.8.2：插件设置反向 RPC。所有 schema/文件/值边界由 plugin_settings 统一校验。
+fn buildSettingsResponse(
+    alloc: std.mem.Allocator,
+    a: std.mem.Allocator,
+    id: u32,
+    params: std.json.ObjectMap,
+    ctx: ProxyCtx,
+) ?[]u8 {
+    if (ctx.plugin_name.len == 0) return errorLine(alloc, id, "BadRequest");
+    const action_v = params.get("action") orelse return errorLine(alloc, id, "BadRequest");
+    if (action_v != .string) return errorLine(alloc, id, "BadRequest");
+    const schema = ctx.settings_schema orelse EMPTY_SETTINGS_SCHEMA;
+
+    if (std.mem.eql(u8, action_v.string, "get")) {
+        const key_v = params.get("key") orelse return errorLine(alloc, id, "BadRequest");
+        if (key_v != .string) return errorLine(alloc, id, "BadRequest");
+        if (ctx.settings_schema == null) return errorLine(alloc, id, "UnknownSettingKey");
+        const value = plugin_settings.getValue(a, ctx.opts.app_data_root, ctx.plugin_name, schema, key_v.string, ctx.opts.settings_limits) catch |err|
+            return errorLine(alloc, id, settingsErrorName(err));
+        return wrapResult(alloc, id, std.fmt.allocPrint(a, "{{\"value\":{s}}}", .{value}) catch return errorLine(alloc, id, "OutOfMemory"));
+    }
+
+    if (std.mem.eql(u8, action_v.string, "set")) {
+        const key_v = params.get("key") orelse return errorLine(alloc, id, "BadRequest");
+        if (key_v != .string) return errorLine(alloc, id, "BadRequest");
+        const value_v = params.get("value") orelse return errorLine(alloc, id, "BadRequest");
+        if (ctx.settings_schema == null) return errorLine(alloc, id, "UnknownSettingKey");
+        const value_json = std.fmt.allocPrint(a, "{f}", .{std.json.fmt(value_v, .{})}) catch
+            return errorLine(alloc, id, "OutOfMemory");
+        const value = plugin_settings.setValue(a, ctx.opts.app_data_root, ctx.plugin_name, schema, key_v.string, value_json, ctx.opts.settings_limits) catch |err|
+            return errorLine(alloc, id, settingsErrorName(err));
+        return wrapResult(alloc, id, std.fmt.allocPrint(a, "{{\"value\":{s}}}", .{value}) catch return errorLine(alloc, id, "OutOfMemory"));
+    }
+
+    if (std.mem.eql(u8, action_v.string, "all")) {
+        if (ctx.settings_schema == null) return wrapResult(alloc, id, "{\"values\":{}}");
+        const values_json = plugin_settings.getAllValues(a, ctx.opts.app_data_root, ctx.plugin_name, schema, ctx.opts.settings_limits) catch |err|
+            return errorLine(alloc, id, settingsErrorName(err));
+        const values = std.mem.trim(u8, values_json, " \t\r\n");
+        const body = std.fmt.allocPrint(a, "{{\"values\":{s}}}", .{values}) catch
+            return errorLine(alloc, id, "OutOfMemory");
+        return wrapResult(alloc, id, body);
+    }
+
+    return errorLine(alloc, id, "BadRequest");
+}
+
+/// 反向 RPC 的稳定错误名（不泄漏平台/文件系统细节）。
+fn settingsErrorName(err: plugin_settings.Error) []const u8 {
+    return switch (err) {
+        error.UnknownSettingKey => "UnknownSettingKey",
+        error.MissingRequiredSetting => "MissingRequiredSetting",
+        error.SettingNotFound => "SettingNotFound",
+        error.InvalidSettingValue => "InvalidSettingValue",
+        error.SettingsTooLarge => "SettingsTooLarge",
+        error.InvalidSettingsFile => "InvalidSettingsFile",
+        error.SettingsIo => "SettingsIo",
+        error.InvalidSettingsSchema => "InvalidSettingsSchema",
+        error.UnknownSettingType => "InvalidSettingsSchema",
+        error.InvalidSettingDefault => "InvalidSettingsSchema",
+        error.InvalidPluginName => "BadRequest",
+        error.OutOfMemory => "OutOfMemory",
+    };
 }
 
 /// zilt/fs：op/scope/path → 逃逸检查 → manifest ACL → 大小上限 → 平台回调。
@@ -1757,7 +2036,11 @@ fn buildFsResponse(
             const remaining = st.size - cur;
             const want: usize = @intCast(@min(remaining, @as(u64, chunk_max)));
             const out = exec(ctx.opts.exec_fs_user, a, &FsRequest{
-                .op = .read, .scope = scope, .path = path, .offset = cur, .len = want,
+                .op = .read,
+                .scope = scope,
+                .path = path,
+                .offset = cur,
+                .len = want,
             });
             switch (out) {
                 .data => |bytes| {
@@ -2039,7 +2322,8 @@ fn parseUint(s: []const u8) ?u32 {
 
 /// MCP stdio 请求行（line-delimited JSON-RPC）。
 pub fn encodeRequest(alloc: std.mem.Allocator, id: u32, method: []const u8, params_json: []const u8) ![]u8 {
-    return std.fmt.allocPrint(alloc,
+    return std.fmt.allocPrint(
+        alloc,
         "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"{s}\",\"params\":{s}}}",
         .{ id, method, params_json },
     );
@@ -2133,6 +2417,32 @@ test "encodeRequest / encodeNotification 形状" {
     try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"method\":\"zilt/host-event\",\"params\":{\"a\":1}}", note2);
 }
 
+test "v0.8.2: Host sandbox argv selection wraps only bwrap and sandbox-exec" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const argv: []const []const u8 = &.{ "node", "plugin.mjs" };
+
+    const cooperative = try sandboxSpawnArgv(a, .cooperative, "/tmp/p", argv, testing.io);
+    try testing.expect(cooperative.ptr == argv.ptr);
+    try testing.expectEqualStrings("node", cooperative[0]);
+    try testing.expectEqualStrings("plugin.mjs", cooperative[1]);
+
+    const job = try sandboxSpawnArgv(a, .job, "/tmp/p", argv, testing.io);
+    try testing.expect(job.ptr == argv.ptr);
+
+    const bwrap = try sandboxSpawnArgv(a, .bwrap, "/tmp/p", argv, testing.io);
+    try testing.expectEqualStrings("bwrap", bwrap[0]);
+    try testing.expectEqualStrings("node", bwrap[bwrap.len - 2]);
+    try testing.expectEqualStrings("plugin.mjs", bwrap[bwrap.len - 1]);
+
+    const sandbox_exec = try sandboxSpawnArgv(a, .sandbox_exec, "/tmp/p", argv, testing.io);
+    try testing.expectEqualStrings("sandbox-exec", sandbox_exec[0]);
+    try testing.expect(std.mem.indexOf(u8, sandbox_exec[2], "(deny default)") != null);
+    try testing.expectEqualStrings("node", sandbox_exec[sandbox_exec.len - 2]);
+    try testing.expectEqualStrings("plugin.mjs", sandbox_exec[sandbox_exec.len - 1]);
+}
+
 test "lineHasId / parseUint 扫描" {
     try testing.expect(lineHasId("{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{}}", 42));
     try testing.expect(lineHasId("{ \"id\": 42 }", 42)); // 带空格
@@ -2142,12 +2452,10 @@ test "lineHasId / parseUint 扫描" {
 }
 
 test "extractToolResult 提取 content[0].text" {
-    const out = try extractToolResult(testing.allocator,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true}\"}]}}");
+    const out = try extractToolResult(testing.allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true}\"}]}}");
     defer testing.allocator.free(out);
     try testing.expectEqualStrings("{\"ok\":true}", out);
-    try testing.expectError(error.CallFailed, extractToolResult(testing.allocator,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"nope\"}}"));
+    try testing.expectError(error.CallFailed, extractToolResult(testing.allocator, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"nope\"}}"));
 }
 
 test "validateAgainstDeny 经 manifest 模块复用（ACL 第一/二层一致性）" {
@@ -2165,24 +2473,20 @@ test "validateAgainstDeny 经 manifest 模块复用（ACL 第一/二层一致性
 
 test "v0.7.6-c: parsePluginEvent 白名单 + payload 原样" {
     const events = &.{"demoEvent"};
-    const hit = parsePluginEvent(testing.allocator, events,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"demoEvent\",\"payload\":{\"n\":1}}}").?;
+    const hit = parsePluginEvent(testing.allocator, events, "{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"demoEvent\",\"payload\":{\"n\":1}}}").?;
     defer testing.allocator.free(hit.event);
     defer testing.allocator.free(hit.payload_json);
     try testing.expectEqualStrings("demoEvent", hit.event);
     try testing.expectEqualStrings("{\"n\":1}", hit.payload_json);
 
-    const no_payload = parsePluginEvent(testing.allocator, events,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"demoEvent\"}}").?;
+    const no_payload = parsePluginEvent(testing.allocator, events, "{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"demoEvent\"}}").?;
     defer testing.allocator.free(no_payload.event);
     defer testing.allocator.free(no_payload.payload_json);
     try testing.expectEqualStrings("null", no_payload.payload_json);
 
     // 白名单外 / 带 id（请求而非通知）→ null
-    try testing.expect(parsePluginEvent(testing.allocator, events,
-        "{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"other\"}}") == null);
-    try testing.expect(parsePluginEvent(testing.allocator, events,
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"demoEvent\"}}") == null);
+    try testing.expect(parsePluginEvent(testing.allocator, events, "{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"other\"}}") == null);
+    try testing.expect(parsePluginEvent(testing.allocator, events, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"demoEvent\"}}") == null);
 
     try testing.expect(looksLikeMethodLine(
         "{\"jsonrpc\":\"2.0\",\"method\":\"zilt/plugin-event\",\"params\":{\"event\":\"demoEvent\"}}",
@@ -2197,6 +2501,376 @@ fn withArenaManifest(comptime body: fn (std.mem.Allocator) anyerror!void) !void 
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     try body(arena.allocator());
+}
+
+test "v0.8.2: keepManifest deep-copies sandbox and contributes" {
+    var retained_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer retained_arena.deinit();
+    var kept: Host.Kept = undefined;
+    {
+        var source_arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer source_arena.deinit();
+        const m = try plugin_manifest.parse(source_arena.allocator(),
+            \\{"name":"p","version":"1.0.0","platforms":["linux"],"entry":{"linux":"b"},
+            \\ "provides":{"commands":["open","toggle"]},"sandbox":"required",
+            \\ "contributes":{
+            \\   "menus":[
+            \\     {"location":"app","id":"open-main","label":"Open","command":"open","accel":"Ctrl+O"},
+            \\     {"location":"tray","id":"toggle","label":"Toggle","command":"toggle"}
+            \\   ],
+            \\   "settings":{"type":"object","title":"Preferences"}
+            \\ }}
+        );
+        kept = try Host.keepManifest(retained_arena.allocator(), m, "plugins/p");
+        try testing.expectEqual(@as(usize, 2), m.contributes.menus.len);
+        try testing.expectEqual(@as(usize, 2), kept.manifest.contributes.menus.len);
+        try testing.expect(kept.manifest.contributes.menus.ptr != m.contributes.menus.ptr);
+        try testing.expect(kept.manifest.contributes.menus[0].id.ptr != m.contributes.menus[0].id.ptr);
+        try testing.expect(kept.manifest.contributes.menus[0].label.ptr != m.contributes.menus[0].label.ptr);
+        try testing.expect(kept.manifest.contributes.menus[0].command.ptr != m.contributes.menus[0].command.ptr);
+        try testing.expect(kept.manifest.contributes.menus[0].accel.?.ptr != m.contributes.menus[0].accel.?.ptr);
+        try testing.expect(kept.manifest.contributes.settings_schema.?.ptr != m.contributes.settings_schema.?.ptr);
+    }
+
+    try testing.expectEqual(plugin_sandbox.Requirement.required, kept.manifest.sandbox);
+    try testing.expectEqualStrings("plugins/p", kept.root);
+    try testing.expectEqual(@as(usize, 2), kept.manifest.contributes.menus.len);
+    try testing.expectEqual(plugin_manifest.MenuLocation.app, kept.manifest.contributes.menus[0].location);
+    try testing.expectEqualStrings("open-main", kept.manifest.contributes.menus[0].id);
+    try testing.expectEqualStrings("Open", kept.manifest.contributes.menus[0].label);
+    try testing.expectEqualStrings("open", kept.manifest.contributes.menus[0].command);
+    try testing.expectEqualStrings("Ctrl+O", kept.manifest.contributes.menus[0].accel.?);
+    try testing.expectEqual(plugin_manifest.MenuLocation.tray, kept.manifest.contributes.menus[1].location);
+    try testing.expectEqualStrings("toggle", kept.manifest.contributes.menus[1].id);
+    try testing.expectEqualStrings("Toggle", kept.manifest.contributes.menus[1].label);
+    try testing.expectEqualStrings("toggle", kept.manifest.contributes.menus[1].command);
+    try testing.expect(kept.manifest.contributes.menus[1].accel == null);
+    const settings = try std.json.parseFromSlice(std.json.Value, retained_arena.allocator(), kept.manifest.contributes.settings_schema.?, .{});
+    defer settings.deinit();
+    try testing.expectEqualStrings("object", settings.value.object.get("type").?.string);
+    try testing.expectEqualStrings("Preferences", settings.value.object.get("title").?.string);
+}
+
+test "v0.8.2: disabled instances retain manifests after source arena is poisoned" {
+    var retained_arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer retained_arena.deinit();
+    var host = Host{ .alloc = retained_arena.allocator(), .opts = .{} };
+    defer host.deinit();
+
+    var source_buffer: [64 * 1024]u8 = undefined;
+    const inst = blk: {
+        var source_fba = std.heap.FixedBufferAllocator.init(&source_buffer);
+        var source_arena = std.heap.ArenaAllocator.init(source_fba.allocator());
+        defer source_arena.deinit();
+        const m = try plugin_manifest.parse(source_arena.allocator(),
+            \\{"name":"p","version":"1.0.0","platforms":["linux"],"entry":{"linux":"b"},
+            \\ "provides":{"commands":["open","toggle"]},"sandbox":"required",
+            \\ "contributes":{
+            \\   "menus":[
+            \\     {"location":"app","id":"open-main","label":"Open","command":"open","accel":"Ctrl+O"},
+            \\     {"location":"tray","id":"toggle","label":"Toggle","command":"toggle"}
+            \\   ],
+            \\   "settings":{"type":"object","title":"Preferences"}
+            \\ }}
+        );
+        break :blk try host.newDisabledInstance(m, "plugins/p", "no entry for platform");
+    };
+    @memset(&source_buffer, 0xaa);
+
+    try testing.expectEqualStrings("p", inst.manifest.name);
+    try testing.expectEqual(plugin_sandbox.Requirement.required, inst.manifest.sandbox);
+    try testing.expectEqual(@as(usize, 2), inst.manifest.contributes.menus.len);
+    try testing.expectEqual(plugin_manifest.MenuLocation.app, inst.manifest.contributes.menus[0].location);
+    try testing.expectEqualStrings("open-main", inst.manifest.contributes.menus[0].id);
+    try testing.expectEqualStrings("Open", inst.manifest.contributes.menus[0].label);
+    try testing.expectEqualStrings("open", inst.manifest.contributes.menus[0].command);
+    try testing.expectEqualStrings("Ctrl+O", inst.manifest.contributes.menus[0].accel.?);
+    try testing.expectEqual(plugin_manifest.MenuLocation.tray, inst.manifest.contributes.menus[1].location);
+    try testing.expectEqualStrings("toggle", inst.manifest.contributes.menus[1].id);
+    try testing.expectEqualStrings("Toggle", inst.manifest.contributes.menus[1].label);
+    try testing.expectEqualStrings("toggle", inst.manifest.contributes.menus[1].command);
+    try testing.expect(inst.manifest.contributes.menus[1].accel == null);
+    const settings = try std.json.parseFromSlice(std.json.Value, testing.allocator, inst.manifest.contributes.settings_schema.?, .{});
+    defer settings.deinit();
+    try testing.expectEqualStrings("object", settings.value.object.get("type").?.string);
+    try testing.expectEqualStrings("Preferences", settings.value.object.get("title").?.string);
+    try testing.expectEqualStrings("no entry for platform", inst.disabled_reason.?);
+    try testing.expectEqual(RunState.disabled, inst.state);
+}
+
+// ---------------------------------------------------------------------------
+// v0.8.2：插件设置（Host API + zilt/settings 反向 RPC）
+// ---------------------------------------------------------------------------
+
+const settings_test_schema =
+    \\{"type":"object","properties":{
+    \\  "theme":{"type":"string","default":"light"},
+    \\  "count":{"type":"integer","default":2},
+    \\  "enabled":{"type":"boolean","default":true},
+    \\  "tags":{"type":"array","items":{"type":"string"}}
+    \\}}
+;
+
+fn addSettingsTestInstance(host: *Host, name: []const u8, schema: ?[]const u8, disabled: bool) !*Instance {
+    return try host.newInstance(.{
+        .name = name,
+        .version = "1.0.0",
+        .platforms = &.{ .windows, .linux, .macos },
+        .entry = .{ .windows = "plugin.mjs", .linux = "plugin.mjs", .macos = "plugin.mjs" },
+        .commands = &.{},
+        .events = &.{},
+        .subscribes = &.{},
+        .fs_scopes = &.{},
+        .http_scopes = &.{},
+        .contributes = .{ .settings_schema = schema },
+    }, ".", disabled);
+}
+
+fn settingsTestRoot(tmp: *std.testing.TmpDir, buf: []u8) ![]const u8 {
+    return std.fmt.bufPrint(buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+}
+
+fn settingsProxyLine(buf: []u8, id: u32, params_json: []const u8) ![]u8 {
+    return std.fmt.bufPrint(
+        buf,
+        "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"zilt/settings\",\"params\":{s}}}",
+        .{ id, params_json },
+    );
+}
+
+test "v0.8.2: Host settingsJson returns schema defaults and empty fallback without writes" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [256]u8 = undefined;
+    const root = try settingsTestRoot(&tmp, &root_buf);
+
+    var host = Host{ .alloc = testing.allocator, .opts = .{ .app_data_root = root } };
+    defer host.deinit();
+    _ = try addSettingsTestInstance(&host, "demo", settings_test_schema, false);
+
+    const json = try host.settingsJson(testing.allocator, "demo");
+    defer testing.allocator.free(json);
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const body = parsed.value.object;
+    try testing.expect(body.get("schema").? == .object);
+    const values = body.get("values").?.object;
+    try testing.expectEqualStrings("light", values.get("theme").?.string);
+    try testing.expectEqual(@as(i64, 2), values.get("count").?.integer);
+    try testing.expect(values.get("enabled").?.bool);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "plugins/demo/settings.json", .{}));
+
+    _ = try addSettingsTestInstance(&host, "empty", null, false);
+    const empty_json = try host.settingsJson(testing.allocator, "empty");
+    defer testing.allocator.free(empty_json);
+    var empty_parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, empty_json, .{});
+    defer empty_parsed.deinit();
+    const empty_body = empty_parsed.value.object;
+    try testing.expectEqualStrings("object", empty_body.get("schema").?.object.get("type").?.string);
+    try testing.expectEqual(@as(usize, 0), empty_body.get("schema").?.object.get("properties").?.object.count());
+    try testing.expectEqual(@as(usize, 0), empty_body.get("values").?.object.count());
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "plugins", .{}));
+}
+
+test "v0.8.2: Host setSettingJson persists and a fresh Host reads typed values" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var root_buf: [256]u8 = undefined;
+    const root = try settingsTestRoot(&tmp, &root_buf);
+
+    var writer = Host{ .alloc = testing.allocator, .opts = .{ .app_data_root = root } };
+    defer writer.deinit();
+    _ = try addSettingsTestInstance(&writer, "demo", settings_test_schema, false);
+    const changed = try writer.setSettingJson(testing.allocator, "demo", "theme", "\"dark\"");
+    defer testing.allocator.free(changed);
+    try testing.expectEqualStrings("\"dark\"", changed);
+    try tmp.dir.access(testing.io, "plugins/demo/settings.json", .{});
+
+    var fresh = Host{ .alloc = testing.allocator, .opts = .{ .app_data_root = root } };
+    defer fresh.deinit();
+    _ = try addSettingsTestInstance(&fresh, "demo", settings_test_schema, false);
+    const json = try fresh.settingsJson(testing.allocator, "demo");
+    defer testing.allocator.free(json);
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const values = parsed.value.object.get("values").?.object;
+    try testing.expectEqualStrings("dark", values.get("theme").?.string);
+    try testing.expectEqual(@as(i64, 2), values.get("count").?.integer);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "plugins/demo/settings.json.tmp", .{}));
+}
+
+test "v0.8.2: Host settings APIs reject missing and disabled plugins" {
+    const a = testing.allocator;
+    var host = Host{ .alloc = a, .opts = .{} };
+    defer host.deinit();
+    try testing.expectError(error.PluginNotFound, host.settingsJson(a, "missing"));
+    try testing.expectError(error.PluginNotFound, host.setSettingJson(a, "missing", "x", "1"));
+
+    _ = try addSettingsTestInstance(&host, "disabled", settings_test_schema, true);
+    try testing.expectError(error.PluginDisabled, host.settingsJson(a, "disabled"));
+    try testing.expectError(error.PluginDisabled, host.setSettingJson(a, "disabled", "count", "1"));
+
+    const runtime_disabled = try addSettingsTestInstance(&host, "runtime-disabled", settings_test_schema, false);
+    runtime_disabled.state = .disabled;
+    try testing.expect(runtime_disabled.disabled_reason == null);
+    try testing.expectError(error.PluginDisabled, host.settingsJson(a, "runtime-disabled"));
+    try testing.expectError(error.PluginDisabled, host.setSettingJson(a, "runtime-disabled", "count", "1"));
+}
+
+test "v0.8.2: loadOne rejects invalid settings schema before retaining the plugin" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [256]u8 = undefined;
+    const root = try settingsTestRoot(&tmp, &root_buf);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "zilt-plugin.json", .data =
+        \\{"name":"bad-settings","version":"1.0.0","platforms":["windows","linux","macos"],
+        \\ "entry":{"windows":"plugin.mjs","linux":"plugin.mjs","macos":"plugin.mjs"},
+        \\ "contributes":{"settings":{"type":"object","properties":{"x":{"type":"integer","default":"bad"}}}}}
+    });
+    var host = Host{ .alloc = testing.allocator, .opts = .{} };
+    defer host.deinit();
+    try testing.expectError(error.InvalidSettingsSchema, host.loadOne(root));
+    try testing.expectEqual(@as(usize, 0), host.instances.items.len);
+}
+
+test "v0.8.2: settings errors map to stable reverse RPC messages" {
+    const cases = [_]struct { err: plugin_settings.Error, want: []const u8 }{
+        .{ .err = error.UnknownSettingKey, .want = "UnknownSettingKey" },
+        .{ .err = error.MissingRequiredSetting, .want = "MissingRequiredSetting" },
+        .{ .err = error.SettingNotFound, .want = "SettingNotFound" },
+        .{ .err = error.InvalidSettingValue, .want = "InvalidSettingValue" },
+        .{ .err = error.SettingsTooLarge, .want = "SettingsTooLarge" },
+        .{ .err = error.InvalidSettingsFile, .want = "InvalidSettingsFile" },
+        .{ .err = error.SettingsIo, .want = "SettingsIo" },
+        .{ .err = error.InvalidSettingsSchema, .want = "InvalidSettingsSchema" },
+        .{ .err = error.UnknownSettingType, .want = "InvalidSettingsSchema" },
+        .{ .err = error.InvalidSettingDefault, .want = "InvalidSettingsSchema" },
+        .{ .err = error.InvalidPluginName, .want = "BadRequest" },
+        .{ .err = error.OutOfMemory, .want = "OutOfMemory" },
+    };
+    for (cases) |case| try testing.expectEqualStrings(case.want, settingsErrorName(case.err));
+}
+
+test "v0.8.2: parseProxyFrame recognizes zilt/settings" {
+    const frame = parseProxyFrame("{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"zilt/settings\",\"params\":{}}").?;
+    try testing.expectEqual(@as(u32, 101), frame.id);
+    try testing.expectEqual(ProxyFrame.Kind.settings, frame.kind);
+}
+
+test "v0.8.2: zilt/settings get set all preserve typed JSON values" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [256]u8 = undefined;
+    const root = try settingsTestRoot(&tmp, &root_buf);
+    var buf: [512]u8 = undefined;
+
+    const get_line = try settingsProxyLine(&buf, 1, "{\"action\":\"get\",\"key\":\"theme\"}");
+    const get_resp = buildProxyResponseCtx(testing.allocator, .{
+        .plugin_name = "demo",
+        .settings_schema = settings_test_schema,
+        .opts = .{ .app_data_root = root },
+    }, get_line).?;
+    defer testing.allocator.free(get_resp);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"value\":\"light\"}}", get_resp);
+
+    const set_line = try settingsProxyLine(&buf, 2, "{\"action\":\"set\",\"key\":\"count\",\"value\":7}");
+    const set_resp = buildProxyResponseCtx(testing.allocator, .{
+        .plugin_name = "demo",
+        .settings_schema = settings_test_schema,
+        .opts = .{ .app_data_root = root },
+    }, set_line).?;
+    defer testing.allocator.free(set_resp);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"value\":7}}", set_resp);
+
+    const array_line = try settingsProxyLine(&buf, 3, "{\"action\":\"set\",\"key\":\"tags\",\"value\":[\"a\",\"b\"]}");
+    const array_resp = buildProxyResponseCtx(testing.allocator, .{
+        .plugin_name = "demo",
+        .settings_schema = settings_test_schema,
+        .opts = .{ .app_data_root = root },
+    }, array_line).?;
+    defer testing.allocator.free(array_resp);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"value\":[\"a\",\"b\"]}}", array_resp);
+
+    const all_line = try settingsProxyLine(&buf, 4, "{\"action\":\"all\"}");
+    const all_resp = buildProxyResponseCtx(testing.allocator, .{
+        .plugin_name = "demo",
+        .settings_schema = settings_test_schema,
+        .opts = .{ .app_data_root = root },
+    }, all_line).?;
+    defer testing.allocator.free(all_resp);
+    // 反向 RPC 是单行分帧：all 结果不得包含换行（曾因 pretty 输出导致插件侧悬挂）
+    try testing.expect(std.mem.indexOfScalar(u8, all_resp, '\n') == null);
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, all_resp, .{});
+    defer parsed.deinit();
+    const values = parsed.value.object.get("result").?.object.get("values").?.object;
+    try testing.expectEqualStrings("light", values.get("theme").?.string);
+    try testing.expectEqual(@as(i64, 7), values.get("count").?.integer);
+    try testing.expect(values.get("enabled").?.bool);
+    try testing.expectEqual(@as(usize, 2), values.get("tags").?.array.items.len);
+}
+
+test "v0.8.2: zilt/settings maps malformed requests and settings failures" {
+    const a = testing.allocator;
+    var buf: [512]u8 = undefined;
+    const cases = [_]struct { params: []const u8, schema: []const u8, want: []const u8 }{
+        .{ .params = "{\"action\":\"nope\"}", .schema = settings_test_schema, .want = "BadRequest" },
+        .{ .params = "{\"action\":\"get\",\"key\":\"unknown\"}", .schema = settings_test_schema, .want = "UnknownSettingKey" },
+        .{ .params = "{\"action\":\"set\",\"key\":\"count\",\"value\":\"bad\"}", .schema = settings_test_schema, .want = "InvalidSettingValue" },
+        .{ .params = "{\"action\":\"get\",\"key\":\"token\"}", .schema = "{\"type\":\"object\",\"properties\":{\"token\":{\"type\":\"string\"}},\"required\":[\"token\"]}", .want = "MissingRequiredSetting" },
+        .{ .params = "{\"action\":\"get\",\"key\":\"x\"}", .schema = "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"date\"}}}", .want = "InvalidSettingsSchema" },
+    };
+    for (cases) |case| {
+        const line = try settingsProxyLine(&buf, 11, case.params);
+        const resp = buildProxyResponseCtx(a, .{
+            .plugin_name = "demo",
+            .settings_schema = case.schema,
+        }, line).?;
+        defer a.free(resp);
+        try testing.expect(std.mem.indexOf(u8, resp, case.want) != null);
+    }
+
+    const large_line = try settingsProxyLine(&buf, 12, "{\"action\":\"set\",\"key\":\"tags\",\"value\":[\"12345\"]}");
+    const large_resp = buildProxyResponseCtx(a, .{
+        .plugin_name = "demo",
+        .settings_schema = "{\"type\":\"object\",\"properties\":{\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}",
+        .opts = .{ .settings_limits = .{ .max_value_bytes = 4 } },
+    }, large_line).?;
+    defer a.free(large_resp);
+    try testing.expect(std.mem.indexOf(u8, large_resp, "SettingsTooLarge") != null);
+}
+
+test "v0.8.2: zilt/settings without schema ignores stale files and returns empty all and unknown get/set" {
+    const a = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [256]u8 = undefined;
+    const root = try settingsTestRoot(&tmp, &root_buf);
+    try tmp.dir.createDirPath(testing.io, "plugins/demo");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugins/demo/settings.json", .data = "not-json" });
+    var buf: [256]u8 = undefined;
+    const all_line = try settingsProxyLine(&buf, 21, "{\"action\":\"all\"}");
+    const all_resp = buildProxyResponseCtx(a, .{
+        .plugin_name = "demo",
+        .opts = .{ .app_data_root = root },
+    }, all_line).?;
+    defer a.free(all_resp);
+    try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":21,\"result\":{\"values\":{}}}", all_resp);
+
+    const get_line = try settingsProxyLine(&buf, 22, "{\"action\":\"get\",\"key\":\"x\"}");
+    const get_resp = buildProxyResponseCtx(a, .{
+        .plugin_name = "demo",
+        .opts = .{ .app_data_root = root },
+    }, get_line).?;
+    defer a.free(get_resp);
+    try testing.expect(std.mem.indexOf(u8, get_resp, "UnknownSettingKey") != null);
+
+    const set_line = try settingsProxyLine(&buf, 23, "{\"action\":\"set\",\"key\":\"x\",\"value\":1}");
+    const set_resp = buildProxyResponseCtx(a, .{
+        .plugin_name = "demo",
+        .opts = .{ .app_data_root = root },
+    }, set_line).?;
+    defer a.free(set_resp);
+    try testing.expect(std.mem.indexOf(u8, set_resp, "UnknownSettingKey") != null);
 }
 
 // ---------------------------------------------------------------------------
@@ -2542,9 +3216,9 @@ test "v0.7.7: statusJson 字段稳定（name/state/pid/restarts/lastError/sandbo
     const json = try host.statusJson(a);
     defer a.free(json);
     const check = [_][]const u8{
-        "\"name\":\"demo\"",     "\"state\":\"running\"", "\"pid\":4242",
-        "\"restarts\":2",        "\"lastError\":\"exited code=1\"",
-        "\"sandboxMode\":\"cooperative\"", "\"inflight\":0",
+        "\"name\":\"demo\"", "\"state\":\"running\"",           "\"pid\":4242",
+        "\"restarts\":2",    "\"lastError\":\"exited code=1\"", "\"sandboxMode\":\"cooperative\"",
+        "\"inflight\":0",
     };
     for (check) |needle| try testing.expect(std.mem.indexOf(u8, json, needle) != null);
 }
@@ -2604,8 +3278,7 @@ const ChunkSink = struct {
 test "v0.7.8-a: zilt/fs offset/len/append 透传到平台执行" {
     FakeFs.reset();
     var buf: [512]u8 = undefined;
-    const line = try proxyLine(&buf, 41,
-        "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"big.bin\",\"offset\":1024,\"len\":256}");
+    const line = try proxyLine(&buf, 41, "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"big.bin\",\"offset\":1024,\"len\":256}");
     const resp = buildProxyResponseCtx(testing.allocator, .{
         .fs_scopes = &.{"appData/**"},
         .opts = .{ .exec_fs_fn = FakeFs.exec },
@@ -2615,8 +3288,7 @@ test "v0.7.8-a: zilt/fs offset/len/append 透传到平台执行" {
     try testing.expectEqual(@as(?usize, 256), FakeFs.last_len);
     try testing.expect(!FakeFs.last_append);
 
-    const wline = try proxyLine(&buf, 42,
-        "{\"op\":\"write\",\"scope\":\"appData\",\"path\":\"log.txt\",\"data_b64\":\"YWI=\",\"append\":true}");
+    const wline = try proxyLine(&buf, 42, "{\"op\":\"write\",\"scope\":\"appData\",\"path\":\"log.txt\",\"data_b64\":\"YWI=\",\"append\":true}");
     const wresp = buildProxyResponseCtx(testing.allocator, .{
         .fs_scopes = &.{"appData/**"},
         .opts = .{ .exec_fs_fn = FakeFs.exec },
@@ -2633,8 +3305,7 @@ test "v0.7.8-a: 流式读分块 + 最终结果只回 len/chunks" {
     // 因此循环次数 = 平台返回非空为止；断言要点是「回调被调用 + 无 body 大字段」
     FakeFs.file_size = 10;
     var buf: [512]u8 = undefined;
-    const line = try proxyLine(&buf, 51,
-        "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"big.bin\",\"stream\":true}");
+    const line = try proxyLine(&buf, 51, "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"big.bin\",\"stream\":true}");
     const resp = buildProxyResponseCtx(testing.allocator, .{
         .fs_scopes = &.{"appData/**"},
         .opts = .{ .exec_fs_fn = FakeFs.exec, .proxy_chunk_bytes = 4096 },
@@ -2686,4 +3357,281 @@ test "v0.7.8-a: parseProxyFrame 取 id + method 归类（无 params 也可判定
     try testing.expectEqual(ProxyFrame.Kind.other, parseProxyFrame("{\"id\":1,\"method\":\"zilt/nope\"}").?.kind);
     try testing.expect(parseProxyFrame("{\"jsonrpc\":\"2.0\",\"method\":\"x\"}") == null);
     try testing.expect(parseProxyFrame("not json") == null);
+}
+
+// ---------------------------------------------------------------------------
+// v0.8.2：Host 菜单注册表与点击解析
+// ---------------------------------------------------------------------------
+
+fn addMenuTestInstance(
+    host: *Host,
+    name: []const u8,
+    menus: []const plugin_manifest.MenuContribution,
+    disabled: bool,
+) !*Instance {
+    return host.newInstance(.{
+        .name = name,
+        .version = "1.0.0",
+        .platforms = &.{ .windows, .linux, .macos },
+        .entry = .{ .windows = "plugin.mjs", .linux = "plugin.mjs", .macos = "plugin.mjs" },
+        .commands = &.{ "open", "toggle", "go" },
+        .events = &.{},
+        .subscribes = &.{},
+        .fs_scopes = &.{},
+        .http_scopes = &.{},
+        .contributes = .{ .menus = menus },
+    }, ".", disabled);
+}
+
+fn freeMenuEntries(alloc: std.mem.Allocator, entries: []MenuEntry) void {
+    for (entries) |entry| {
+        alloc.free(entry.plugin);
+        alloc.free(entry.id);
+        alloc.free(entry.label);
+        alloc.free(entry.command);
+        if (entry.accel) |accel| alloc.free(accel);
+    }
+    alloc.free(entries);
+}
+
+test "v0.8.2: menuEntries preserves manifest and instance order with exact fields" {
+    const a = testing.allocator;
+    var host = Host{ .alloc = a, .opts = .{} };
+    defer host.deinit();
+
+    const alpha_menus = [_]plugin_manifest.MenuContribution{
+        .{ .location = .app, .id = "open", .label = "Open Alpha", .command = "open", .accel = "Ctrl+O" },
+        .{ .location = .tray, .id = "toggle", .label = "Toggle Alpha", .command = "toggle" },
+    };
+    const beta_menus = [_]plugin_manifest.MenuContribution{
+        .{ .location = .app, .id = "open", .label = "Open Beta", .command = "open", .accel = "Cmd+O" },
+    };
+    _ = try addMenuTestInstance(&host, "alpha", &alpha_menus, false);
+    _ = try addMenuTestInstance(&host, "beta", &beta_menus, false);
+
+    const entries = try host.menuEntries(a);
+    defer freeMenuEntries(a, entries);
+    try testing.expectEqual(@as(usize, 3), entries.len);
+
+    try testing.expectEqualStrings("alpha", entries[0].plugin);
+    try testing.expectEqualStrings("plugin:alpha:open", entries[0].id);
+    try testing.expectEqual(plugin_manifest.MenuLocation.app, entries[0].location);
+    try testing.expectEqualStrings("Open Alpha", entries[0].label);
+    try testing.expectEqualStrings("open", entries[0].command);
+    try testing.expectEqualStrings("Ctrl+O", entries[0].accel.?);
+
+    try testing.expectEqualStrings("alpha", entries[1].plugin);
+    try testing.expectEqualStrings("plugin:alpha:toggle", entries[1].id);
+    try testing.expectEqual(plugin_manifest.MenuLocation.tray, entries[1].location);
+    try testing.expectEqualStrings("Toggle Alpha", entries[1].label);
+    try testing.expectEqualStrings("toggle", entries[1].command);
+    try testing.expect(entries[1].accel == null);
+
+    try testing.expectEqualStrings("beta", entries[2].plugin);
+    try testing.expectEqualStrings("plugin:beta:open", entries[2].id);
+    try testing.expectEqual(plugin_manifest.MenuLocation.app, entries[2].location);
+    try testing.expectEqualStrings("Open Beta", entries[2].label);
+    try testing.expectEqualStrings("open", entries[2].command);
+    try testing.expectEqualStrings("Cmd+O", entries[2].accel.?);
+}
+
+test "v0.8.2: menuEntries excludes disabled instances" {
+    const a = testing.allocator;
+    var host = Host{ .alloc = a, .opts = .{} };
+    defer host.deinit();
+
+    const enabled_menus = [_]plugin_manifest.MenuContribution{
+        .{ .location = .app, .id = "open", .label = "Open", .command = "open" },
+    };
+    const disabled_menus = [_]plugin_manifest.MenuContribution{
+        .{ .location = .tray, .id = "toggle", .label = "Disabled Toggle", .command = "toggle" },
+    };
+    _ = try addMenuTestInstance(&host, "enabled", &enabled_menus, false);
+    _ = try addMenuTestInstance(&host, "disabled", &disabled_menus, true);
+
+    const entries = try host.menuEntries(a);
+    defer freeMenuEntries(a, entries);
+    try testing.expectEqual(@as(usize, 1), entries.len);
+    try testing.expectEqualStrings("plugin:enabled:open", entries[0].id);
+    try testing.expect((try host.resolveMenuCommand(a, "plugin:disabled:toggle")) == null);
+}
+
+test "v0.8.2: duplicate namespaced menu ids keep the first entry" {
+    const a = testing.allocator;
+    var host = Host{ .alloc = a, .opts = .{} };
+    defer host.deinit();
+
+    const first_menus = [_]plugin_manifest.MenuContribution{
+        .{ .location = .app, .id = "shared", .label = "First", .command = "open" },
+    };
+    const second_menus = [_]plugin_manifest.MenuContribution{
+        .{ .location = .tray, .id = "shared", .label = "Second", .command = "toggle" },
+    };
+    _ = try addMenuTestInstance(&host, "duplicate", &first_menus, false);
+    _ = try addMenuTestInstance(&host, "duplicate", &second_menus, false);
+
+    const entries = try host.menuEntries(a);
+    defer freeMenuEntries(a, entries);
+    try testing.expectEqual(@as(usize, 1), entries.len);
+    try testing.expectEqualStrings("plugin:duplicate:shared", entries[0].id);
+    try testing.expectEqualStrings("First", entries[0].label);
+    try testing.expectEqualStrings("open", entries[0].command);
+
+    const command = (try host.resolveMenuCommand(a, "plugin:duplicate:shared")).?;
+    defer a.free(command);
+    try testing.expectEqualStrings("duplicate.open", command);
+}
+
+test "v0.8.2: menuEntries deep-copies manifest strings and frees cleanly" {
+    const a = testing.allocator;
+    var host = Host{ .alloc = a, .opts = .{} };
+    defer host.deinit();
+
+    var source_buffer: [4096]u8 = undefined;
+    const entries = blk: {
+        var source_fba = std.heap.FixedBufferAllocator.init(&source_buffer);
+        var source_arena = std.heap.ArenaAllocator.init(source_fba.allocator());
+        defer source_arena.deinit();
+        const source = source_arena.allocator();
+
+        const name = try source.dupe(u8, "copied");
+        const id = try source.dupe(u8, "open");
+        const label = try source.dupe(u8, "Open Copied");
+        const command = try source.dupe(u8, "open");
+        const accel = try source.dupe(u8, "Ctrl+O");
+        const menus = try source.alloc(plugin_manifest.MenuContribution, 1);
+        menus[0] = .{ .location = .app, .id = id, .label = label, .command = command, .accel = accel };
+        _ = try host.newInstance(.{
+            .name = name,
+            .version = "1.0.0",
+            .platforms = &.{ .windows, .linux, .macos },
+            .entry = .{ .windows = "plugin.mjs", .linux = "plugin.mjs", .macos = "plugin.mjs" },
+            .commands = &.{"open"},
+            .events = &.{},
+            .subscribes = &.{},
+            .fs_scopes = &.{},
+            .http_scopes = &.{},
+            .contributes = .{ .menus = menus },
+        }, ".", false);
+
+        const copied = try host.menuEntries(a);
+        try testing.expect(copied[0].plugin.ptr != name.ptr);
+        try testing.expect(copied[0].id.ptr != id.ptr);
+        try testing.expect(copied[0].label.ptr != label.ptr);
+        try testing.expect(copied[0].command.ptr != command.ptr);
+        try testing.expect(copied[0].accel.?.ptr != accel.ptr);
+        break :blk copied;
+    };
+    @memset(&source_buffer, 0xaa);
+    defer freeMenuEntries(a, entries);
+
+    try testing.expectEqualStrings("copied", entries[0].plugin);
+    try testing.expectEqualStrings("plugin:copied:open", entries[0].id);
+    try testing.expectEqualStrings("Open Copied", entries[0].label);
+    try testing.expectEqualStrings("open", entries[0].command);
+    try testing.expectEqualStrings("Ctrl+O", entries[0].accel.?);
+}
+
+test "v0.8.2: resolveMenuCommand returns plugin.command and ignores unknown or disabled ids" {
+    const a = testing.allocator;
+    var host = Host{ .alloc = a, .opts = .{} };
+    defer host.deinit();
+
+    const enabled_menus = [_]plugin_manifest.MenuContribution{
+        .{ .location = .app, .id = "open", .label = "Open", .command = "open", .accel = "Ctrl+O" },
+    };
+    const disabled_menus = [_]plugin_manifest.MenuContribution{
+        .{ .location = .tray, .id = "toggle", .label = "Toggle", .command = "toggle" },
+    };
+    _ = try addMenuTestInstance(&host, "demo", &enabled_menus, false);
+    _ = try addMenuTestInstance(&host, "disabled", &disabled_menus, true);
+
+    const command = (try host.resolveMenuCommand(a, "plugin:demo:open")).?;
+    defer a.free(command);
+    try testing.expectEqualStrings("demo.open", command);
+    try testing.expect((try host.resolveMenuCommand(a, "plugin:demo:missing")) == null);
+    try testing.expect((try host.resolveMenuCommand(a, "plugin:disabled:toggle")) == null);
+    try testing.expect((try host.resolveMenuCommand(a, "open")) == null);
+}
+
+const MenuChangedState = struct {
+    host: *Host,
+    calls: usize = 0,
+    lock_held: bool = false,
+
+    fn changed(user: ?*anyopaque) void {
+        const state: *MenuChangedState = @ptrCast(@alignCast(user.?));
+        state.calls += 1;
+        state.lock_held = state.host.lock.load(.acquire);
+    }
+};
+
+test "v0.8.2: loadAll notifies menu changes once without holding the host lock" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [256]u8 = undefined;
+    const root = try settingsTestRoot(&tmp, &root_buf);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "zilt-plugin.json", .data =
+        \\{"name":"menu-plugin","version":"1.0.0","platforms":["windows","linux","macos"],
+        \\ "entry":{"windows":"plugin.mjs","linux":"plugin.mjs","macos":"plugin.mjs"},
+        \\ "provides":{"commands":["open"]},
+        \\ "contributes":{"menus":[{"location":"app","id":"open","label":"Open","command":"open","accel":"Ctrl+O"}]}}
+    });
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var state = MenuChangedState{ .host = undefined };
+    var host = Host{ .alloc = arena.allocator(), .opts = .{
+        .sources = &.{.{ .path = root }},
+        .menu_changed_fn = MenuChangedState.changed,
+        .menu_user = &state,
+    } };
+    defer host.deinit();
+    state.host = &host;
+
+    host.loadAll();
+    try testing.expectEqual(@as(usize, 1), state.calls);
+    try testing.expect(!state.lock_held);
+
+    const entries = try host.menuEntries(testing.allocator);
+    defer freeMenuEntries(testing.allocator, entries);
+    try testing.expectEqual(@as(usize, 1), entries.len);
+    const command = (try host.resolveMenuCommand(testing.allocator, "plugin:menu-plugin:open")).?;
+    defer testing.allocator.free(command);
+    try testing.expectEqualStrings("menu-plugin.open", command);
+    try testing.expectEqual(@as(usize, 1), state.calls);
+
+    host.loadAll();
+    try testing.expectEqual(@as(usize, 1), state.calls);
+}
+
+test "v0.8.2: loadAll notifies menu changes once in the zero-menu case" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [256]u8 = undefined;
+    const root = try settingsTestRoot(&tmp, &root_buf);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "zilt-plugin.json", .data =
+        \\{"name":"no-menus","version":"1.0.0","platforms":["windows","linux","macos"],
+        \\ "entry":{"windows":"plugin.mjs","linux":"plugin.mjs","macos":"plugin.mjs"},
+        \\ "provides":{"commands":["open"]}}
+    });
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var state = MenuChangedState{ .host = undefined };
+    var host = Host{ .alloc = arena.allocator(), .opts = .{
+        .sources = &.{.{ .path = root }},
+        .menu_changed_fn = MenuChangedState.changed,
+        .menu_user = &state,
+    } };
+    defer host.deinit();
+    state.host = &host;
+
+    host.loadAll();
+    try testing.expectEqual(@as(usize, 1), state.calls);
+    try testing.expect(!state.lock_held);
+    const entries = try host.menuEntries(testing.allocator);
+    defer freeMenuEntries(testing.allocator, entries);
+    try testing.expectEqual(@as(usize, 0), entries.len);
+    try testing.expectEqual(@as(usize, 1), state.calls);
 }

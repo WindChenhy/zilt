@@ -1,0 +1,1 @@
+{"calls":[{"name":"fetchFeed","arguments":{"url":"http://insecure.example/feed"},"expectError":"url must be an https:// URL"}]}

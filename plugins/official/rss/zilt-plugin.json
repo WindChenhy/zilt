@@ -1,0 +1,15 @@
+{
+  "name": "rss",
+  "version": "1.0.0",
+  "description": "RSS 2.0 / Atom 拉取官方参考插件（依赖零外部库，网络经 zilt/http）",
+  "platforms": ["windows", "linux", "macos"],
+  "entry": {"windows": "bin/rss.mjs", "linux": "bin/rss.mjs", "macos": "bin/rss.mjs"},
+  "provides": {
+    "commands": [
+      {"name": "fetchFeed", "input": {"type": "object", "properties": {"url": {"type": "string"}, "maxItems": {"type": "integer"}}, "required": ["url"]}, "output": {"type": "object", "properties": {"title": {"type": "string"}, "description": {"type": "string"}, "items": {"type": "array", "items": {"type": "object"}}}}}
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {"http": ["https://**"]}
+}

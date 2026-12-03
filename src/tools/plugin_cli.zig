@@ -50,6 +50,7 @@ pub fn mainCmd(args: []const []u8) !u8 {
     if (eqlStr(u8, sub, "new")) return cmdNew(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "add")) return cmdAdd(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "check")) return cmdCheck(g_alloc, args[1..]);
+    if (eqlStr(u8, sub, "publish")) return cmdPublish(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "list")) return cmdList(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "update")) return cmdUpdate(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "remove")) return cmdRemove(g_alloc, args[1..]);
@@ -74,9 +75,13 @@ fn printPluginHelp() void {
         \\用法: zilt plugin <sub-command>
         \\
         \\  plugin new <name>             脚手架生成 Node MCP 插件（manifest + bin shim + README）
+        \\                                可选 --with-settings（设置 schema + settings 工具）
+        \\                                     --with-menu（app/tray 菜单贡献）
+        \\                                布尔参数支持 --flag 与 --flag=true|false
         \\  plugin add <src|name[@ver]>   安装：registry 短名 / owner/repo / 本地路径 / git URL
         \\                                （写 plugins.lock.json；--dir / --rev / --yes）
         \\  plugin check <dir>            校验 manifest + entry 存在性 + 面打印（exit 0/1）
+        \\  plugin publish <dir>          离线生成 registry v2（--out <file> / --registry <path>）
         \\  plugin list [--json]          列出已装插件（含 lock 状态）
         \\  plugin update <name|--all>    按来源重新解析 rev → 权限 diff → 落位 → 更新 lock
         \\  plugin remove <name>          删除插件目录 + lock 条目（--force 跳过引用检查）
@@ -101,14 +106,24 @@ fn printPluginHelp() void {
 fn cmdNew(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     var name: ?[]const u8 = null;
     var dir: ?[]const u8 = null;
-    for (args) |a| {
+    var with_settings = false;
+    var with_menu = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
         if (eqlStr(u8, a, "--help") or eqlStr(u8, a, "-h")) {
-            print("用法: zilt plugin new <name> [--dir <目录>]（默认目录 = <name>）\n", .{});
+            print("用法: zilt plugin new <name> [--dir <目录>] [--with-settings[=true|false]] [--with-menu[=true|false]]\n", .{});
             return 0;
         } else if (std.mem.startsWith(u8, a, "--dir=")) {
             dir = a["--dir=".len..];
         } else if (eqlStr(u8, a, "--dir")) {
-            return usageErr("--dir 需要值（--dir=<目录>）");
+            i += 1;
+            if (i >= args.len) return usageErr("--dir 需要值（--dir <目录> 或 --dir=<目录>）");
+            dir = args[i];
+        } else if (std.mem.startsWith(u8, a, "--with-settings")) {
+            with_settings = parseBoolFlag(a, "--with-settings") orelse return 2;
+        } else if (std.mem.startsWith(u8, a, "--with-menu")) {
+            with_menu = parseBoolFlag(a, "--with-menu") orelse return 2;
         } else if (name == null) {
             name = a;
         } else {
@@ -130,8 +145,8 @@ fn cmdNew(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     } else |_| {}
 
     const files = [_]FileSpec{
-        .{ .path = "zilt-plugin.json", .data = try manifestText(alloc, n) },
-        .{ .path = "bin/demo2.mjs", .data = try replaceName(alloc, nodeEntrySource(), "<name>", n) },
+        .{ .path = "zilt-plugin.json", .data = try manifestTextOpts(alloc, n, with_settings, with_menu) },
+        .{ .path = "bin/demo2.mjs", .data = try replaceName(alloc, nodeEntrySourceFor(with_settings), "<name>", n) },
         .{ .path = "bin/demo2-plugin.cmd", .data = "@echo off\r\nnode \"%~dp0demo2.mjs\" %*\r\n" },
         .{ .path = "bin/demo2-plugin", .data = shShim() },
         .{ .path = "README.md", .data = readmeText(n) },
@@ -142,12 +157,39 @@ fn cmdNew(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     return 0;
 }
 
+/// `--flag` / `--flag=true|false`；非法值 → 打印原因并返回 null（调用方 exit 2）。
+fn parseBoolFlag(arg: []const u8, flag: []const u8) ?bool {
+    if (eqlStr(u8, arg, flag)) return true;
+    if (arg.len > flag.len and arg[flag.len] == '=' and std.mem.startsWith(u8, arg, flag)) {
+        const raw = arg[flag.len + 1 ..];
+        if (eqlStr(u8, raw, "true") or eqlStr(u8, raw, "1")) return true;
+        if (eqlStr(u8, raw, "false") or eqlStr(u8, raw, "0")) return false;
+        print("zilt plugin new: {s} 只接受 true/false\n", .{flag});
+        return null;
+    }
+    print("zilt plugin new: 未知参数 '{s}'\n", .{arg});
+    return null;
+}
+
 fn usageErr(msg: []const u8) u8 {
     print("zilt plugin new: {s}\n", .{msg});
     return 2;
 }
 
 fn manifestText(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
+    return manifestTextOpts(alloc, name, false, false);
+}
+
+/// 生成 manifest：默认简单插件；--with-settings 增设置 schema 与 settings 命令；
+/// --with-menu 增 app/tray 两个菜单贡献（均指向 hello）。
+fn manifestTextOpts(alloc: std.mem.Allocator, name: []const u8, with_settings: bool, with_menu: bool) ![]u8 {
+    const commands = if (with_settings) "\"hello\", \"settings\"" else "\"hello\"";
+    const contributes = if (!with_settings and !with_menu)
+        ""
+    else
+        try contributesText(alloc, with_settings, with_menu);
+    defer if (contributes.len != 0) alloc.free(contributes);
+    const suffix = if (contributes.len == 0) "" else ",\n  ";
     return std.fmt.allocPrint(alloc,
         \\{{
         \\  "name": "{s}",
@@ -155,11 +197,43 @@ fn manifestText(alloc: std.mem.Allocator, name: []const u8) ![]u8 {
         \\  "description": "{s} — Zilt 插件（MCP stdio）",
         \\  "platforms": ["windows", "linux", "macos"],
         \\  "entry": {{"windows": "bin/demo2.mjs", "linux": "bin/demo2.mjs", "macos": "bin/demo2.mjs"}},
-        \\  "provides": {{"commands": ["hello"], "events": ["echoEvent"]}},
+        \\  "provides": {{"commands": [{s}], "events": ["echoEvent"]}},
         \\  "subscribes": ["windowMoved"],
-        \\  "permissions": {{}}
+        \\  "permissions": {{}}{s}{s}
         \\}}
-    , .{ name, name });
+        \\
+    , .{ name, name, commands, suffix, contributes });
+}
+
+fn contributesText(alloc: std.mem.Allocator, with_settings: bool, with_menu: bool) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.appendSlice(alloc, "\"contributes\": {");
+    var needs_comma = false;
+    if (with_settings) {
+        try out.appendSlice(alloc,
+            \\"settings": {
+            \\      "type": "object",
+            \\      "properties": {
+            \\        "greeting": {"type": "string", "default": "hello"},
+            \\        "count": {"type": "integer", "default": 1}
+            \\      },
+            \\      "required": ["greeting"]
+            \\    }
+        );
+        needs_comma = true;
+    }
+    if (with_menu) {
+        if (needs_comma) try out.appendSlice(alloc, ",\n    ");
+        try out.appendSlice(alloc,
+            \\"menus": [
+            \\      {"location": "app", "id": "app-hello", "label": "Hello (app)", "command": "hello", "accel": "Ctrl+Alt+H"},
+            \\      {"location": "tray", "id": "tray-hello", "label": "Hello (tray)", "command": "hello"}
+            \\    ]
+        );
+    }
+    try out.appendSlice(alloc, "}");
+    return out.toOwnedSlice(alloc);
 }
 
 fn shShim() []const u8 {
@@ -188,8 +262,9 @@ fn readmeText(name: []const u8) []const u8 {
     , .{name}) catch "";
 }
 
-fn nodeEntrySource() []const u8 {
-    return @import("plugin_node_entry.zig").source;
+fn nodeEntrySourceFor(with_settings: bool) []const u8 {
+    const entry = @import("plugin_node_entry.zig");
+    return if (with_settings) entry.source_with_settings else entry.source;
 }
 
 fn replaceName(alloc: std.mem.Allocator, src: []const u8, needle: []const u8, name: []const u8) ![]u8 {
@@ -297,13 +372,22 @@ fn addFromGit(
     // 同一仓库的哈希与 Linux/macOS 不一致（R-0.7.7a）。
     clone_argv.appendSlice(alloc, &.{ "git", "-c", "core.autocrlf=false", "clone", "--depth", "1" }) catch return 1;
     if (rev) |r| {
-        clone_argv.append(alloc, "--branch") catch return 1;
-        clone_argv.append(alloc, r) catch return 1;
+        // 完整 sha 不能作 --branch（registry/publish 的 rev 就是 40 位 sha）→ 全量 clone 后 checkout
+        if (r.len >= 40) {
+            clone_argv.clearRetainingCapacity();
+            clone_argv.appendSlice(alloc, &.{ "git", "-c", "core.autocrlf=false", "clone" }) catch return 1;
+        } else {
+            clone_argv.append(alloc, "--branch") catch return 1;
+            clone_argv.append(alloc, r) catch return 1;
+        }
     }
     clone_argv.append(alloc, git_url) catch return 1;
     clone_argv.append(alloc, tmp) catch return 1;
 
     spawnOrDie(clone_argv.items) catch return 1;
+    if (rev) |r| {
+        if (r.len >= 40) spawnOrDie(&.{ "git", "-C", tmp, "checkout", r }) catch return 1;
+    }
 
     // clone 后立刻取 HEAD（删 .git 之前），lock 里记录可复现 rev
     const resolved_rev: []const u8 = blk: {
@@ -372,11 +456,26 @@ fn addFromRegistry(alloc: std.mem.Allocator, o: AddOpts) !u8 {
         print("zilt add: '{s}' 没有版本 '{s}'\n", .{ q.name, q.version orelse o.rev orelse "latest" });
         return 1;
     };
-    print("registry: {s} v{s}（repo {s}，rev {s}）\n", .{ p.name, v.version, p.repo, if (v.rev.len > 0) v.rev else "-" });
+    const repo = registry_mod.resolveRepo(alloc, reg, p.repo) catch |e| {
+        print("zilt add: 解析 repo '{s}' 失败：{s}\n", .{ p.repo, @errorName(e) });
+        return 1;
+    };
+    if (!registry_mod.supportsZilt(@import("zilt").version, v.min_zilt)) {
+        print("zilt add: '{s}' v{s} 需要 Zilt >= {s}（当前 {s}）——拒绝安装\n", .{
+            p.name, v.version, v.min_zilt, @import("zilt").version,
+        });
+        return 1;
+    }
+    if (reg.version >= 2 and v.checksum.len == 0) {
+        print("zilt add: registry v2 条目缺 checksum——拒绝安装\n", .{});
+        return 1;
+    }
+    print("registry: {s} v{s}（repo {s}，rev {s}）\n", .{ p.name, v.version, repo, if (v.rev.len > 0) v.rev else "-" });
     print("权限: fs={d} http={d}\n", .{ v.permissions.fs.len, v.permissions.http.len });
     for (v.permissions.fs) |s| print("  fs   {s}\n", .{s});
     for (v.permissions.http) |s| print("  http {s}\n", .{s});
-    if (v.min_zilt.len > 0) print("提示: min_zilt={s}（本工具不做版本硬校验）\n", .{v.min_zilt});
+    if (v.min_zilt.len > 0) print("min_zilt: {s}（当前 {s}）\n", .{ v.min_zilt, @import("zilt").version });
+    if (v.sandbox.len > 0) print("sandbox: {s}\n", .{v.sandbox});
     if (!o.yes) {
         // 无交互式确认通道（CLI 可能跑在 CI）：权限非空且未 --yes → 要求显式确认
         if (v.permissions.fs.len > 0 or v.permissions.http.len > 0) {
@@ -384,7 +483,7 @@ fn addFromRegistry(alloc: std.mem.Allocator, o: AddOpts) !u8 {
             if (!allowPermissionsByEnv()) return 1;
         }
     }
-    return addFromGit(alloc, o, p.repo, if (v.rev.len > 0) v.rev else null, if (v.checksum.len > 0) v.checksum else null);
+    return addFromGit(alloc, o, repo, if (v.rev.len > 0) v.rev else null, if (v.checksum.len > 0) v.checksum else null);
 }
 
 fn allowPermissionsByEnv() bool {
@@ -571,6 +670,251 @@ fn cmdCheck(alloc: std.mem.Allocator, args: []const []u8) !u8 {
 }
 
 // ---------------------------------------------------------------------------
+// plugin publish（v0.8.3：离线生成 v2 registry 条目）
+// ---------------------------------------------------------------------------
+
+const PublishOpts = struct {
+    dir: []const u8 = "",
+    out: ?[]const u8 = null,
+    registry: ?[]const u8 = null,
+};
+
+fn writeTextAtomic(io: Io, alloc: std.mem.Allocator, path: []const u8, text: []const u8) !void {
+    const tmp = try std.fmt.allocPrint(alloc, "{s}.tmp", .{path});
+    Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = text }) catch |e| return e;
+    Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), path, io) catch |e| {
+        Io.Dir.cwd().deleteFile(io, tmp) catch {};
+        return e;
+    };
+}
+
+fn parsePublishArgs(args: []const []const u8) ?PublishOpts {
+    var o = PublishOpts{};
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.startsWith(u8, a, "--out=")) {
+            o.out = a["--out=".len..];
+        } else if (eqlStr(u8, a, "--out")) {
+            i += 1;
+            if (i >= args.len) return null;
+            o.out = args[i];
+        } else if (std.mem.startsWith(u8, a, "--registry=")) {
+            o.registry = a["--registry=".len..];
+        } else if (eqlStr(u8, a, "--registry")) {
+            i += 1;
+            if (i >= args.len) return null;
+            o.registry = args[i];
+        } else if (a.len > 0 and a[0] == '-') {
+            return null;
+        } else if (o.dir.len == 0) {
+            o.dir = a;
+        } else {
+            return null;
+        }
+    }
+    if (o.dir.len == 0) return null;
+    return o;
+}
+
+/// publish 的权威树哈希：git 仓库优先哈希 HEAD 的干净检出（与 `plugin add` 的
+/// clone 字节一致，规避 Windows autocrlf 造成的工作树 CRLF 差异）；非 git 目录
+/// 回退为直接哈希工作树。
+fn canonicalTreeHash(alloc: std.mem.Allocator, io: Io, dir: []const u8, tag: []const u8) ![]u8 {
+    const head_out = captureCmd(alloc, &.{ "git", "-C", dir, "rev-parse", "HEAD" });
+    if (head_out) |out| {
+        const head = std.mem.trim(u8, out, " \t\r\n");
+        if (head.len > 0) {
+            const tmp_root = getEnv(alloc, "TEMP") orelse getEnv(alloc, "TMPDIR") orelse ".";
+            const tmp = try std.fmt.allocPrint(alloc, "{s}/zilt-publish-{s}-{s}", .{
+                tmp_root, tag, head[0..@min(head.len, 12)],
+            });
+            defer Io.Dir.cwd().deleteTree(io, tmp) catch {};
+            Io.Dir.cwd().deleteTree(io, tmp) catch {};
+            spawnOrDie(&.{ "git", "-c", "core.autocrlf=false", "clone", "--no-hardlinks", dir, tmp }) catch return error.GitFailed;
+            spawnOrDie(&.{ "git", "-C", tmp, "checkout", "--detach", head }) catch return error.GitFailed;
+            const git_dir = try std.fmt.allocPrint(alloc, "{s}/.git", .{tmp});
+            Io.Dir.cwd().deleteTree(io, git_dir) catch {};
+            return lock_mod.treeHashPath(io, alloc, tmp) catch return error.GitFailed;
+        }
+    }
+    return lock_mod.treeHashPath(io, alloc, dir) catch return error.GitFailed;
+}
+
+fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
+    if (args.len == 0 or eqlStr(u8, args[0], "--help") or eqlStr(u8, args[0], "-h")) {
+        print(
+            \\用法: zilt plugin publish <dir> [--out <file>] [--registry <path>]
+            \\  离线生成 registry v2 条目；不修改插件目录、不联网、不推送。
+            \\  --out      写单插件 registry 到文件（原子写）
+            \\  --registry 合并进本地 registry（版本必须严格递增）
+            \\  无输出参数  → 单插件 v2 registry JSON 打印到 stdout
+            \\
+        , .{});
+        return if (args.len == 0) 2 else 0;
+    }
+    const o = parsePublishArgs(args) orelse {
+        print("zilt plugin publish: 参数非法（publish <dir> [--out f] [--registry p]）\n", .{});
+        return 2;
+    };
+    const io = toolIo();
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const m = readManifest(a, o.dir) catch {
+        print("zilt plugin publish: manifest 缺失或非法（{s}/zilt-plugin.json）\n", .{o.dir});
+        return 1;
+    };
+    const cur: plugin_manifest.Platforms = switch (@import("builtin").os.tag) {
+        .windows => .windows,
+        .macos => .macos,
+        else => .linux,
+    };
+    const entry_rel = m.entry.forPlatform(cur) orelse {
+        print("zilt plugin publish: manifest 未声明当前平台 {s} 的 entry\n", .{@tagName(cur)});
+        return 1;
+    };
+    const entry_path = std.fmt.allocPrint(a, "{s}/{s}", .{ o.dir, entry_rel }) catch return 1;
+    if (Io.Dir.cwd().access(io, entry_path, .{})) |_| {} else |_| {
+        print("zilt plugin publish: entry 缺失（{s}）: {s}\n", .{ @tagName(cur), entry_rel });
+        return 1;
+    }
+    if (m.contributes.settings_schema) |schema| {
+        @import("zilt").plugin_settings.validateSchema(a, schema) catch |e| {
+            print("zilt plugin publish: settings schema 非法：{s}\n", .{@errorName(e)});
+            return 1;
+        };
+    }
+
+    // 既有 registry（--registry 时）：版本递增检查 + 继承 repo/categories
+    var existing: ?registry_mod.Registry = null;
+    if (o.registry) |path| {
+        const text = Io.Dir.cwd().readFileAlloc(io, path, a, .limited(16 << 20)) catch |e| switch (e) {
+            error.FileNotFound => null,
+            else => {
+                print("zilt plugin publish: 读取 registry 失败：{s}\n", .{@errorName(e)});
+                return 1;
+            },
+        };
+        if (text) |bytes| {
+            var reg = registry_mod.parse(a, bytes) catch |e| {
+                print("zilt plugin publish: registry 解析失败：{s}\n", .{@errorName(e)});
+                return 1;
+            };
+            reg.base_dir = path;
+            existing = reg;
+        }
+    }
+
+    const old_plugin: ?registry_mod.Plugin = if (existing) |reg| reg.find(m.name) else null;
+    if (old_plugin) |p| {
+        if (p.pick(null)) |highest| {
+            if (registry_mod.cmpSemver(m.version, highest.version) != .gt) {
+                print("zilt plugin publish: 版本未提升（现有最高 {s}，新版本 {s}）——拒绝\n", .{ highest.version, m.version });
+                return 1;
+            }
+        }
+    }
+
+    const repo = blk: {
+        if (old_plugin) |p| {
+            if (p.repo.len > 0) break :blk p.repo;
+        }
+        const out = captureCmd(a, &.{ "git", "-C", o.dir, "remote", "get-url", "origin" }) orelse
+            break :blk "";
+        break :blk std.mem.trim(u8, out, " \t\r\n");
+    };
+    if (repo.len == 0) {
+        print("zilt plugin publish: 无法确定 repo（registry 无既有条目且 git origin 缺失）\n", .{});
+        return 1;
+    }
+
+    const rev = blk: {
+        const out = captureCmd(a, &.{ "git", "-C", o.dir, "rev-parse", "HEAD" }) orelse break :blk "";
+        break :blk std.mem.trim(u8, out, " \t\r\n");
+    };
+    const tree = canonicalTreeHash(a, io, o.dir, m.name) catch |e| {
+        print("zilt plugin publish: 树哈希失败：{s}\n", .{@errorName(e)});
+        return 1;
+    };
+    const checksum = std.fmt.allocPrint(a, "sha256:{s}", .{tree}) catch return 1;
+    const new_version = registry_mod.Version{
+        .version = m.version,
+        .rev = rev,
+        .checksum = checksum,
+        .permissions = .{ .fs = m.fs_scopes, .http = m.http_scopes },
+        .min_zilt = @import("zilt").version,
+        .sandbox = @tagName(m.sandbox),
+        .description = m.description,
+    };
+
+    var plugins: std.ArrayListUnmanaged(registry_mod.Plugin) = .empty;
+    var replaced = false;
+    if (existing) |reg| {
+        for (reg.plugins) |p| {
+            if (std.mem.eql(u8, p.name, m.name)) {
+                var versions: std.ArrayListUnmanaged(registry_mod.Version) = .empty;
+                versions.appendSlice(a, p.versions) catch return 1;
+                versions.append(a, new_version) catch return 1;
+                plugins.append(a, .{
+                    .name = p.name,
+                    .description = m.description,
+                    .repo = repo,
+                    .categories = p.categories,
+                    .versions = versions.items,
+                }) catch return 1;
+                replaced = true;
+            } else {
+                plugins.append(a, p) catch return 1;
+            }
+        }
+    }
+    if (!replaced) {
+        const one = a.alloc(registry_mod.Version, 1) catch return 1;
+        one[0] = new_version;
+        plugins.append(a, .{
+            .name = m.name,
+            .description = m.description,
+            .repo = repo,
+            .categories = &.{},
+            .versions = one,
+        }) catch return 1;
+    }
+
+    const doc = registry_mod.Registry{
+        .version = 2,
+        .updated_at = if (existing) |reg| reg.updated_at else "",
+        .plugins = plugins.items,
+    };
+    const rendered = registry_mod.render(a, doc) catch |e| {
+        print("zilt plugin publish: 渲染 registry 失败：{s}\n", .{@errorName(e)});
+        return 1;
+    };
+
+    if (o.out) |path| {
+        if (std.fs.path.dirname(path)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
+        writeTextAtomic(io, a, path, rendered) catch |e| {
+            print("zilt plugin publish: 写 {s} 失败：{s}\n", .{ path, @errorName(e) });
+            return 1;
+        };
+        print("registry 已写入: {s}（{s} v{s}）\n", .{ path, m.name, m.version });
+        return 0;
+    }
+    if (o.registry) |path| {
+        if (std.fs.path.dirname(path)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
+        writeTextAtomic(io, a, path, rendered) catch |e| {
+            print("zilt plugin publish: 写 {s} 失败：{s}\n", .{ path, @errorName(e) });
+            return 1;
+        };
+        print("registry 已更新: {s}（{s} v{s}）\n", .{ path, m.name, m.version });
+        return 0;
+    }
+    outJson(rendered);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // plugin list
 // ---------------------------------------------------------------------------
 
@@ -581,20 +925,55 @@ const Scanned = struct {
     lock_entry: ?lock_mod.Plugin = null,
 };
 
-/// 扫描 `<dirs>/*/zilt-plugin.json`：plugins/ 下有 manifest 的目录即候选。
+/// 递归扫描 `zilt-plugin.json`（跳过 .git / node_modules）；按 manifest 名去重。
 fn scanPluginDirs(alloc: std.mem.Allocator, root: []const u8) !std.ArrayListUnmanaged(Scanned) {
-    const io = toolIo();
+    var raw: std.ArrayListUnmanaged(Scanned) = .empty;
+    defer raw.deinit(alloc);
+    try scanPluginDirsInto(alloc, root, &raw, 0);
+    std.mem.sort(Scanned, raw.items, {}, struct {
+        fn lt(_: void, a: Scanned, b: Scanned) bool {
+            return std.mem.order(u8, a.root, b.root) == .lt;
+        }
+    }.lt);
+
     var out: std.ArrayListUnmanaged(Scanned) = .empty;
-    var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return out;
+    var seen = std.StringHashMapUnmanaged(void){};
+    for (raw.items) |s| {
+        if (s.manifest) |m| {
+            const entry = seen.getOrPut(alloc, m.name) catch continue;
+            if (entry.found_existing) continue;
+        }
+        out.append(alloc, s) catch continue;
+    }
+    return out;
+}
+
+fn scanPluginDirsInto(
+    alloc: std.mem.Allocator,
+    root: []const u8,
+    out: *std.ArrayListUnmanaged(Scanned),
+    depth: u8,
+) !void {
+    if (depth > 8) return;
+    const io = toolIo();
+    var dir = Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
     defer dir.close(io);
     var it = dir.iterate();
     while (it.next(io) catch null) |entry| {
-        if (entry.kind != .directory) continue;
-        const sub = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, entry.name });
-        const m = readManifest(alloc, sub) catch continue;
-        try out.append(alloc, .{ .root = sub, .manifest = m });
+        switch (entry.kind) {
+            .directory => {
+                if (std.mem.eql(u8, entry.name, ".git") or std.mem.eql(u8, entry.name, "node_modules")) continue;
+                const sub = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, entry.name });
+                try scanPluginDirsInto(alloc, sub, out, depth + 1);
+            },
+            .file => {
+                if (!std.mem.eql(u8, entry.name, "zilt-plugin.json")) continue;
+                const m = readManifest(alloc, root) catch continue;
+                try out.append(alloc, .{ .root = root, .manifest = m });
+            },
+            else => {},
+        }
     }
-    return out;
 }
 
 fn cmdList(alloc: std.mem.Allocator, args: []const []u8) !u8 {
@@ -902,6 +1281,18 @@ fn cmdUpdate(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     return if (failures == 0) 0 else 1;
 }
 
+/// update 时按版本号或 rev 匹配 registry 条目；未指定则取最高版本。
+fn findRegistryVersion(p: registry_mod.Plugin, want: ?[]const u8) ?registry_mod.Version {
+    if (want) |w| {
+        for (p.versions) |v| {
+            if (std.mem.eql(u8, v.version, w)) return v;
+            if (v.rev.len > 0 and std.mem.eql(u8, v.rev, w)) return v;
+        }
+        return null;
+    }
+    return p.pick(null);
+}
+
 /// 单个插件升级：clone → 权限 diff → （需 --yes）→ 替换目录 → 更新 lock。
 fn updateOne(
     alloc: std.mem.Allocator,
@@ -913,6 +1304,37 @@ fn updateOne(
         print("{s}: lock 无 source（无法解析来源）——重装一次 plugin add\n", .{entry.name});
         return error.NoSource;
     }
+
+    // v0.8.3：lock source 能对上 registry 条目时，优先按 registry 的最新兼容版本升级
+    // （校验 min_zilt + checksum）；registry 不可用或未命中 → 保持原 source 行为。
+    var source = entry.source;
+    var registry_rev: ?[]const u8 = null;
+    var registry_checksum: ?[]const u8 = null;
+    // 只有显式配置 registry 时才尝试 registry 路径（避免 update 默认联网）。
+    if (getEnv(alloc, registry_mod.registry_env) != null) {
+        if (loadRegistry(alloc)) |reg| {
+            for (reg.plugins) |p| {
+                const resolved = registry_mod.resolveRepo(alloc, reg, p.repo) catch continue;
+                if (!std.mem.eql(u8, resolved, entry.source) and !std.mem.eql(u8, p.repo, entry.source)) continue;
+                const v = findRegistryVersion(p, rev_override) orelse break;
+                if (!registry_mod.supportsZilt(@import("zilt").version, v.min_zilt)) {
+                    print("{s}: registry v{s} 需要 Zilt >= {s}（当前 {s}）——中止\n", .{
+                        entry.name, v.version, v.min_zilt, @import("zilt").version,
+                    });
+                    return error.IncompatibleZilt;
+                }
+                if (reg.version >= 2 and v.checksum.len == 0) {
+                    print("{s}: registry v2 条目缺 checksum——中止\n", .{entry.name});
+                    return error.ChecksumMissing;
+                }
+                source = resolved;
+                if (v.rev.len > 0) registry_rev = v.rev;
+                if (v.checksum.len > 0) registry_checksum = v.checksum;
+                break;
+            }
+        } else |_| {}
+    }
+
     const io = toolIo();
     // 暂存目录必须与插件目录**同级**：落位时要删旧目录，不能把 tmp 一起删掉。
     const parent = std.fs.path.dirname(entry.dir) orelse ".";
@@ -921,7 +1343,7 @@ fn updateOne(
     defer Io.Dir.cwd().deleteTree(io, tmp) catch {};
 
     // 默认取来源最新（不带 --rev 时不锁定旧 rev，否则 update 永远原地踏步）
-    const want_rev = rev_override;
+    const want_rev = registry_rev orelse rev_override;
     var argv: std.ArrayListUnmanaged([]const u8) = .empty;
     defer argv.deinit(alloc);
     try argv.appendSlice(alloc, &.{ "git", "-c", "core.autocrlf=false", "clone", "--depth", "1" });
@@ -935,7 +1357,7 @@ fn updateOne(
             try argv.append(alloc, r);
         }
     }
-    try argv.append(alloc, entry.source);
+    try argv.append(alloc, source);
     try argv.append(alloc, tmp);
     spawnOrDie(argv.items) catch return error.GitFailed;
     if (want_rev != null and want_rev.?.len >= 40) {
@@ -966,6 +1388,12 @@ fn updateOne(
     }
 
     const tree = try lock_mod.treeHashPath(io, alloc, tmp);
+    if (registry_checksum) |want| {
+        if (!checksumMatches(want, tree)) {
+            print("{s}: checksum 不匹配（registry {s} ≠ 实际 sha256:{s}）——中止，磁盘未改\n", .{ entry.name, want, tree });
+            return error.ChecksumMismatch;
+        }
+    }
     // 替换（可回滚）：旧目录 → `.zilt-old`；tmp → 正式目录；失败则回滚
     Io.Dir.cwd().createDirPath(io, parent) catch {};
     const old = try std.fmt.allocPrint(alloc, "{s}.zilt-old", .{entry.dir});
@@ -990,7 +1418,7 @@ fn updateOne(
         .manifest_sha256 = lock_mod.manifestHashPath(io, alloc, entry.dir) catch "",
         .permissions = .{ .fs = m.fs_scopes, .http = m.http_scopes },
     };
-    try writeLockEntry(alloc, r, entry.source);
+    try writeLockEntry(alloc, r, source);
     return r;
 }
 
@@ -1134,7 +1562,10 @@ fn loadRegistry(alloc: std.mem.Allocator) !registry_mod.Registry {
         .no_pubkey => print("registry: 未配置 {s}——来源未验证（{s}）\n", .{ registry_mod.pubkey_env, loc }),
         .unsigned => print("registry: 未签名（{s}）\n", .{loc}),
     }
-    return registry_mod.parse(alloc, bytes);
+    var reg = try registry_mod.parse(alloc, bytes);
+    // 相对 repo 以 registry 位置为基准解析（本地目录或 URL 路径）
+    reg.base_dir = loc;
+    return reg;
 }
 
 fn cmdSearch(alloc: std.mem.Allocator, args: []const []u8) !u8 {
@@ -1166,6 +1597,8 @@ fn cmdSearch(alloc: std.mem.Allocator, args: []const []u8) !u8 {
                 .categories = p.categories,
                 .version = if (latest) |v| v.version else "",
                 .versions = p.versions.len,
+                .min_zilt = if (latest) |v| v.min_zilt else "",
+                .sandbox = if (latest) |v| v.sandbox else "",
             }, .{}) catch return 1;
             arr.appendSlice(alloc, item) catch return 1;
         }
@@ -1181,6 +1614,10 @@ fn cmdSearch(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     for (hits) |p| {
         const latest = p.pick(null);
         print("{s:<16} {s:<9} {s}\n", .{ p.name, if (latest) |v| v.version else "-", p.description });
+        if (latest) |v| {
+            if (v.min_zilt.len > 0) print("  min_zilt: {s}\n", .{v.min_zilt});
+            if (v.sandbox.len > 0) print("  sandbox: {s}\n", .{v.sandbox});
+        }
         if (p.categories.len > 0) {
             print("  categories: ", .{});
             for (p.categories, 0..) |c, i| print("{s}{s}", .{ c, if (i + 1 < p.categories.len) "," else "" });
@@ -1250,6 +1687,7 @@ fn cmdInfo(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             for (v.permissions.http) |s| print("      http {s}\n", .{s});
         }
         if (v.min_zilt.len > 0) print("      min_zilt {s}\n", .{v.min_zilt});
+        if (v.sandbox.len > 0) print("      sandbox {s}\n", .{v.sandbox});
     }
     return 0;
 }
@@ -1545,6 +1983,87 @@ test "manifestText 产物过 plugin_manifest.parse" {
     try testing.expectEqualStrings("hello", m.commands[0]);
     try testing.expect(m.entry.forPlatform(.windows) != null);
     try testing.expect(m.entry.forPlatform(.linux) != null);
+    try testing.expectEqual(@as(usize, 0), m.contributes.menus.len);
+    try testing.expect(m.contributes.settings_schema == null);
+}
+
+test "v0.8.2: --with-settings/--with-menu 生成合法 manifest" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const both = try manifestTextOpts(a, "flagplug", true, true);
+    const m = try plugin_manifest.parse(a, both);
+    try testing.expectEqual(@as(usize, 2), m.commands.len);
+    try testing.expectEqualStrings("settings", m.commands[1]);
+    try testing.expect(m.contributes.settings_schema != null);
+    try testing.expectEqual(@as(usize, 2), m.contributes.menus.len);
+    try testing.expectEqual(plugin_manifest.MenuLocation.app, m.contributes.menus[0].location);
+    try testing.expectEqual(plugin_manifest.MenuLocation.tray, m.contributes.menus[1].location);
+    try testing.expectEqualStrings("hello", m.contributes.menus[0].command);
+    try @import("zilt").plugin_settings.validateSchema(a, m.contributes.settings_schema.?);
+
+    const settings_only = try manifestTextOpts(a, "settingsplug", true, false);
+    const m2 = try plugin_manifest.parse(a, settings_only);
+    try testing.expectEqual(@as(usize, 0), m2.contributes.menus.len);
+    try testing.expect(m2.contributes.settings_schema != null);
+
+    const menu_only = try manifestTextOpts(a, "menuplug", false, true);
+    const m3 = try plugin_manifest.parse(a, menu_only);
+    try testing.expect(m3.contributes.settings_schema == null);
+    try testing.expectEqual(@as(usize, 2), m3.contributes.menus.len);
+}
+
+test "v0.8.2: 布尔参数解析接受 =true/false 并拒绝其它值" {
+    try testing.expect(parseBoolFlag("--with-menu", "--with-menu").?);
+    try testing.expect(parseBoolFlag("--with-menu=true", "--with-menu").?);
+    try testing.expect(!parseBoolFlag("--with-menu=false", "--with-menu").?);
+    try testing.expect(!parseBoolFlag("--with-menu=0", "--with-menu").?);
+    try testing.expect(parseBoolFlag("--with-menu=1", "--with-menu").?);
+    try testing.expect(parseBoolFlag("--with-menu=yes", "--with-menu") == null);
+    try testing.expect(parseBoolFlag("--with-menu-extra", "--with-menu") == null);
+}
+
+test "v0.8.3: scanPluginDirs 递归发现并去重" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const io = testing.io;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const manifest = "{\"name\":\"alpha\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{\"linux\":\"b.mjs\"}}";
+    const manifest_beta = "{\"name\":\"beta\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{\"linux\":\"b.mjs\"}}";
+    try tmp.dir.createDirPath(io, "plugins/official/alpha");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/official/alpha/zilt-plugin.json", .data = manifest });
+    try tmp.dir.createDirPath(io, "plugins/official/beta");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/official/beta/zilt-plugin.json", .data = manifest_beta });
+    try tmp.dir.createDirPath(io, "plugins/dup/alpha");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/dup/alpha/zilt-plugin.json", .data = manifest });
+    try tmp.dir.createDirPath(io, "plugins/node_modules/skip");
+    try tmp.dir.writeFile(io, .{ .sub_path = "plugins/node_modules/skip/zilt-plugin.json", .data = manifest_beta });
+    var buf: [256]u8 = undefined;
+    const root = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/plugins", .{tmp.sub_path});
+    var scanned = try scanPluginDirs(a, root);
+    defer scanned.deinit(a);
+    try testing.expectEqual(@as(usize, 2), scanned.items.len);
+    try testing.expectEqualStrings("alpha", scanned.items[0].manifest.?.name);
+    try testing.expectEqualStrings("beta", scanned.items[1].manifest.?.name);
+}
+
+test "v0.8.3: parsePublishArgs 支持两种取值形态并拒绝多余参数" {
+    const a = parsePublishArgs(&.{ "plug", "--out", "r.json" }).?;
+    try testing.expectEqualStrings("plug", a.dir);
+    try testing.expectEqualStrings("r.json", a.out.?);
+    const b = parsePublishArgs(&.{ "--registry=reg.json", "plug" }).?;
+    try testing.expectEqualStrings("plug", b.dir);
+    try testing.expectEqualStrings("reg.json", b.registry.?);
+    const c = parsePublishArgs(&.{ "plug", "--out=o.json", "--registry=r.json" }).?;
+    try testing.expectEqualStrings("o.json", c.out.?);
+    try testing.expectEqualStrings("r.json", c.registry.?);
+    try testing.expect(parsePublishArgs(&.{}) == null);
+    try testing.expect(parsePublishArgs(&.{ "a", "b" }) == null);
+    try testing.expect(parsePublishArgs(&.{ "a", "--weird" }) == null);
+    try testing.expect(parsePublishArgs(&.{ "a", "--out" }) == null);
 }
 
 test "looksLikeOwnerRepo 识别收紧" {

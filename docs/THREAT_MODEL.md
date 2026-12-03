@@ -134,6 +134,13 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 | T8.8 供应链：装了被篡改/替换的插件（v0.7.7） | `plugins.lock.json` 记录 manifest/树 sha256 + 权限快照；`plugin verify` 重算并比对（篡改/缺文件/权限漂移均失败）；`update` 权限变化需 `--yes`，落位走可回滚替换 | `plugin_lock.zig` 单测（树哈希确定性/排除/篡改）；`dev-plugin-e2e.sh` §1–§3 |
 | T8.9 registry 被投毒（v0.7.7） | registry 仅提供元数据；配置 `ZILT_PLUGIN_REGISTRY_PUBKEY` 后**强制 ed25519 验签** `registry.json.sig`，验签失败拒绝使用；未配公钥只提示「未验证」；registry 里的权限不自动信任（安装前打印 + 非空需 `--yes`）；`checksum` 落位前校验 | `plugin_registry.zig` 验签单测；`dev-plugin-e2e.sh` §5 |
 | T8.10 插件崩溃风暴/资源耗尽（v0.7.7） | 1s/2s/4s 退避 + 5 分钟窗口内 3 次上限 → `disabled`（后续调用 Unavailable，需显式 restart）；崩溃/重启/禁用三事件可观测 | `shouldRestart` 单测；`dev-plugin-e2e.sh` §6（连续 kill → disabled） |
+| T8.11 设置存储：路径遍历 / schema 炸弹 / 半截写（v0.8.2） | 插件名/键名白名单；`settings.json` 固定在 `<appData>/plugins/<name>/`；schema 子集编译期限深/限类型；文件 64 KiB、单值 16 KiB、128 键、数组 256 项；临时文件 + 原子替换；损坏 JSON 拒绝加载且不覆盖 | `plugin_settings.zig` 单测（默认值不落盘/越界/原子写/损坏文件）；`dev-plugin-e2e.sh` §10 |
+| T8.12 设置被当作 secret store 误用（v0.8.2） | 文档显式声明「设置不是 secret store」；官方插件密钥只从环境变量读取；设置/日志/结果不落密钥 | PLUGINS §2.2/§7；`test-official-plugins.mjs` 断言 LLM 输出不含密钥 |
+| T8.13 菜单 id 伪造 / 命令路由越权（v0.8.2） | 菜单 id 限定 `plugin:<name>:<id>`；点击只经 `Host.resolveMenuCommand` 解析到 `<name>.<command>`；命令必须在 `provides.commands`；禁用插件不出现在菜单；未知 id 忽略 | `plugin_host.zig` 菜单注册表单测；三平台 `[plugin-menu]` 冒烟标记 |
+| T8.14 菜单点击阻塞 UI / 重入（v0.8.2） | 点击只做解析 + 复制字符串，阻塞的 `Host.invoke` 交给 detached worker；退出前等待 worker；平台侧菜单重建在 GTK/主线程或 Win32 消息线程执行 | 三平台 backend 单测 + 冒烟；Windows `TrackPopupMenu` 嵌套消息延迟重建 |
+| T8.15 registry v2：元数据投毒 / 路径逃逸 / 降级安装（v0.8.3） | v2 强校验 checksum（`sha256:`+64 hex）、严格 `min_zilt`、sandbox/categories/permissions；`min_zilt` 是硬门槛；相对 `repo` 只按 registry 基准解析（绝对/盘符/URL 原样）；publish 离线且要求版本严格递增 | `plugin_registry.zig` v2 单测（重复项/格式/门槛/解析/确定性渲染）；本地 publish E2E |
+| T8.16 官方插件绕过代理直连（v0.8.3） | 官方插件只允许 `zilt/http` / `zilt/fs`；静态源码守卫拒绝 `fetch`/`node:http(s)`/`node:fs`/`child_process`；manifest 权限最小化（GitHub/LLM 固定 API 前缀，RSS `https://**`，backup `appData/**`） | `scripts/test-official-plugins.mjs`（命令面 + mock host + 源码守卫） |
+| T8.17 沙箱 argv 包装回归（v0.8.2 修复） | 装载期检测到的 bwrap / sandbox-exec 包装**实际应用到 spawn argv**；Windows Job Object 路径保持不变；`sandboxMode` 与真实执行路径一致 | 沙箱单测（argv 形态）；三平台 E2E 读取 `state.json` 的 `sandboxMode` |
 
 ## 4. 密码学使用清单
 
@@ -170,6 +177,9 @@ shell、窗口、托盘、更新器等），前端代码可能是：
 
 ## 7. 变更记录
 
+- 2026-12-03 v0.8.2–v0.8.4：B8 增补 T8.11–T8.17（设置存储/密钥边界、菜单路由与 UI 派发、
+  registry v2 供应链门槛、官方插件代理约束、沙箱 argv 包装回归）；R-8 维持"协作式边界"，
+  补充 registry `min_zilt` 硬门槛与官方插件最小权限立场。
 - 2026-12-02 v0.8.1：运行时权限（allow/prompt/deny + `plugin-acl.json` 持久化 + remember/revoke）；
   prompt 30s 超时拒绝；无 UI（headless）按策略兜底（`ZILT_PLUGIN_PERMISSIONS`）。T8.2/T8.3 的
   "manifest glob 命中即放行"升级为"manifest glob × 运行时策略/授权"两级。

@@ -27,6 +27,14 @@ pub const Error = error{
     SignatureMissing,
     SignatureInvalid,
     PubkeyInvalid,
+    DuplicatePlugin,
+    DuplicateVersion,
+    InvalidCategories,
+    InvalidRepo,
+    InvalidChecksum,
+    InvalidMinZilt,
+    InvalidSandbox,
+    InvalidPermissions,
     OutOfMemory,
 };
 
@@ -70,6 +78,9 @@ pub const Registry = struct {
     version: u32 = 1,
     updated_at: []const u8 = "",
     plugins: []const Plugin = &.{},
+    /// 相对 `repo` 的解析基准（本地 registry 所在目录 / registry URL 路径）。
+    /// 不参与序列化；由 CLI 按 registry 位置填入。
+    base_dir: []const u8 = "",
 
     pub fn find(self: Registry, name: []const u8) ?Plugin {
         for (self.plugins) |p| {
@@ -158,36 +169,83 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Registry {
         (if (v == .string) v.string else "")
     else
         "";
+    const is_v2 = version == 2;
 
     const list_v = root.object.get("plugins") orelse return .{ .version = version, .updated_at = updated_at };
     if (list_v != .array) return error.InvalidJson;
 
+    var seen_plugins = std.StringHashMapUnmanaged(void){};
     var list: std.ArrayListUnmanaged(Plugin) = .empty;
     for (list_v.array.items) |item| {
         if (item != .object) return error.InvalidJson;
         const o = item.object;
         const name = if (o.get("name")) |v| (if (v == .string) v.string else return error.InvalidJson) else return error.InvalidJson;
         const repo = if (o.get("repo")) |v| (if (v == .string) v.string else return error.InvalidJson) else return error.InvalidJson;
+        if (is_v2) {
+            if (!validRepo(repo)) return error.InvalidRepo;
+            const entry = seen_plugins.getOrPut(alloc, name) catch return error.OutOfMemory;
+            if (entry.found_existing) return error.DuplicatePlugin;
+        }
+
+        var categories: []const []const u8 = &.{};
+        if (o.get("categories")) |c| {
+            categories = strList(alloc, c) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return if (is_v2) error.InvalidCategories else error.InvalidJson,
+            };
+            if (is_v2) {
+                var seen_categories = std.StringHashMapUnmanaged(void){};
+                for (categories) |cat| {
+                    if (cat.len == 0 or cat.len > 64) return error.InvalidCategories;
+                    const entry = seen_categories.getOrPut(alloc, cat) catch return error.OutOfMemory;
+                    if (entry.found_existing) return error.InvalidCategories;
+                }
+            }
+        }
+
         var versions: std.ArrayListUnmanaged(Version) = .empty;
+        var seen_versions = std.StringHashMapUnmanaged(void){};
         if (o.get("versions")) |vv| {
             if (vv != .array) return error.InvalidJson;
             for (vv.array.items) |vi| {
                 if (vi != .object) return error.InvalidJson;
                 const vo = vi.object;
                 const ver = if (vo.get("version")) |v| (if (v == .string) v.string else return error.InvalidJson) else return error.InvalidJson;
+                if (is_v2) {
+                    const entry = seen_versions.getOrPut(alloc, ver) catch return error.OutOfMemory;
+                    if (entry.found_existing) return error.DuplicateVersion;
+                }
                 var perms = lock.Perms{};
                 if (vo.get("permissions")) |p| {
-                    if (p != .object) return error.InvalidJson;
-                    if (p.object.get("fs")) |f| perms.fs = try strList(alloc, f);
-                    if (p.object.get("http")) |h| perms.http = try strList(alloc, h);
+                    if (p != .object) return if (is_v2) error.InvalidPermissions else error.InvalidJson;
+                    if (p.object.get("fs")) |f| {
+                        perms.fs = strList(alloc, f) catch |err| switch (err) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            else => return if (is_v2) error.InvalidPermissions else error.InvalidJson,
+                        };
+                    }
+                    if (p.object.get("http")) |h| {
+                        perms.http = strList(alloc, h) catch |err| switch (err) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            else => return if (is_v2) error.InvalidPermissions else error.InvalidJson,
+                        };
+                    }
+                }
+                const checksum = try optStrDup(alloc, vo, "checksum");
+                const min_zilt = try optStrDup(alloc, vo, "min_zilt");
+                const sandbox = try optStrDup(alloc, vo, "sandbox");
+                if (is_v2) {
+                    if (!validChecksum(checksum)) return error.InvalidChecksum;
+                    if (!validMinZilt(min_zilt)) return error.InvalidMinZilt;
+                    if (!validSandbox(sandbox)) return error.InvalidSandbox;
                 }
                 versions.append(alloc, .{
                     .version = try alloc.dupe(u8, ver),
                     .rev = try optStrDup(alloc, vo, "rev"),
-                    .checksum = try optStrDup(alloc, vo, "checksum"),
+                    .checksum = checksum,
                     .permissions = perms,
-                    .min_zilt = try optStrDup(alloc, vo, "min_zilt"),
-                    .sandbox = try optStrDup(alloc, vo, "sandbox"),
+                    .min_zilt = min_zilt,
+                    .sandbox = sandbox,
                     .description = try optStrDup(alloc, vo, "description"),
                 }) catch return error.OutOfMemory;
             }
@@ -196,11 +254,169 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Registry {
             .name = try alloc.dupe(u8, name),
             .description = try optStrDup(alloc, o, "description"),
             .repo = try alloc.dupe(u8, repo),
-            .categories = if (o.get("categories")) |c| try strList(alloc, c) else &.{},
+            .categories = categories,
             .versions = versions.items,
         }) catch return error.OutOfMemory;
     }
     return .{ .version = version, .updated_at = updated_at, .plugins = list.items };
+}
+
+/// v2 `min_zilt`：严格 major.minor.patch，允许 prerelease/build 后缀。
+pub fn validMinZilt(s: []const u8) bool {
+    if (s.len == 0) return false;
+    _ = std.SemanticVersion.parse(s) catch return false;
+    return true;
+}
+
+/// v2 `checksum`：`sha256:`（小写前缀）+ 恰好 64 位十六进制（大小写不限）。
+pub fn validChecksum(s: []const u8) bool {
+    const prefix = "sha256:";
+    if (!std.mem.startsWith(u8, s, prefix)) return false;
+    const hex = s[prefix.len..];
+    if (hex.len != 64) return false;
+    for (hex) |c| {
+        if (!std.ascii.isHex(c)) return false;
+    }
+    return true;
+}
+
+fn validSandbox(s: []const u8) bool {
+    return s.len == 0 or std.mem.eql(u8, s, "optional") or std.mem.eql(u8, s, "required");
+}
+
+/// v2 `repo`：非空、无空白/控制字符、长度上限（相对路径由 resolveRepo 处理）。
+fn validRepo(s: []const u8) bool {
+    if (s.len == 0 or s.len > 2048) return false;
+    for (s) |c| {
+        if (c < 0x20 or c == 0x7f or std.ascii.isWhitespace(c)) return false;
+    }
+    return true;
+}
+
+/// `min_zilt` 硬门槛：空 minimum 不设限；current/minimum 非法且 minimum 非空 → false。
+pub fn supportsZilt(current: []const u8, minimum: []const u8) bool {
+    if (minimum.len == 0) return true;
+    const cur = std.SemanticVersion.parse(current) catch return false;
+    const min = std.SemanticVersion.parse(minimum) catch return false;
+    if (cur.major != min.major) return cur.major > min.major;
+    if (cur.minor != min.minor) return cur.minor > min.minor;
+    return cur.patch >= min.patch;
+}
+
+fn isAbsoluteOrUrl(repo: []const u8) bool {
+    if (repo.len == 0) return false;
+    if (repo[0] == '/' or repo[0] == '\\') return true;
+    if (repo.len >= 2 and std.ascii.isAlphabetic(repo[0]) and repo[1] == ':') return true; // Windows 盘符
+    if (std.mem.indexOf(u8, repo, "://") != null) return true;
+    return false;
+}
+
+/// 相对 `repo` 按 registry 基准解析：绝对路径/盘符/URL 原样返回；
+/// 本地 registry 相对 base_dir 目录；HTTP(S) registry 相对其 URL 路径。
+pub fn resolveRepo(alloc: std.mem.Allocator, registry: Registry, repo: []const u8) Error![]const u8 {
+    if (repo.len == 0 or isAbsoluteOrUrl(repo)) return alloc.dupe(u8, repo) catch error.OutOfMemory;
+    const base = registry.base_dir;
+    if (base.len == 0) return alloc.dupe(u8, repo) catch error.OutOfMemory;
+    var rel = repo;
+    while (std.mem.startsWith(u8, rel, "./")) rel = rel[2..];
+    if (std.mem.startsWith(u8, base, "http://") or std.mem.startsWith(u8, base, "https://")) {
+        const dir = if (std.mem.lastIndexOfScalar(u8, base, '/')) |idx| base[0..idx] else base;
+        return std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, rel }) catch error.OutOfMemory;
+    }
+    const dir = std.fs.path.dirname(base) orelse ".";
+    return std.fs.path.join(alloc, &.{ dir, rel }) catch error.OutOfMemory;
+}
+
+const RenderPerms = struct { fs: []const []const u8, http: []const []const u8 };
+const RenderVersion = struct {
+    version: []const u8,
+    rev: []const u8,
+    checksum: []const u8,
+    permissions: RenderPerms,
+    min_zilt: []const u8,
+    sandbox: []const u8,
+    description: []const u8,
+};
+const RenderPlugin = struct {
+    name: []const u8,
+    description: []const u8,
+    repo: []const u8,
+    categories: []const []const u8,
+    versions: []const RenderVersion,
+};
+const RenderDoc = struct {
+    version: u32,
+    updated_at: []const u8,
+    plugins: []const RenderPlugin,
+};
+
+fn sortedStrings(alloc: std.mem.Allocator, values: []const []const u8) Error![]const []const u8 {
+    const copy = alloc.dupe([]const u8, values) catch return error.OutOfMemory;
+    std.mem.sort([]const u8, copy, {}, struct {
+        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.lessThan);
+    return copy;
+}
+
+/// 确定性渲染（始终 v2）：插件按名字、版本按 semver 降序（同版号按字典序）、
+/// categories/permissions 排序；2 空格缩进 + 结尾换行。
+pub fn render(alloc: std.mem.Allocator, registry: Registry) Error![]u8 {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const plugins = a.dupe(Plugin, registry.plugins) catch return error.OutOfMemory;
+    std.mem.sort(Plugin, plugins, {}, struct {
+        fn lessThan(_: void, x: Plugin, y: Plugin) bool {
+            return std.mem.order(u8, x.name, y.name) == .lt;
+        }
+    }.lessThan);
+
+    const out_plugins = a.alloc(RenderPlugin, plugins.len) catch return error.OutOfMemory;
+    for (plugins, 0..) |p, i| {
+        const versions = a.dupe(Version, p.versions) catch return error.OutOfMemory;
+        std.mem.sort(Version, versions, {}, struct {
+            fn lessThan(_: void, x: Version, y: Version) bool {
+                const ord = cmpSemver(x.version, y.version);
+                if (ord == .eq) return std.mem.order(u8, x.version, y.version) == .lt;
+                return ord == .gt;
+            }
+        }.lessThan);
+        const out_versions = a.alloc(RenderVersion, versions.len) catch return error.OutOfMemory;
+        for (versions, 0..) |v, j| {
+            out_versions[j] = .{
+                .version = v.version,
+                .rev = v.rev,
+                .checksum = v.checksum,
+                .permissions = .{
+                    .fs = try sortedStrings(a, v.permissions.fs),
+                    .http = try sortedStrings(a, v.permissions.http),
+                },
+                .min_zilt = v.min_zilt,
+                .sandbox = v.sandbox,
+                .description = v.description,
+            };
+        }
+        out_plugins[i] = .{
+            .name = p.name,
+            .description = p.description,
+            .repo = p.repo,
+            .categories = try sortedStrings(a, p.categories),
+            .versions = out_versions,
+        };
+    }
+
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    errdefer out.deinit();
+    std.json.Stringify.value(RenderDoc{
+        .version = 2,
+        .updated_at = registry.updated_at,
+        .plugins = out_plugins,
+    }, .{ .whitespace = .indent_2 }, &out.writer) catch return error.OutOfMemory;
+    out.writer.writeByte('\n') catch return error.OutOfMemory;
+    return out.toOwnedSlice() catch error.OutOfMemory;
 }
 
 fn optStrDup(alloc: std.mem.Allocator, o: std.json.ObjectMap, key: []const u8) Error![]const u8 {
@@ -432,4 +648,126 @@ test "v0.7.7: parseQuery / looksLikeRegistryName 分流" {
     try testing.expect(!looksLikeRegistryName("C:/x"));
     try testing.expect(!looksLikeRegistryName("https://x/y"));
     try testing.expect(!looksLikeRegistryName("plugin.json"));
+}
+
+// ---------------------------------------------------------------------------
+// v2
+// ---------------------------------------------------------------------------
+
+const hex64 = "abababababababababababababababababababababababababababababababab";
+const checksum_v2 = "sha256:" ++ hex64;
+
+fn v2Doc(alloc: std.mem.Allocator, extra_plugin: []const u8) ![]u8 {
+    return std.fmt.allocPrint(alloc,
+        \\{{"version":2,"updated_at":"2026-12-01T00:00:00Z","plugins":[
+        \\{{"name":"beta","description":"b","repo":"../beta","categories":["b","a"],"versions":[
+        \\  {{"version":"1.0.0","rev":"v1","checksum":"{s}","permissions":{{"fs":["appData/**"],"http":[]}},"min_zilt":"0.8.0","sandbox":"optional"}},
+        \\  {{"version":"1.2.0","checksum":"{s}","min_zilt":"0.8.0-rc.1","sandbox":"required"}}
+        \\]}}
+        \\{s}
+        \\]}}
+    , .{ checksum_v2, checksum_v2, extra_plugin });
+}
+
+test "v0.8: registry v2 解析 + 元数据保留" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const r = try parse(a, try v2Doc(a, ""));
+    try testing.expectEqual(@as(u32, 2), r.version);
+    const p = r.find("beta").?;
+    try testing.expectEqualStrings("../beta", p.repo);
+    try testing.expectEqual(@as(usize, 2), p.versions.len);
+    try testing.expectEqualStrings("0.8.0", p.versions[0].min_zilt);
+    try testing.expectEqualStrings("required", p.versions[1].sandbox);
+    try testing.expectEqualStrings("1.2.0", p.pick(null).?.version);
+}
+
+test "v0.8: registry v2 拒绝重复插件/版本" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dup_plugin = try v2Doc(a, ",{\"name\":\"beta\",\"repo\":\"../beta\",\"versions\":[]}");
+    try testing.expectError(error.DuplicatePlugin, parse(a, dup_plugin));
+    const dup_version =
+        \\{"version":2,"plugins":[{"name":"p","repo":"r","versions":[
+        \\ {"version":"1.0.0","checksum":"sha256:aaaa","min_zilt":"0.8.0"}
+        \\]}]}
+    ;
+    try testing.expectError(error.InvalidChecksum, parse(a, dup_version));
+    const dup_version2 = try std.fmt.allocPrint(a,
+        \\{{"version":2,"plugins":[{{"name":"p","repo":"r","versions":[
+        \\ {{"version":"1.0.0","checksum":"{s}","min_zilt":"0.8.0"}},
+        \\ {{"version":"1.0.0","checksum":"{s}","min_zilt":"0.8.0"}}
+        \\]}}]}}
+    , .{ checksum_v2, checksum_v2 });
+    try testing.expectError(error.DuplicateVersion, parse(a, dup_version2));
+}
+
+test "v0.8: registry v2 字段校验" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { json: []const u8, want: anyerror }{
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"\",\"versions\":[]}]}", .want = error.InvalidRepo },
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"categories\":[\"\"],\"versions\":[]}]}", .want = error.InvalidCategories },
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"categories\":[\"a\",\"a\"],\"versions\":[]}]}", .want = error.InvalidCategories },
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:zz\",\"min_zilt\":\"0.8.0\"}]}]}", .want = error.InvalidChecksum },
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:" ++ hex64 ++ "\",\"min_zilt\":\"0.8\"}]}]}", .want = error.InvalidMinZilt },
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:" ++ hex64 ++ "\",\"min_zilt\":\"0.8.0\",\"sandbox\":\"strict\"}]}]}", .want = error.InvalidSandbox },
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:" ++ hex64 ++ "\",\"min_zilt\":\"0.8.0\",\"permissions\":{\"fs\":\"appData/**\"}}]}]}", .want = error.InvalidPermissions },
+    };
+    for (cases) |case| try testing.expectError(case.want, parse(a, case.json));
+    // v1 仍为宽松：缺 checksum/min_zilt/sandbox 合法
+    _ = try parse(a,
+        \\{"version":1,"plugins":[{"name":"p","repo":"r","versions":[{"version":"1.0.0"}]}]}
+    );
+}
+
+test "v0.8: supportsZilt 硬门槛" {
+    try testing.expect(supportsZilt("0.8.4", ""));
+    try testing.expect(supportsZilt("0.8.4", "0.8.0"));
+    try testing.expect(supportsZilt("1.0.0", "0.9.9"));
+    try testing.expect(!supportsZilt("0.8.4", "0.8.5"));
+    try testing.expect(!supportsZilt("0.7.9", "0.8.0"));
+    try testing.expect(!supportsZilt("0.8.4", "not-a-version"));
+    try testing.expect(!supportsZilt("nope", "0.8.0"));
+    try testing.expect(supportsZilt("0.8.4-beta.1", "0.8.4"));
+}
+
+test "v0.8: resolveRepo 相对/绝对/URL" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const local = Registry{ .base_dir = if (@import("builtin").os.tag == .windows) "D:/regs/registry.json" else "/regs/registry.json" };
+    try testing.expectEqualStrings("https://x/y.git", try resolveRepo(a, local, "https://x/y.git"));
+    const parent_rel = try resolveRepo(a, local, "../abs");
+    try testing.expect(std.mem.endsWith(u8, parent_rel, "abs"));
+    const rel = try resolveRepo(a, local, "./plug");
+    try testing.expect(std.mem.endsWith(u8, rel, "plug"));
+    const drive = try resolveRepo(a, local, "C:/x");
+    try testing.expectEqualStrings("C:/x", drive);
+
+    const url = Registry{ .base_dir = "https://host/regs/registry.json" };
+    try testing.expectEqualStrings("https://host/regs/plug", try resolveRepo(a, url, "plug"));
+    try testing.expectEqualStrings("https://host/regs/plug", try resolveRepo(a, url, "./plug"));
+}
+
+test "v0.8: render 确定性（排序 + 版本降序 + 结尾换行）" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const r = try parse(a, try v2Doc(a, ",{\"name\":\"alpha\",\"description\":\"a\",\"repo\":\"r\",\"categories\":[\"z\",\"a\"],\"versions\":[]}"));
+    const one = try render(a, r);
+    const two = try render(a, r);
+    try testing.expectEqualStrings(one, two);
+    try testing.expect(std.mem.endsWith(u8, one, "}\n"));
+    try testing.expect(std.mem.startsWith(u8, one, "{\n  \"version\": 2,"));
+    const alpha = std.mem.indexOf(u8, one, "\"name\": \"alpha\"").?;
+    const beta = std.mem.indexOf(u8, one, "\"name\": \"beta\"").?;
+    try testing.expect(alpha < beta);
+    const v12 = std.mem.indexOf(u8, one, "\"version\": \"1.2.0\"").?;
+    const v10 = std.mem.indexOf(u8, one, "\"version\": \"1.0.0\"").?;
+    try testing.expect(v12 < v10);
+    try testing.expect(std.mem.indexOf(u8, one, "\"categories\": [") != null);
 }

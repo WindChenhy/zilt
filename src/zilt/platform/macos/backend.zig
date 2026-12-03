@@ -29,6 +29,8 @@ const macos_sysinfo = @import("sysinfo.zig");
 const plugin_host = @import("../../plugin_host.zig");
 const plugin_sandbox = @import("../../plugin_sandbox.zig");
 const plugin_acl = @import("../../plugin_acl.zig");
+const plugin_manifest = @import("../../plugin_manifest.zig");
+const menu_model = @import("../../menu_model.zig");
 const fs_api = @import("../../fs_api.zig");
 const builtin = @import("builtin");
 
@@ -115,11 +117,27 @@ fn Backend(comptime config: Config) type {
         /// v0.7.6：进程外插件宿主（Config.plugins 非空时装载）
         plugins: ?*plugin_host.Host = null,
         plugin_ok: bool = false,
+        /// v0.8.2：Host 菜单注册表变化。initPlugins 在主线程装载，回调也可来自
+        /// reader 线程；非主线程经 ZiltMainQueue 封送。
+        plugin_menu_dirty: std.atomic.Value(bool) = .init(false),
+        plugin_menu_workers: std.atomic.Value(usize) = .init(0),
+        /// app/tray 菜单共用的 ObjC target（进程生命周期，避免 NSMenuItem 弱引用悬空）
+        menu_delegate: ?Id = null,
+        /// 冒烟模式无 config.tray 时仍建立探针托盘菜单
+        tray_probe: bool = false,
 
         fn main() !void {
             inst.smoke_ms = parseSmokeMs(env("ZILT_SMOKE_TEST_MS"));
             log.initFileLog("zilt.log");
             log.print("[macos] platform=macos smoke_ms={d}", .{inst.smoke_ms});
+
+            // v0.8.4：headless/server 模式（与 Windows/Linux 同一份实现）——在
+            // NSApplication 初始化之前分流，无 WindowServer 也能跑 /zilt/ipc。
+            if (env("ZILT_HEADLESS")) |raw| {
+                if (std.mem.eql(u8, raw, "1")) {
+                    return @import("../windows/headless.zig").run(config, std.heap.page_allocator);
+                }
+            }
 
             inst.app = msg0(Id, objc.cls("NSApplication"), "sharedApplication");
             // NSApplicationActivationPolicyRegular = 0：无 .app bundle 也能进 Dock/前台
@@ -171,6 +189,9 @@ fn Backend(comptime config: Config) type {
             win: Id,
             webview: Id,
         };
+
+        /// v0.8.2：菜单来源（app 菜单 vs 托盘菜单），决定点击 selector。
+        const MenuSelector = enum { app_menu, tray_menu };
 
         /// 跨线程投递项（带目标窗口，drain 时按窗 eval）
         const OutItem = struct {
@@ -2073,6 +2094,7 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "windowDidBecomeKey:", .imp = imp(&onWindowDidBecomeKey), .types = "v@:@" },
                 .{ .name = "windowDidResignKey:", .imp = imp(&onWindowDidResignKey), .types = "v@:@" },
                 .{ .name = "trayMenuAction:", .imp = imp(&onTrayMenuAction), .types = "v@:@" },
+                .{ .name = "appMenuAction:", .imp = imp(&onAppMenuAction), .types = "v@:@" },
             });
             _ = objc.defineClass("ZiltNavigationDelegate", "WKNavigationDelegate", &.{
                 .{ .name = "webView:didFinishNavigation:", .imp = imp(&onNavigateFinish), .types = "v@:@@" },
@@ -2091,6 +2113,7 @@ fn Backend(comptime config: Config) type {
             });
             _ = objc.defineClass("ZiltMainQueue", null, &.{
                 .{ .name = "drain:", .imp = imp(&onDrain), .types = "v@:@" },
+                .{ .name = "rebuildMenus:", .imp = imp(&onMainRebuildMenus), .types = "v@:@" },
             });
             _ = objc.defineClass("ZiltDownloadDelegate", null, &.{
                 .{ .name = "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", .imp = imp(&onDecideDestination), .types = "v@:@@@@" },
@@ -2217,8 +2240,19 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // 小工具
         // ------------------------------------------------------------------
-        /// 主菜单：应用菜单 + Quit（NSMenuItem action terminate:）
+        /// 主菜单：应用菜单（含 Quit）+ config.menu + Host .app 条目。
         fn buildMenu(self: *Self) void {
+            self.rebuildAppMenu();
+        }
+
+        fn selectorName(kind: MenuSelector) [*:0]const u8 {
+            return switch (kind) {
+                .app_menu => "appMenuAction:",
+                .tray_menu => "trayMenuAction:",
+            };
+        }
+
+        fn rebuildAppMenu(self: *Self) void {
             const app = msg0(Id, objc.cls("NSApplication"), "sharedApplication");
             const main_menu = objc.allocInit(objc.cls("NSMenu"));
             _ = msg1(void, main_menu, "setTitle:", objc.nsStringZ("MainMenu"));
@@ -2236,20 +2270,312 @@ fn Backend(comptime config: Config) type {
             _ = msg1(void, sub, "addItem:", quit_item);
 
             _ = msg1(void, app_item, "setSubmenu:", sub);
+
+            if (config.menu) |items| self.appendConfigMenu(main_menu, items, .app_menu);
+
+            var entries: []plugin_host.MenuEntry = &.{};
+            var entries_owned = false;
+            if (self.pluginMenuEntries()) |owned| {
+                entries = owned;
+                entries_owned = true;
+            } else |err| {
+                log.print("[plugin-menu] app registry read failed: {s}", .{@errorName(err)});
+            }
+            defer if (entries_owned) self.freePluginMenuEntries(entries);
+            self.appendPluginMenu(main_menu, entries, .app, .app_menu);
+
             _ = msg1(void, app, "setMainMenu:", main_menu);
-            _ = self;
-            log.print("[macos] menu built", .{});
+            log.print("[macos] app menu built ({d} plugin entries)", .{entries.len});
+        }
+
+        /// config.menu / config.tray.menu：子菜单递归；"-" 分隔；叶子 id 存
+        /// representedObject（AppKit 持有），点击统一走 selectorName(kind)。
+        fn appendConfigMenu(self: *Self, menu: Id, items: []const Config.MenuItem, kind: MenuSelector) void {
+            for (items) |item| {
+                if (std.mem.eql(u8, item.label, "-")) {
+                    _ = msg1(void, menu, "addItem:", msg0(Id, objc.cls("NSMenuItem"), "separatorItem"));
+                    continue;
+                }
+                if (item.items) |sub_items| {
+                    const parent = objc.allocInit(objc.cls("NSMenuItem"));
+                    _ = msg1(void, parent, "setTitle:", objc.nsString(item.label.ptr, item.label.len));
+                    const submenu = objc.allocInit(objc.cls("NSMenu"));
+                    _ = msg1(void, submenu, "setTitle:", objc.nsString(item.label.ptr, item.label.len));
+                    self.appendConfigMenu(submenu, sub_items, kind);
+                    _ = msg1(void, parent, "setSubmenu:", submenu);
+                    _ = msg1(void, menu, "addItem:", parent);
+                    continue;
+                }
+                // 托盘历史行为：缺 id 回退 label；app 菜单无 id 的叶子置灰。
+                var id: []const u8 = undefined;
+                if (item.id) |value| {
+                    id = value;
+                } else if (kind == .tray_menu) {
+                    id = item.label;
+                } else {
+                    const disabled = objc.allocInit(objc.cls("NSMenuItem"));
+                    _ = msg1(void, disabled, "setTitle:", objc.nsString(item.label.ptr, item.label.len));
+                    _ = msg1(void, disabled, "setEnabled:", false);
+                    _ = msg1(void, menu, "addItem:", disabled);
+                    continue;
+                }
+                const mi = self.makeMenuItem(item.label, id, item.accel, selectorName(kind)) orelse continue;
+                _ = msg1(void, menu, "addItem:", mi);
+            }
+        }
+
+        fn appendPluginMenu(
+            self: *Self,
+            menu: Id,
+            entries: []const plugin_host.MenuEntry,
+            location: plugin_manifest.MenuLocation,
+            kind: MenuSelector,
+        ) void {
+            for (entries) |entry| {
+                if (entry.location != location) continue;
+                const mi = self.makeMenuItem(entry.label, entry.id, entry.accel, selectorName(kind)) orelse continue;
+                _ = msg1(void, menu, "addItem:", mi);
+            }
+        }
+
+        fn makeMenuItem(self: *Self, title: []const u8, id: []const u8, accel: ?[]const u8, selector: [*:0]const u8) ?Id {
+            const mi = objc.allocInit(objc.cls("NSMenuItem"));
+            _ = msg1(void, mi, "setTitle:", objc.nsString(title.ptr, title.len));
+            _ = objc.msgSend(*const fn (Id, Sel, ?Id) callconv(.c) void)(mi, objc.sel("setTarget:"), self.menuTarget());
+            _ = objc.msgSend(*const fn (Id, Sel, Sel) callconv(.c) void)(mi, objc.sel("setAction:"), objc.sel(selector));
+            // 字符串 id 由 NSMenuItem 持有，不依赖临时 Zig 指针。
+            _ = msg1(void, mi, "setRepresentedObject:", objc.nsString(id.ptr, id.len));
+            if (accel) |value| applyKeyEquivalent(mi, value);
+            return mi;
+        }
+
+        /// 目标对象跨重建复用：NSMenuItem.target 是弱引用，必须由 backend 存活持有。
+        fn menuTarget(self: *Self) Id {
+            if (self.menu_delegate) |delegate| return delegate;
+            const delegate = objc.allocInit(objc.cls("ZiltWindowDelegate"));
+            self.menu_delegate = delegate;
+            return delegate;
+        }
+
+        /// 加速键 → NSMenuItem keyEquivalent（右侧原生展示；解析失败静默跳过）。
+        fn applyKeyEquivalent(item: Id, accel: []const u8) void {
+            var mods: c_ulong = 0;
+            var key: ?[]const u8 = null;
+            var it = std.mem.splitScalar(u8, accel, '+');
+            while (it.next()) |raw| {
+                const part = std.mem.trim(u8, raw, " \t");
+                if (part.len == 0) continue;
+                if (std.ascii.eqlIgnoreCase(part, "ctrl") or std.ascii.eqlIgnoreCase(part, "control")) {
+                    mods |= 1 << 18; // NSEventModifierFlagControl
+                } else if (std.ascii.eqlIgnoreCase(part, "shift")) {
+                    mods |= 1 << 17; // NSEventModifierFlagShift
+                } else if (std.ascii.eqlIgnoreCase(part, "alt") or std.ascii.eqlIgnoreCase(part, "option")) {
+                    mods |= 1 << 19; // NSEventModifierFlagOption
+                } else if (std.ascii.eqlIgnoreCase(part, "cmd") or std.ascii.eqlIgnoreCase(part, "command") or
+                    std.ascii.eqlIgnoreCase(part, "super") or std.ascii.eqlIgnoreCase(part, "meta"))
+                {
+                    mods |= 1 << 20; // NSEventModifierFlagCommand
+                } else {
+                    key = part;
+                }
+            }
+            const k = key orelse return;
+            var buf: [4]u8 = undefined;
+            var key_slice: []const u8 = undefined;
+            if (k.len == 1) {
+                buf[0] = std.ascii.toLower(k[0]);
+                key_slice = buf[0..1];
+            } else if (k.len >= 2 and (k[0] == 'f' or k[0] == 'F')) {
+                const n = std.fmt.parseInt(u8, k[1..], 10) catch return;
+                if (n < 1 or n > 24) return;
+                const len = std.unicode.utf8Encode(@intCast(0xF704 + (n - 1)), &buf) catch return;
+                key_slice = buf[0..len];
+            } else return;
+            _ = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) void)(
+                item,
+                objc.sel("setKeyEquivalent:"),
+                objc.nsString(key_slice.ptr, key_slice.len),
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(
+                item,
+                objc.sel("setKeyEquivalentModifierMask:"),
+                mods,
+            );
+        }
+
+        fn pluginMenuEntries(self: *Self) ![]plugin_host.MenuEntry {
+            const host = self.plugins orelse return &.{};
+            return host.menuEntries(self.alloc);
+        }
+
+        fn freePluginMenuEntries(self: *Self, entries: []const plugin_host.MenuEntry) void {
+            for (entries) |entry| {
+                self.alloc.free(entry.plugin);
+                self.alloc.free(entry.id);
+                self.alloc.free(entry.label);
+                self.alloc.free(entry.command);
+                if (entry.accel) |accel| self.alloc.free(accel);
+            }
+            self.alloc.free(entries);
+        }
+
+        fn hasPluginTrayEntries(entries: []const plugin_host.MenuEntry) bool {
+            for (entries) |entry| {
+                if (entry.location == .tray) return true;
+            }
+            return false;
+        }
+
+        /// Host 菜单变化：主线程直接重建，其余线程经 ZiltMainQueue 封送。
+        fn pluginMenuChanged(user: ?*anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(user orelse return));
+            self.plugin_menu_dirty.store(true, .release);
+            if (isMainThread()) {
+                self.rebuildPluginMenus();
+                return;
+            }
+            _ = objc.msgSend(*const fn (Id, Sel, Sel, ?Id, bool) callconv(.c) void)(
+                mainQueueObject(),
+                objc.sel("performSelectorOnMainThread:withObject:waitUntilDone:"),
+                objc.sel("rebuildMenus:"),
+                @as(?Id, null),
+                false,
+            );
+        }
+
+        fn onMainRebuildMenus(_: Id, _: Sel, _: ?Id) callconv(.c) void {
+            inst.rebuildPluginMenus();
+        }
+
+        fn rebuildPluginMenus(self: *Self) void {
+            _ = self.plugin_menu_dirty.swap(false, .acq_rel);
+            self.rebuildAppMenu();
+            self.rebuildTrayMenu();
+        }
+
+        /// v0.8.2 冒烟：程序化触发 app/tray 插件菜单（无人工点击），并验证命令回环。
+        fn runPluginMenuProbe(self: *Self) void {
+            const host = self.plugins orelse return;
+            const entries = self.pluginMenuEntries() catch return;
+            defer self.freePluginMenuEntries(entries);
+
+            var app_ok = false;
+            var tray_ok = false;
+            const app = msg0(Id, objc.cls("NSApplication"), "sharedApplication");
+            for (entries) |entry| {
+                if (entry.location == .app and !app_ok) {
+                    if (msg0(?Id, app, "mainMenu")) |main_menu| {
+                        if (menuItemWithId(main_menu, entry.id)) |item| {
+                            self.handleMenuAction(item);
+                            app_ok = pluginCommandOk(host, self.alloc, entry);
+                        }
+                    }
+                } else if (entry.location == .tray and !tray_ok) {
+                    if (self.status_item) |status_item| {
+                        if (msg0(?Id, status_item, "menu")) |tray_menu| {
+                            if (menuItemWithId(tray_menu, entry.id)) |item| {
+                                self.handleMenuAction(item);
+                                tray_ok = pluginCommandOk(host, self.alloc, entry);
+                            }
+                        }
+                    }
+                }
+            }
+            self.waitForPluginMenuWorkers();
+            log.print("[plugin-menu] platform=macos location=app ok={s}", .{boolStr(app_ok)});
+            log.print("[plugin-menu] platform=macos location=tray ok={s}", .{boolStr(tray_ok)});
+        }
+
+        fn menuItemWithId(menu: Id, id: []const u8) ?Id {
+            const count: c_ulong = msg0(c_ulong, menu, "numberOfItems");
+            var i: c_ulong = 0;
+            while (i < count) : (i += 1) {
+                const item = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) Id)(menu, objc.sel("itemAtIndex:"), i);
+                const held = msg0(?Id, item, "representedObject") orelse continue;
+                const cs = msg0(?[*:0]const u8, held, "UTF8String") orelse continue;
+                if (std.mem.eql(u8, std.mem.span(cs), id)) return item;
+            }
+            return null;
+        }
+
+        fn pluginCommandOk(host: *plugin_host.Host, alloc: std.mem.Allocator, entry: plugin_host.MenuEntry) bool {
+            const name = std.fmt.allocPrint(alloc, "{s}.{s}", .{ entry.plugin, entry.command }) catch return false;
+            defer alloc.free(name);
+            const result = host.invoke(alloc, name, "{}") catch return false;
+            if (result) |value| alloc.free(value);
+            return result != null;
+        }
+
+        const PluginMenuJob = struct {
+            backend: *Self,
+            command: []u8,
+        };
+
+        /// UI 线程只解析并复制命令；阻塞的 Host.invoke 交给 detached worker。
+        fn dispatchPluginMenu(self: *Self, namespaced_id: []const u8) void {
+            const host = self.plugins orelse return;
+            const resolved = host.resolveMenuCommand(self.alloc, namespaced_id) catch |err| {
+                log.print("[plugin-menu] resolve '{s}' failed: {s}", .{ namespaced_id, @errorName(err) });
+                return;
+            } orelse return;
+            defer self.alloc.free(resolved);
+
+            const command = self.alloc.dupe(u8, resolved) catch |err| {
+                log.print("[plugin-menu] command copy failed: {s}", .{@errorName(err)});
+                return;
+            };
+            const job = self.alloc.create(PluginMenuJob) catch |err| {
+                self.alloc.free(command);
+                log.print("[plugin-menu] worker allocation failed: {s}", .{@errorName(err)});
+                return;
+            };
+            job.* = .{ .backend = self, .command = command };
+            _ = self.plugin_menu_workers.fetchAdd(1, .acq_rel);
+            const thread = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, pluginMenuWorker, .{job}) catch |err| {
+                _ = self.plugin_menu_workers.fetchSub(1, .acq_rel);
+                self.alloc.free(command);
+                self.alloc.destroy(job);
+                log.print("[plugin-menu] worker spawn failed: {s}", .{@errorName(err)});
+                return;
+            };
+            thread.detach();
+        }
+
+        fn pluginMenuWorker(job: *PluginMenuJob) void {
+            const backend = job.backend;
+            defer {
+                backend.alloc.free(job.command);
+                backend.alloc.destroy(job);
+                _ = backend.plugin_menu_workers.fetchSub(1, .release);
+            }
+            const host = backend.plugins orelse return;
+            const result = host.invoke(backend.alloc, job.command, "{}") catch |err| {
+                log.print("[plugin-menu] command '{s}' failed: {s}", .{ job.command, @errorName(err) });
+                return;
+            };
+            if (result) |value| backend.alloc.free(value);
+        }
+
+        fn waitForPluginMenuWorkers(self: *Self) void {
+            while (self.plugin_menu_workers.load(.acquire) != 0) {
+                std.Thread.sleep(1 * std.time.ns_per_ms);
+            }
         }
 
         // ---- v0.4.7：托盘 / 通知 / 单实例 / 深链 / 热键 ----
 
         var g_inst: ?*Self = null;
 
+        const probe_tray_items = [_]Config.MenuItem{
+            .{ .label = "Probe", .id = "probe" },
+            .{ .label = "-" },
+        };
+
         fn setupTray(self: *Self, force: bool) void {
-            const probe_items = [_]Config.MenuItem{ .{ .label = "Probe", .id = "probe" }, .{ .label = "-" } };
+            self.tray_probe = force;
             const t: Config.Tray = config.tray orelse blk: {
                 if (!force) return;
-                break :blk .{ .menu = &probe_items };
+                break :blk .{ .menu = &probe_tray_items };
             };
             const bar = msg0(Id, objc.cls("NSStatusBar"), "systemStatusBar");
             const item = objc.msgSend(*const fn (Id, Sel, f64) callconv(.c) Id)(bar, objc.sel("statusItemWithLength:"), -1);
@@ -2257,27 +2583,36 @@ fn Backend(comptime config: Config) type {
                 _ = msg1(void, btn, "setTitle:", objc.nsStringZ("\u{25cf}"));
                 _ = msg1(void, btn, "setToolTip:", objc.nsString(t.tooltip.ptr, t.tooltip.len));
             }
-            if (t.menu) |items| {
-                const menu = objc.allocInit(objc.cls("NSMenu"));
-                const dlg = objc.allocInit(objc.cls("ZiltWindowDelegate"));
-                var leaf: c_long = 0;
-                for (items) |it| {
-                    if (std.mem.eql(u8, it.label, "-")) {
-                        _ = msg1(void, menu, "addItem:", msg0(Id, objc.cls("NSMenuItem"), "separatorItem"));
-                        continue;
-                    }
-                    const mi = objc.allocInit(objc.cls("NSMenuItem"));
-                    _ = msg1(void, mi, "setTitle:", objc.nsString(it.label.ptr, it.label.len));
-                    leaf += 1;
-                    _ = objc.msgSend(*const fn (Id, Sel, c_long) callconv(.c) void)(mi, objc.sel("setTag:"), leaf);
-                    _ = objc.msgSend(*const fn (Id, Sel, ?Id) callconv(.c) void)(mi, objc.sel("setTarget:"), dlg);
-                    _ = objc.msgSend(*const fn (Id, Sel, Sel) callconv(.c) void)(mi, objc.sel("setAction:"), objc.sel("trayMenuAction:"));
-                    _ = msg1(void, menu, "addItem:", mi);
-                }
-                _ = msg1(void, item, "setMenu:", menu);
-            }
             self.status_item = item;
+            self.rebuildTrayMenu();
             log.print("[macos] tray created", .{});
+        }
+
+        /// 托盘菜单：config.tray.menu + Host .tray 条目；插件菜单变化时整树替换。
+        fn rebuildTrayMenu(self: *Self) void {
+            const item = self.status_item orelse return;
+            var items: ?[]const Config.MenuItem = null;
+            if (config.tray) |t| items = t.menu else if (self.tray_probe) items = &probe_tray_items;
+
+            var entries: []plugin_host.MenuEntry = &.{};
+            var entries_owned = false;
+            if (self.pluginMenuEntries()) |owned| {
+                entries = owned;
+                entries_owned = true;
+            } else |err| {
+                log.print("[plugin-menu] tray registry read failed: {s}", .{@errorName(err)});
+            }
+            defer if (entries_owned) self.freePluginMenuEntries(entries);
+
+            if (items == null and !hasPluginTrayEntries(entries)) {
+                _ = msg1(void, item, "setMenu:", @as(?Id, null));
+                return;
+            }
+            const menu = objc.allocInit(objc.cls("NSMenu"));
+            if (items) |list| self.appendConfigMenu(menu, list, .tray_menu);
+            self.appendPluginMenu(menu, entries, .tray, .tray_menu);
+            _ = msg1(void, item, "setMenu:", menu);
+            log.print("[macos] tray menu rebuilt ({d} plugin entries)", .{entries.len});
         }
 
         fn notifyImpl(self: *Self, title: []const u8, body: []const u8) void {
@@ -2415,24 +2750,29 @@ fn Backend(comptime config: Config) type {
             return 0;
         }
 
-        /// 托盘菜单项点击：tag 是叶子序号（1 起），按顺序映射回 MenuItem.id
+        /// app/tray 菜单叶子点击：representedObject 是字符串 id（AppKit 持有）。
+        fn onAppMenuAction(_: Id, _: Sel, sender: Id) callconv(.c) void {
+            inst.handleMenuAction(sender);
+        }
+
         fn onTrayMenuAction(_: Id, _: Sel, sender: Id) callconv(.c) void {
-            const tag: c_long = msg0(c_long, sender, "tag");
-            if (tag <= 0) return;
-            const want: usize = @intCast(tag);
-            const t = config.tray orelse return;
-            const items = t.menu orelse return;
-            var leaf: usize = 0;
-            for (items) |it| {
-                if (std.mem.eql(u8, it.label, "-")) continue;
-                leaf += 1;
-                if (leaf != want) continue;
-                const id = it.id orelse it.label;
-                const payload = std.fmt.allocPrint(inst.alloc, "{{\"id\":\"{s}\"}}", .{id}) catch return;
-                defer inst.alloc.free(payload);
-                inst.emitWindowEvent(0, "menu", payload);
+            inst.handleMenuAction(sender);
+        }
+
+        fn handleMenuAction(self: *Self, sender: Id) void {
+            const held = msg0(?Id, sender, "representedObject") orelse return;
+            const cs = msg0(?[*:0]const u8, held, "UTF8String") orelse return;
+            const id = std.mem.span(cs);
+            if (menu_model.isPluginMenuId(id)) {
+                self.dispatchPluginMenu(id);
                 return;
             }
+            const id_json = std.json.Stringify.valueAlloc(self.alloc, id, .{}) catch return;
+            defer self.alloc.free(id_json);
+            const payload = std.fmt.allocPrint(self.alloc, "{{\"id\":{s}}}", .{id_json}) catch return;
+            defer self.alloc.free(payload);
+            log.print("[menu] -> {s}", .{id});
+            self.emitWindowEvent(0, "menu", payload);
         }
 
         const DownloadRec = struct { id: u64, dl: Id };
@@ -2699,6 +3039,9 @@ fn Backend(comptime config: Config) type {
                 .deny_commands = config.security.deny_commands,
                 .emit_event = pluginEmitEvent,
                 .emit_user = self,
+                // v0.8.2：Host 菜单注册表变化（loadAll 时 self.plugins 尚未赋值 → 只置脏）
+                .menu_changed_fn = pluginMenuChanged,
+                .menu_user = self,
                 .exec_fs_fn = pluginFsExec,
                 .exec_fs_user = self,
                 .exec_http_fn = pluginHttpExec,
@@ -2708,13 +3051,18 @@ fn Backend(comptime config: Config) type {
                 // v0.8.0：沙箱（auto → sandbox-exec 若存在，否则 cooperative）
                 .sandbox_mode = config.plugin_sandbox,
                 .sandbox_available = plugin_sandbox.detect(),
-            .permission_policy = config.plugin_permissions,
+                .permission_policy = config.plugin_permissions,
             } };
             host.loadAll();
             self.plugins = host;
+            // loadAll 的首轮通知发生在 self.plugins 赋值前，此处补一次完整重建。
+            self.plugin_menu_dirty.store(true, .release);
+            self.rebuildPluginMenus();
+            if (self.smoke_ms != 0) self.runPluginMenuProbe();
         }
 
         fn stopPlugins(self: *Self) void {
+            self.waitForPluginMenuWorkers();
             if (self.plugins) |h| {
                 h.deinit();
                 self.alloc.destroy(h);
@@ -2732,12 +3080,25 @@ fn Backend(comptime config: Config) type {
         /// v0.7.7/v0.8.1：`__zilt.plugins` 转发到宿主（status/restart/permissions.*）。
         fn pluginsApiEntry(backend_ptr: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
-            const h = self.plugins orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            const h = self.plugins orelse {
+                if (std.mem.eql(u8, action, "settings") or std.mem.eql(u8, action, "setSetting")) return error.PluginsNotAvailable;
+                return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            };
             if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
             if (std.mem.eql(u8, action, "permissions.list")) return h.aclJson(alloc);
             var parsed = if (args_json) |j| std.json.parseFromSlice(std.json.Value, alloc, j, .{}) catch null else null;
             defer if (parsed) |*p| p.deinit();
             const obj: ?std.json.ObjectMap = if (parsed) |p| (if (p.value == .object) p.value.object else null) else null;
+            if (std.mem.eql(u8, action, "settings")) {
+                const name = strField(obj, "name") orelse return error.MissingName;
+                return h.settingsJson(alloc, name);
+            }
+            if (std.mem.eql(u8, action, "setSetting")) {
+                const name = strField(obj, "name") orelse return error.MissingName;
+                const key = strField(obj, "key") orelse return error.MissingKey;
+                const value = strField(obj, "value") orelse return error.MissingValue;
+                return h.setSettingJson(alloc, name, key, value);
+            }
             if (std.mem.eql(u8, action, "restart")) {
                 const ok = if (obj) |o| (if (o.get("name")) |v| (if (v == .string) h.restart(v.string) else false) else false) else false;
                 return alloc.dupe(u8, if (ok) "true" else "false");

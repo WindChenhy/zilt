@@ -153,6 +153,7 @@ const linux_sqlite = @import("sqlite.zig");
 const fs_watch_mod = @import("fs_watch.zig");
 const Config = @import("../../config.zig").Config;
 const plugin_host = @import("../../plugin_host.zig");
+const plugin_manifest = @import("../../plugin_manifest.zig");
 const plugin_sandbox = @import("../../plugin_sandbox.zig");
 const plugin_acl = @import("../../plugin_acl.zig");
 
@@ -825,6 +826,9 @@ pub fn run(comptime config: Config) !void {
             // v0.7.6：插件事件 → JS pluginEvent（reader 线程 → g_idle_add marshal）
             .emit_event = Self.pluginEmitEvent,
             .emit_user = self,
+            // v0.8.2：Host 菜单注册表变化（loadAll 可能在 GTK 初始化前触发）
+            .menu_changed_fn = Self.pluginMenuChanged,
+            .menu_user = self,
             // v0.7.6：zilt/fs 宿主代理（scope 根 + std.Io 文件 IO）
             .exec_fs_fn = Self.pluginFsExec,
             .exec_fs_user = self,
@@ -863,6 +867,7 @@ pub fn run(comptime config: Config) !void {
 
     // 无 DISPLAY 时 gtk_init 会直接 abort —— CI 必须用 xvfb-run
     gtk_compat.gtkInit();
+    self.plugin_menu_gtk_ready.store(true, .release);
     // v0.3.0：WM 探测（Xvfb 裸跑无 WM → windowMoved/Resized/Focus 不会触发；
     // CI 装 openbox 后这些事件真实生效，冒烟据此决定是否断言）
     self.wm_present = detectWindowManager();
@@ -968,6 +973,13 @@ pub fn run(comptime config: Config) !void {
     // 冒烟在主窗口自测「拦截 → 存活」闭环；桌面应用走 config.close_requested_event）
     if (self.smoke) main_opts.close_requested_event = true;
     _ = try self.createWindowInternal(main_opts);
+
+    // v0.8.2：Host 在 gtk_init 前已 loadAll；现在窗口/托盘均已就绪，执行首次
+    // 原生菜单合并。重建期间若又有通知，dirty 会保留并由 idle 补一轮。
+    _ = self.plugin_menu_dirty.swap(false, .acq_rel);
+    self.rebuildPluginMenus();
+    self.schedulePluginMenuRebuild();
+    if (self.smoke and self.plugins != null) self.runPluginMenuProbe();
 
     log.print("[linux] main window ready (gtk={d}.{d}.{d}, smoke={s})", .{
         c.gtk_get_major_version(),
@@ -1131,6 +1143,10 @@ fn Backend(comptime config: Config) type {
             accel_group: if (gtk_compat.isGtk4()) ?*anyopaque else ?*c.GtkAccelGroup = null,
             /// v0.6.1：GTK4 菜单加速键（GtkShortcutController，挂窗口；随窗口销毁）
             shortcut_controller: if (gtk_compat.isGtk4()) ?*c.GtkShortcutController else ?*anyopaque = null,
+            /// v0.8.2：GTK4 当前 app 菜单动作组（同时挂菜单栏与窗口）。
+            menu_action_group: ?*anyopaque = null,
+            /// v0.8.2：当前 app 菜单快捷键（controller 持有引用；重建前逐项移除）。
+            menu_shortcuts: std.ArrayListUnmanaged(*anyopaque) = .empty,
             /// v0.3.9 A4L：窗口级 KeyBindings（创建时解析好的 keyval/mods；
             /// key-press-event 匹配——菜单 accel 由 GTK accel group 先行消费）
             key_bindings: []const KeyBindEntry = &.{},
@@ -1272,7 +1288,7 @@ fn Backend(comptime config: Config) type {
             /// v0.2.2：预定义角色（undo/redo/cut/copy/paste/delete/select_all）
             role: ?[]u8 = null,
         };
-        const MenuKind = enum { menu, tray_menu };
+        const MenuKind = enum { menu, tray_menu, popup_menu };
 
         /// 托盘（v0.2.2）：libayatana-appindicator3 为**可选依赖**，用 dlopen 动态加载；
         /// 缺失时只记日志不阻断启动。
@@ -1380,6 +1396,12 @@ fn Backend(comptime config: Config) type {
         retired_sinks: std.ArrayListUnmanaged(*IpcSink) = .empty,
         /// v0.7.0：进程外插件宿主（config.plugins 非空时装载）
         plugins: ?*plugin_host.Host = null,
+        /// v0.8.2：Host 菜单注册表变化只置脏；GTK 就绪后由 UI 空闲回调重建。
+        plugin_menu_dirty: std.atomic.Value(bool) = .init(false),
+        plugin_menu_gtk_ready: std.atomic.Value(bool) = .init(false),
+        plugin_menu_idle_scheduled: std.atomic.Value(bool) = .init(false),
+        /// 已派发的插件菜单 worker 数；退出前等待，避免 Host/Backend 被提前释放。
+        plugin_menu_workers: std.atomic.Value(usize) = .init(0),
         next_window_id: u32 = 1,
         /// 已创建的分区 WebContext（同名复用）
         partitions: std.ArrayListUnmanaged(PartitionCtx) = .empty,
@@ -1404,6 +1426,8 @@ fn Backend(comptime config: Config) type {
         tray: ?Tray = null,
         /// v0.6.1 L1b：GTK4 自实现 SNI 托盘（libayatana 为 GTK3 链接库，不可混载）
         gtk4_tray: ?*sni_tray.Tray = null,
+        /// v0.8.2：SNI 当前发布的深拷贝菜单快照（含插件 .tray 条目）。
+        tray_sni_model: ?menu_model.Model = null,
         /// v0.4.0 H10：Unity LauncherEntry 会话总线连接（init 一次性缓存——
         /// script 回调内 g_bus_get_sync 会重入主循环 abort，实测教训）
         unity_bus: ?*anyopaque = null,
@@ -1502,6 +1526,8 @@ fn Backend(comptime config: Config) type {
         logind: LogindState = .{},
 
         fn deinit(self: *Self) void {
+            // 插件菜单 worker 持有 Backend/Host 指针；先排空再销毁窗口与宿主状态。
+            self.waitForPluginMenuWorkers();
             // 主循环退出后可能仍有窗口未 destroy（ctx.quit 路径）→ 逐个释放记录
             while (self.windows.items.len != 0) self.freeWindowState(self.windows.items[0]);
             self.windows.deinit(self.allocator);
@@ -1563,6 +1589,8 @@ fn Backend(comptime config: Config) type {
                 self.allocator.destroy(t);
                 self.gtk4_tray = null;
             }
+            if (self.tray_sni_model) |*model| model.deinit();
+            self.tray_sni_model = null;
             if (self.gapp) |app| c.g_object_unref(@ptrCast(app));
             if (self.pending_launch) |*launch| launch.deinit(self.allocator);
             if (self.hotkeys) |m| m.deinit();
@@ -1641,6 +1669,19 @@ fn Backend(comptime config: Config) type {
                 if (maybe) |script| c.webkit_user_script_unref(script);
             }
             st.scripts.deinit(self.allocator);
+            if (comptime gtk_compat.isGtk4()) {
+                // destroy 信号里先摘掉动作组/快捷键，确保随后释放 MenuAction 时
+                // 原生信号已不可能再携带这些 user_data。
+                if (st.menu_action_group != null) {
+                    if (st.menubar != null) {
+                        c.gtk_widget_insert_action_group(st.menubar, "ziltmenu", null);
+                    }
+                    c.gtk_widget_insert_action_group(@ptrCast(st.win), "ziltmenu", null);
+                    st.menu_action_group = null;
+                }
+                self.clearMenuShortcuts(st);
+            }
+            st.menu_shortcuts.deinit(self.allocator);
             for (st.menu_actions.items) |action| {
                 self.allocator.free(action.id);
                 if (action.role) |r| self.allocator.free(r);
@@ -1961,12 +2002,25 @@ fn Backend(comptime config: Config) type {
         /// v0.7.7/v0.8.1：`__zilt.plugins` 转发到宿主（status/restart/permissions.*）。
         fn pluginsApiEntry(backend_ptr: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
-            const h = self.plugins orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            const h = self.plugins orelse {
+                if (std.mem.eql(u8, action, "settings") or std.mem.eql(u8, action, "setSetting")) return error.PluginsNotAvailable;
+                return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            };
             if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
             if (std.mem.eql(u8, action, "permissions.list")) return h.aclJson(alloc);
             var parsed = if (args_json) |j| std.json.parseFromSlice(std.json.Value, alloc, j, .{}) catch null else null;
             defer if (parsed) |*p| p.deinit();
             const obj: ?std.json.ObjectMap = if (parsed) |p| (if (p.value == .object) p.value.object else null) else null;
+            if (std.mem.eql(u8, action, "settings")) {
+                const name = strField(obj, "name") orelse return error.MissingName;
+                return h.settingsJson(alloc, name);
+            }
+            if (std.mem.eql(u8, action, "setSetting")) {
+                const name = strField(obj, "name") orelse return error.MissingName;
+                const key = strField(obj, "key") orelse return error.MissingKey;
+                const value = strField(obj, "value") orelse return error.MissingValue;
+                return h.setSettingJson(alloc, name, key, value);
+            }
             if (std.mem.eql(u8, action, "restart")) {
                 const ok = if (obj) |o| (if (o.get("name")) |v| (if (v == .string) h.restart(v.string) else false) else false) else false;
                 return alloc.dupe(u8, if (ok) "true" else "false");
@@ -2297,6 +2351,8 @@ fn Backend(comptime config: Config) type {
         /// 退出主循环：primary 走 release + g_application_quit（g_application_run
         /// 的循环）；降级 / 未注册走 gtk_main_quit。
         fn requestQuit(self: *Self) void {
+            // 先等待已派发的插件菜单命令，再关闭插件宿主。
+            self.waitForPluginMenuWorkers();
             // v0.7.0：插件 on_drop（SIGTERM → 宽限 → kill；c_allocator 进程级不追泄漏）
             if (self.plugins) |h| h.shutdown();
             if (self.gapp != null and self.gapp_registered) {
@@ -2313,6 +2369,164 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // 窗口创建（主窗口 + spawn_window_fn 共用）
         // ------------------------------------------------------------------
+
+        /// Host.loadAll() 在 GTK 初始化前后都可能调用；初始化前只记录脏状态，
+        /// 由启动流程在窗口/托盘就绪后执行首次重建。GTK 就绪后也只做原子置脏 +
+        /// 单 idle 封送，绝不在 Host 线程直接触碰菜单。
+        fn pluginMenuChanged(user: ?*anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(user orelse return));
+            self.plugin_menu_dirty.store(true, .release);
+            self.schedulePluginMenuRebuild();
+        }
+
+        fn schedulePluginMenuRebuild(self: *Self) void {
+            if (!self.plugin_menu_gtk_ready.load(.acquire)) return;
+            if (!self.plugin_menu_dirty.load(.acquire)) return;
+            if (!self.plugin_menu_idle_scheduled.swap(true, .acq_rel)) {
+                if (c.g_idle_add(&Self.pluginMenuIdle, self) == 0) {
+                    self.plugin_menu_idle_scheduled.store(false, .release);
+                }
+            }
+        }
+
+        fn pluginMenuIdle(user_data: c.gpointer) callconv(.c) c.gboolean {
+            const self: *Self = @ptrCast(@alignCast(user_data orelse return G_SOURCE_REMOVE));
+            self.plugin_menu_idle_scheduled.store(false, .release);
+            if (self.plugin_menu_dirty.swap(false, .acq_rel)) self.rebuildPluginMenus();
+            // 重建期间若 Host 又通知，dirty 会重新置位；此时再排一个 idle。
+            self.schedulePluginMenuRebuild();
+            return G_SOURCE_REMOVE;
+        }
+
+        fn pluginMenuEntries(self: *Self) ![]plugin_host.MenuEntry {
+            const host = self.plugins orelse return &.{};
+            return host.menuEntries(self.allocator);
+        }
+
+        fn freePluginMenuEntries(self: *Self, entries: []const plugin_host.MenuEntry) void {
+            for (entries) |entry| {
+                self.allocator.free(entry.plugin);
+                self.allocator.free(entry.id);
+                self.allocator.free(entry.label);
+                self.allocator.free(entry.command);
+                if (entry.accel) |accel| self.allocator.free(accel);
+            }
+            self.allocator.free(entries);
+        }
+
+        const PluginMenuJob = struct {
+            backend: *Self,
+            command: []u8,
+        };
+
+        /// UI 线程只解析并复制命令；阻塞的 Host.invoke 由 detached worker 执行。
+        fn dispatchPluginMenu(self: *Self, namespaced_id: []const u8) void {
+            const host = self.plugins orelse return;
+            const resolved = host.resolveMenuCommand(self.allocator, namespaced_id) catch |err| {
+                log.print("[plugin-menu] resolve '{s}' failed: {s}", .{ namespaced_id, @errorName(err) });
+                return;
+            } orelse return;
+            defer self.allocator.free(resolved);
+
+            const command = self.allocator.dupe(u8, resolved) catch |err| {
+                log.print("[plugin-menu] command copy failed: {s}", .{@errorName(err)});
+                return;
+            };
+            const job = self.allocator.create(PluginMenuJob) catch |err| {
+                self.allocator.free(command);
+                log.print("[plugin-menu] worker allocation failed: {s}", .{@errorName(err)});
+                return;
+            };
+            job.* = .{ .backend = self, .command = command };
+            _ = self.plugin_menu_workers.fetchAdd(1, .acq_rel);
+            const thread = std.Thread.spawn(.{ .stack_size = sys.threadStackSize(512 * 1024) }, pluginMenuWorker, .{job}) catch |err| {
+                _ = self.plugin_menu_workers.fetchSub(1, .acq_rel);
+                self.allocator.free(command);
+                self.allocator.destroy(job);
+                log.print("[plugin-menu] worker spawn failed: {s}", .{@errorName(err)});
+                return;
+            };
+            thread.detach();
+        }
+
+        fn pluginMenuWorker(job: *PluginMenuJob) void {
+            const backend = job.backend;
+            defer {
+                backend.allocator.free(job.command);
+                backend.allocator.destroy(job);
+                _ = backend.plugin_menu_workers.fetchSub(1, .release);
+            }
+            const host = backend.plugins orelse return;
+            const result = host.invoke(backend.allocator, job.command, "{}") catch |err| {
+                log.print("[plugin-menu] command '{s}' failed: {s}", .{ job.command, @errorName(err) });
+                return;
+            };
+            if (result) |value| backend.allocator.free(value);
+        }
+
+        fn waitForPluginMenuWorkers(self: *Self) void {
+            while (self.plugin_menu_workers.load(.acquire) != 0) {
+                sys.sleepMs(1);
+            }
+        }
+
+        /// v0.8.2 冒烟：程序化触发 app/tray 插件菜单（无人工点击）。
+        /// 复用 GTK 激活回调同一分发面（dispatchMenuAction），并直调命令验证回环。
+        fn runPluginMenuProbe(self: *Self) void {
+            const host = self.plugins orelse return;
+            var app_ok = false;
+            var tray_ok = false;
+            for (self.windows.items) |st| {
+                for (st.menu_actions.items) |action| {
+                    if (!menu_model.isPluginMenuId(action.id)) continue;
+                    if (action.kind == .menu and !app_ok) {
+                        self.dispatchMenuAction(action);
+                        app_ok = self.pluginActionOk(host, action.id);
+                    } else if (action.kind == .tray_menu and !tray_ok) {
+                        self.dispatchMenuAction(action);
+                        tray_ok = self.pluginActionOk(host, action.id);
+                    }
+                }
+            }
+            // GTK4 SNI 托盘没有常驻 MenuAction（点击时才构造）：从 DBusMenu 快照
+            // 找插件节点，走与 onSniMenu 相同的分发面。
+            if (comptime gtk_compat.isGtk4()) {
+                if (!tray_ok) {
+                    if (self.tray_sni_model) |*model| {
+                        if (findPluginNode(model.roots.items)) |node| {
+                            var action = MenuAction{
+                                .backend = self,
+                                .win_id = 0,
+                                .kind = .tray_menu,
+                                .id = @constCast(node.id),
+                                .role = null,
+                            };
+                            self.dispatchMenuAction(&action);
+                            tray_ok = self.pluginActionOk(host, node.id);
+                        }
+                    }
+                }
+            }
+            self.waitForPluginMenuWorkers();
+            log.print("[plugin-menu] platform=linux location=app ok={s}", .{boolStr(app_ok)});
+            log.print("[plugin-menu] platform=linux location=tray ok={s}", .{boolStr(tray_ok)});
+        }
+
+        fn findPluginNode(nodes: []*menu_model.Node) ?*menu_model.Node {
+            for (nodes) |node| {
+                if (menu_model.isPluginMenuId(node.id)) return node;
+                if (findPluginNode(node.children.items)) |hit| return hit;
+            }
+            return null;
+        }
+
+        fn pluginActionOk(self: *Self, host: *plugin_host.Host, id: []const u8) bool {
+            const command = host.resolveMenuCommand(self.allocator, id) catch return false orelse return false;
+            defer self.allocator.free(command);
+            const result = host.invoke(self.allocator, command, "{}") catch return false;
+            if (result) |value| self.allocator.free(value);
+            return result != null;
+        }
 
         /// 按 WindowOptions 创建窗口。须在 UI（GTK 主循环）线程调用——Linux 的
         /// dispatch 全在 script-message 信号里，天然满足（对应 Windows 的
@@ -2447,11 +2661,14 @@ fn Backend(comptime config: Config) type {
             const box = c.gtk_box_new(c.GTK_ORIENTATION_VERTICAL, 0);
             if (box == null) return error.WindowCreateFailed;
             st.box = @ptrCast(box);
-            if (config.menu) |items| {
-                const menubar = self.buildMenuBar(items, st);
-                if (menubar != null) {
-                    st.menubar = menubar;
-                    gtk_compat.boxPackStart(@ptrCast(@alignCast(box)), menubar);
+            const menubar = self.buildWindowMenu(st);
+            if (menubar != null) {
+                st.menubar = menubar;
+                gtk_compat.boxPackStart(@ptrCast(@alignCast(box)), menubar);
+                if (comptime gtk_compat.isGtk4()) {
+                    if (st.menu_action_group) |group| {
+                        c.gtk_widget_insert_action_group(@ptrCast(win_typed), "ziltmenu", @ptrCast(@alignCast(group)));
+                    }
                 }
             }
 
@@ -3653,13 +3870,159 @@ fn Backend(comptime config: Config) type {
         // 菜单栏 / 托盘（v0.2.2）
         // ------------------------------------------------------------------
 
-        /// 每窗口菜单栏：config.menu（静态树）。
+        /// 每窗口菜单栏：config.menu + Host .app 条目。
         /// GTK3 = GtkMenuBar；GTK4 = GMenu + GtkPopoverMenuBar + 动作组/快捷键。
+        fn buildWindowMenu(self: *Self, st: *WinState) [*c]c.GtkWidget {
+            const entries = self.pluginMenuEntries() catch |err| {
+                log.print("[plugin-menu] registry read failed: {s}", .{@errorName(err)});
+                return self.buildMenuBar(config.menu orelse &.{}, st);
+            };
+            defer self.freePluginMenuEntries(entries);
+            return self.buildWindowMenuWithEntries(st, entries);
+        }
+
+        fn buildWindowMenuWithEntries(
+            self: *Self,
+            st: *WinState,
+            entries: []const plugin_host.MenuEntry,
+        ) [*c]c.GtkWidget {
+            const base = config.menu orelse &.{};
+            const merged = mergeAppMenuItems(self.allocator, base, entries) catch |err| {
+                log.print("[plugin-menu] app menu merge failed: {s}", .{@errorName(err)});
+                return self.buildMenuBar(base, st);
+            };
+            defer self.allocator.free(merged);
+            if (merged.len == 0) return null;
+            return self.buildMenuBar(merged, st);
+        }
+
+        fn rebuildPluginMenus(self: *Self) void {
+            const entries = self.pluginMenuEntries() catch |err| {
+                self.plugin_menu_dirty.store(true, .release);
+                log.print("[plugin-menu] registry read failed: {s}", .{@errorName(err)});
+                return;
+            };
+            defer self.freePluginMenuEntries(entries);
+            for (self.windows.items) |st| self.rebuildWindowMenu(st, entries);
+            self.rebuildTrayMenuWithEntries(entries);
+        }
+
+        fn snapshotMenuActions(
+            st: *WinState,
+            kind: MenuKind,
+            out: *std.ArrayListUnmanaged(*MenuAction),
+        ) !void {
+            for (st.menu_actions.items) |action| {
+                if (action.kind == kind) try out.append(st.backend.allocator, action);
+            }
+        }
+
+        fn removeMenuActions(
+            self: *Self,
+            st: *WinState,
+            retired: []const *MenuAction,
+        ) void {
+            _ = self;
+            for (retired) |action| {
+                for (st.menu_actions.items, 0..) |item, i| {
+                    if (item == action) {
+                        _ = st.menu_actions.swapRemove(i);
+                        break;
+                    }
+                }
+            }
+        }
+
+        fn freeMenuAction(self: *Self, action: *MenuAction) void {
+            self.allocator.free(action.id);
+            if (action.role) |role| self.allocator.free(role);
+            self.allocator.destroy(action);
+        }
+
+        fn freeMenuActions(self: *Self, actions: *std.ArrayListUnmanaged(*MenuAction)) void {
+            for (actions.items) |action| self.freeMenuAction(action);
+            actions.deinit(self.allocator);
+        }
+
+        /// GTK4：只移除 controller 中 [start, end) 的快捷键；controller 持有引用，
+        /// remove 后对象随 controller 释放，Zig 侧只收缩指针表。
+        fn removeMenuShortcuts(st: *WinState, start: usize, end: usize) void {
+            if (comptime !gtk_compat.isGtk4()) return;
+            const controller = st.shortcut_controller orelse return;
+            var index = start;
+            while (index < end) : (index += 1) {
+                const shortcut: *c.GtkShortcut = @ptrCast(@alignCast(st.menu_shortcuts.items[index]));
+                c.gtk_shortcut_controller_remove_shortcut(controller, shortcut);
+            }
+            st.menu_shortcuts.items.len = start;
+        }
+
+        fn clearMenuShortcuts(self: *Self, st: *WinState) void {
+            _ = self;
+            removeMenuShortcuts(st, 0, st.menu_shortcuts.items.len);
+        }
+
+        /// 重建单窗口 app 菜单。新菜单先在脱离窗口动作组的状态下构建；随后移除旧
+        /// 快捷键、摘除旧 ziltmenu 组、销毁旧菜单，最后把新组挂到窗口并释放旧动作。
+        fn rebuildWindowMenu(self: *Self, st: *WinState, entries: []const plugin_host.MenuEntry) void {
+            var retired: std.ArrayListUnmanaged(*MenuAction) = .empty;
+            defer retired.deinit(self.allocator);
+            snapshotMenuActions(st, .menu, &retired) catch |err| {
+                log.print("[plugin-menu] window #{d}: action snapshot failed: {s}", .{ st.id, @errorName(err) });
+                return;
+            };
+
+            const old_bar = st.menubar;
+            const old_group = st.menu_action_group;
+            const old_shortcut_count = st.menu_shortcuts.items.len;
+            const new_bar = self.buildWindowMenuWithEntries(st, entries);
+            if (new_bar == null) {
+                st.menu_action_group = old_group;
+                removeMenuShortcuts(st, old_shortcut_count, st.menu_shortcuts.items.len);
+                return;
+            }
+
+            removeMenuShortcuts(st, 0, old_shortcut_count);
+            if (comptime gtk_compat.isGtk4()) {
+                if (old_group != null) {
+                    if (old_bar != null) c.gtk_widget_insert_action_group(old_bar, "ziltmenu", null);
+                    c.gtk_widget_insert_action_group(@ptrCast(st.win), "ziltmenu", null);
+                }
+            }
+            if (old_bar != null) {
+                const bar = old_bar;
+                if (comptime gtk_compat.isGtk4()) {
+                    // GTK4 没有 gtk_widget_destroy：自留引用 → unparent → unref。
+                    _ = c.g_object_ref_sink(@ptrCast(bar));
+                    c.gtk_widget_unparent(bar);
+                    c.g_object_unref(@ptrCast(bar));
+                } else {
+                    c.gtk_widget_destroy(bar);
+                }
+            }
+            if (comptime gtk_compat.isGtk4()) {
+                if (st.menu_action_group) |group| {
+                    c.gtk_widget_insert_action_group(@ptrCast(st.win), "ziltmenu", @ptrCast(@alignCast(group)));
+                }
+            }
+            st.menubar = new_bar;
+            if (comptime gtk_compat.isGtk4()) {
+                c.gtk_box_prepend(@ptrCast(@alignCast(st.box)), new_bar);
+            } else {
+                gtk_compat.boxPackStart(@ptrCast(@alignCast(st.box)), new_bar);
+            }
+
+            // 旧原生菜单/动作组已销毁，信号不可能再调用旧 MenuAction。
+            self.removeMenuActions(st, retired.items);
+            self.freeMenuActions(&retired);
+            retired = .empty;
+        }
+
         fn buildMenuBar(self: *Self, items: []const Config.MenuItem, st: *WinState) [*c]c.GtkWidget {
             if (comptime gtk_compat.isGtk4()) return self.buildMenuBarGtk4(items, st);
             const bar = c.gtk_menu_bar_new();
             if (bar == null) return null;
-            self.appendMenuItems(@ptrCast(bar), items, st.id, .menu);
+            self.appendMenuItems(@ptrCast(bar), items, st, .menu);
             c.gtk_widget_show_all(bar);
             log.print("[menu] menu bar built ({d} top-level items)", .{items.len});
             return bar;
@@ -3700,10 +4063,10 @@ fn Backend(comptime config: Config) type {
 
             const bar = c.gtk_popover_menu_bar_new_from_model(@ptrCast(@alignCast(menu)));
             if (bar == null) return null;
-            // 动作组同时挂到菜单栏与窗口：菜单点击按 bar 的 muxer 解析，
-            // 快捷键按窗口 muxer 解析（两者都命中同一组 GSimpleAction）。
+            // 动作组先只挂菜单栏；窗口组由创建/重建流程在旧组摘除后挂上，
+            // 避免新旧同名 ziltmenu 组互相顶替。
             c.gtk_widget_insert_action_group(@ptrCast(bar), "ziltmenu", @ptrCast(@alignCast(group)));
-            c.gtk_widget_insert_action_group(@ptrCast(st.win), "ziltmenu", @ptrCast(@alignCast(group)));
+            st.menu_action_group = @ptrCast(group);
             c.gtk_widget_show(@ptrCast(bar));
             log.print("[menu] popover menu bar built ({d} top-level items)", .{items.len});
             return bar;
@@ -3772,19 +4135,7 @@ fn Backend(comptime config: Config) type {
             var full_action: ?[]u8 = null;
             defer if (full_action) |f| self.allocator.free(f);
             if (item.id) |id| {
-                const tracked = self.allocator.create(MenuAction) catch return;
-                const id_copy = self.allocator.dupe(u8, id) catch {
-                    self.allocator.destroy(tracked);
-                    return;
-                };
-                const role_copy: ?[]u8 = if (item.role) |r| (self.allocator.dupe(u8, r) catch null) else null;
-                tracked.* = .{ .backend = self, .win_id = st.id, .kind = .menu, .id = id_copy, .role = role_copy };
-                st.menu_actions.append(self.allocator, tracked) catch {
-                    self.allocator.free(id_copy);
-                    if (role_copy) |r| self.allocator.free(r);
-                    self.allocator.destroy(tracked);
-                    return;
-                };
+                const tracked = self.mkMenuActionForWindow(st, .menu, id, item.role) orelse return;
                 const simple = c.g_simple_action_new(action_name_z.ptr, null);
                 if (simple == null) return;
                 _ = c.g_signal_connect_data(@ptrCast(simple), "activate", @ptrCast(&onMenuActionGtk4), tracked, null, 0);
@@ -3817,7 +4168,6 @@ fn Backend(comptime config: Config) type {
 
         /// GTK4 加速键：GtkKeyvalTrigger + GtkNamedAction → GtkShortcutController。
         fn attachGtk4Shortcut(self: *Self, st: *WinState, accel: []const u8, action: []const u8) void {
-            _ = self;
             const parsed = parseAccelGtk(accel) orelse return;
             if (st.shortcut_controller == null) {
                 // gtk_shortcut_controller_new 在部分 4.x 头里返回 GtkEventController*
@@ -3841,16 +4191,42 @@ fn Backend(comptime config: Config) type {
             _ = c.g_object_ref_sink(@ptrCast(shortcut));
             c.gtk_shortcut_controller_add_shortcut(controller, shortcut);
             c.g_object_unref(@ptrCast(shortcut));
+            st.menu_shortcuts.append(self.allocator, @ptrCast(shortcut)) catch {
+                c.gtk_shortcut_controller_remove_shortcut(controller, shortcut);
+            };
         }
 
-        /// 托盘右键菜单（config.tray.menu）→ GtkMenu。
-        fn buildTrayMenu(self: *Self, items: []const Config.MenuItem, win_id: u32) ?*c.GtkMenu {
+        /// 托盘右键菜单（config.tray.menu + Host .tray 条目）→ GtkMenu。
+        fn buildTrayMenu(
+            self: *Self,
+            items: []const Config.MenuItem,
+            owner: ?*WinState,
+            entries: []const plugin_host.MenuEntry,
+        ) ?*c.GtkMenu {
             const menu_widget = c.gtk_menu_new() orelse return null;
             const menu: *c.GtkMenu = @ptrCast(menu_widget);
-            self.appendMenuItems(@ptrCast(menu), items, win_id, .tray_menu);
+            self.appendMenuItems(@ptrCast(menu), items, owner, .tray_menu);
+            self.appendPluginTrayItems(@ptrCast(menu), owner, entries);
             c.gtk_widget_show_all(@ptrCast(menu));
-            log.print("[tray] menu built ({d} top-level items)", .{items.len});
+            log.print("[tray] menu built ({d} config top-level items)", .{items.len});
             return menu;
+        }
+
+        fn appendPluginTrayItems(
+            self: *Self,
+            shell: *c.GtkMenuShell,
+            owner: ?*WinState,
+            entries: []const plugin_host.MenuEntry,
+        ) void {
+            for (entries) |entry| {
+                if (entry.location != .tray) continue;
+                const label_z = dupeZ(self.allocator, entry.label) catch continue;
+                defer self.allocator.free(label_z);
+                const menu_item = c.gtk_menu_item_new_with_label(label_z.ptr) orelse continue;
+                self.bindMenuItem(@ptrCast(menu_item), entry.id, entry.accel, null, owner, .tray_menu);
+                c.gtk_menu_shell_append(shell, @ptrCast(menu_item));
+                c.gtk_widget_show(menu_item);
+            }
         }
 
         /// 递归建菜单：分隔符 "-"；有 items → 子菜单；叶子按 id 绑定 activate。
@@ -3859,7 +4235,7 @@ fn Backend(comptime config: Config) type {
             self: *Self,
             shell: [*c]c.GtkMenuShell,
             items: []const Config.MenuItem,
-            win_id: u32,
+            owner: ?*WinState,
             kind: MenuKind,
         ) void {
             for (items) |item| {
@@ -3879,12 +4255,12 @@ fn Backend(comptime config: Config) type {
                 if (item.items) |sub_items| {
                     const sub = c.gtk_menu_new();
                     if (sub != null) {
-                        self.appendMenuItems(@ptrCast(sub), sub_items, win_id, kind);
+                        self.appendMenuItems(@ptrCast(sub), sub_items, owner, kind);
                         c.gtk_menu_item_set_submenu(@ptrCast(menu_item), sub);
                     }
                 } else if (item.id) |id| {
                     // 统一绑定：activate → menu/trayMenu 事件 + accel + role
-                    self.bindMenuItem(menu_item, id, item.accel, item.role, win_id, kind);
+                    self.bindMenuItem(menu_item, id, item.accel, item.role, owner, kind);
                 } else {
                     c.gtk_widget_set_sensitive(menu_item, 0);
                 }
@@ -3908,8 +4284,12 @@ fn Backend(comptime config: Config) type {
 
         /// 菜单激活统一分发（role → WebKit 编辑命令 + menu/menu/trayMenu 事件）。
         fn dispatchMenuAction(self: *Self, action: *MenuAction) void {
+            if (menu_model.isPluginMenuId(action.id)) {
+                self.dispatchPluginMenu(action.id);
+                return;
+            }
             const name: []const u8 = switch (action.kind) {
-                .menu => "menu",
+                .menu, .popup_menu => "menu",
                 .tray_menu => "trayMenu",
             };
             // role：编辑命令 + menuRole 事件（对齐 Windows 的 dispatchRole）
@@ -3959,24 +4339,23 @@ fn Backend(comptime config: Config) type {
 
         /// 叶子项统一绑定：activate → menu/trayMenu 事件；accel → 窗口
         /// GtkAccelGroup（GTK_ACCEL_VISIBLE 同时给出右对齐展示）；role 随激活分发。
-        fn bindMenuItem(self: *Self, menu_item: [*c]c.GtkWidget, id: []const u8, accel: ?[]const u8, role: ?[]const u8, win_id: u32, kind: MenuKind) void {
-            const owner = self.windowById(win_id) orelse return;
+        fn bindMenuItem(self: *Self, menu_item: [*c]c.GtkWidget, id: []const u8, accel: ?[]const u8, role: ?[]const u8, owner: ?*WinState, kind: MenuKind) void {
+            const w = owner orelse return;
             const action = self.allocator.create(MenuAction) catch return;
             const id_copy = self.allocator.dupe(u8, id) catch {
                 self.allocator.destroy(action);
                 return;
             };
             const role_copy: ?[]u8 = if (role) |r| (self.allocator.dupe(u8, r) catch null) else null;
-            action.* = .{ .backend = self, .win_id = win_id, .kind = kind, .id = id_copy, .role = role_copy };
-            w_menu_actions_append: {
-                owner.menu_actions.append(self.allocator, action) catch break :w_menu_actions_append;
-                _ = c.g_signal_connect_data(@ptrCast(menu_item), "activate", @ptrCast(&onMenuActivate), action, null, 0);
-                if (accel) |a| self.attachAccel(owner, menu_item, a);
+            action.* = .{ .backend = self, .win_id = w.id, .kind = kind, .id = id_copy, .role = role_copy };
+            w.menu_actions.append(self.allocator, action) catch {
+                self.allocator.free(id_copy);
+                if (role_copy) |r| self.allocator.free(r);
+                self.allocator.destroy(action);
                 return;
-            }
-            self.allocator.free(id_copy);
-            if (role_copy) |r| self.allocator.free(r);
-            self.allocator.destroy(action);
+            };
+            _ = c.g_signal_connect_data(@ptrCast(menu_item), "activate", @ptrCast(&onMenuActivate), action, null, 0);
+            if (accel) |a| self.attachAccel(w, menu_item, a);
         }
 
         /// 加速键：解析 "Ctrl+S" → (mods, keyval)，挂进窗口的 GtkAccelGroup。
@@ -3994,19 +4373,24 @@ fn Backend(comptime config: Config) type {
             c.gtk_widget_add_accelerator(menu_item, "activate", w.accel_group, parsed.keyval, parsed.mods, c.GTK_ACCEL_VISIBLE);
         }
 
-        /// 模型驱动的托盘菜单（menu.* 变更后整树重建）。
-        fn buildTrayMenuFromModel(self: *Self, model: *menu_model.Model) ?*c.GtkMenu {
+        /// 模型驱动的托盘菜单（menu.* 变更后整树重建）+ Host .tray 条目。
+        fn buildTrayMenuFromModel(
+            self: *Self,
+            model: *menu_model.Model,
+            owner: ?*WinState,
+            entries: []const plugin_host.MenuEntry,
+        ) ?*c.GtkMenu {
             const menu_widget = c.gtk_menu_new() orelse return null;
             const menu: *c.GtkMenu = @ptrCast(menu_widget);
-            const win_id = if (self.windowById(0)) |w| w.id else 1;
-            self.appendModelItems(@ptrCast(menu), model.roots.items, win_id, .tray_menu);
+            self.appendModelItems(@ptrCast(menu), model.roots.items, owner, .tray_menu);
+            self.appendPluginTrayItems(@ptrCast(menu), owner, entries);
             c.gtk_widget_show_all(@ptrCast(menu));
             return menu;
         }
 
         /// 递归建菜单（模型节点）：分隔符/子菜单/勾选（GtkCheckMenuItem）/禁用/
         /// 加速键/角色。与 Windows 的 menu_runtime.buildPopup 同构。
-        fn appendModelItems(self: *Self, shell: [*c]c.GtkMenuShell, nodes: []*menu_model.Node, win_id: u32, kind: MenuKind) void {
+        fn appendModelItems(self: *Self, shell: [*c]c.GtkMenuShell, nodes: []*menu_model.Node, owner: ?*WinState, kind: MenuKind) void {
             for (nodes) |node| {
                 if (node.isSeparator()) {
                     const sep = c.gtk_separator_menu_item_new();
@@ -4028,14 +4412,14 @@ fn Backend(comptime config: Config) type {
                 if (node.children.items.len != 0) {
                     const sub = c.gtk_menu_new();
                     if (sub != null) {
-                        self.appendModelItems(@ptrCast(sub), node.children.items, win_id, kind);
+                        self.appendModelItems(@ptrCast(sub), node.children.items, owner, kind);
                         c.gtk_menu_item_set_submenu(@ptrCast(menu_item), sub);
                     }
                 } else if (!node.enabled or node.id.len == 0) {
                     // 无 id 的叶子置灰（与 Windows 的 id 表语义一致）
                     c.gtk_widget_set_sensitive(menu_item, 0);
                 } else {
-                    self.bindMenuItem(menu_item, node.id, node.accel, node.role, win_id, kind);
+                    self.bindMenuItem(menu_item, node.id, node.accel, node.role, owner, kind);
                 }
                 c.gtk_menu_shell_append(shell, @ptrCast(menu_item));
                 c.gtk_widget_show(menu_item);
@@ -4085,16 +4469,16 @@ fn Backend(comptime config: Config) type {
             }
         }
 
-        /// MenuAction 构造（bindMenuItem 的无菜单项部分——GTK4 动作面共用）。
-        fn mkMenuAction(self: *Self, win_id: u32, kind: MenuKind, id: []const u8, role: ?[]const u8) ?*MenuAction {
-            const owner = self.windowById(win_id) orelse return null;
+        /// MenuAction 构造（GTK4 动作面共用）。窗口菜单可在窗口注册前直接传 st，
+        /// 避免 createWindowInternal 构建菜单时 windowById 尚查不到记录。
+        fn mkMenuActionForWindow(self: *Self, owner: *WinState, kind: MenuKind, id: []const u8, role: ?[]const u8) ?*MenuAction {
             const action = self.allocator.create(MenuAction) catch return null;
             const id_copy = self.allocator.dupe(u8, id) catch {
                 self.allocator.destroy(action);
                 return null;
             };
             const role_copy: ?[]u8 = if (role) |r| (self.allocator.dupe(u8, r) catch null) else null;
-            action.* = .{ .backend = self, .win_id = win_id, .kind = kind, .id = id_copy, .role = role_copy };
+            action.* = .{ .backend = self, .win_id = owner.id, .kind = kind, .id = id_copy, .role = role_copy };
             owner.menu_actions.append(self.allocator, action) catch {
                 self.allocator.free(id_copy);
                 if (role_copy) |r| self.allocator.free(r);
@@ -4102,6 +4486,11 @@ fn Backend(comptime config: Config) type {
                 return null;
             };
             return action;
+        }
+
+        fn mkMenuAction(self: *Self, win_id: u32, kind: MenuKind, id: []const u8, role: ?[]const u8) ?*MenuAction {
+            const owner = self.windowById(win_id) orelse return null;
+            return self.mkMenuActionForWindow(owner, kind, id, role);
         }
 
         /// 程序化弹出（右键上下文菜单）：模型 → 临时 GtkMenu → gtk_menu_popup_at_rect。
@@ -4115,7 +4504,7 @@ fn Backend(comptime config: Config) type {
                 const gmenu = gtk_compat.menuModelNew() orelse return error.MenuNotConfigured;
                 const group = gtk_compat.menuActionGroupNew() orelse return error.MenuNotConfigured;
                 var counter: u32 = 0;
-                self.appendModelItemsGMenu(@ptrCast(gmenu), model.roots.items, w.id, .menu, group, &counter);
+                self.appendModelItemsGMenu(@ptrCast(gmenu), model.roots.items, w.id, .popup_menu, group, &counter);
                 if (!gtk_compat.menuPopupAt(@ptrCast(@alignCast(w.win)), gmenu, group, x, y)) {
                     return error.MenuNotConfigured;
                 }
@@ -4123,7 +4512,7 @@ fn Backend(comptime config: Config) type {
                 return .{ .ok = true };
             }
             const menu_widget = c.gtk_menu_new() orelse return error.MenuNotConfigured;
-            self.appendModelItems(@ptrCast(menu_widget), model.roots.items, w.id, .menu);
+            self.appendModelItems(@ptrCast(menu_widget), model.roots.items, w, .popup_menu);
             c.gtk_widget_show_all(menu_widget);
             _ = c.g_signal_connect_data(@ptrCast(menu_widget), "deactivate", @ptrCast(&onPopupDeactivate), menu_widget, null, 0);
             var rect = c.GdkRectangle{ .x = x, .y = y, .width = 1, .height = 1 };
@@ -4237,9 +4626,9 @@ fn Backend(comptime config: Config) type {
             const tray_cfg = config.tray orelse return;
             // 1) 菜单：模型优先（menu.* 可变）；模型缺失回退静态树
             if (self.menu_state) |*model| {
-                if (self.buildTrayMenuFromModel(model)) |menu| self.setTrayMenu(menu);
+                if (self.buildTrayMenuFromModel(model, self.windowById(0), &.{})) |menu| self.setTrayMenu(menu);
             } else if (tray_cfg.menu) |items| {
-                if (self.buildTrayMenu(items, if (self.windowById(0)) |w| w.id else 1)) |menu| {
+                if (self.buildTrayMenu(items, self.windowById(0), &.{})) |menu| {
                     self.setTrayMenu(@ptrCast(menu));
                 }
             }
@@ -4398,18 +4787,83 @@ fn Backend(comptime config: Config) type {
             self.tray_menu_widget = menu;
             self.tray_menu_owned = self.tray == null;
             if (self.tray) |*t| {
-                if (menu) |m| t.set_menu(t.indicator, m);
+                t.set_menu(t.indicator, if (menu) |m| @ptrCast(m) else null);
             }
         }
 
         fn rebuildTrayMenu(self: *Self) void {
-            const model = if (self.menu_state) |*m| m else return;
+            const entries = self.pluginMenuEntries() catch |err| {
+                log.print("[plugin-menu] tray registry read failed: {s}", .{@errorName(err)});
+                return;
+            };
+            defer self.freePluginMenuEntries(entries);
+            self.rebuildTrayMenuWithEntries(entries);
+        }
+
+        fn hasPluginTrayEntries(entries: []const plugin_host.MenuEntry) bool {
+            for (entries) |entry| {
+                if (entry.location == .tray) return true;
+            }
+            return false;
+        }
+
+        fn rebuildTrayMenuWithEntries(self: *Self, entries: []const plugin_host.MenuEntry) void {
+            if (config.tray == null) return;
             if (comptime gtk_compat.isGtk4()) {
-                // SNI：菜单树直接由模型重建（宿主经 DBusMenu 拉取）
-                if (self.gtk4_tray) |t| t.setMenu(model.roots.items);
+                self.rebuildSniTrayMenu(entries);
                 return;
             }
-            if (self.buildTrayMenuFromModel(model)) |menu| self.setTrayMenu(menu);
+
+            var retired: std.ArrayListUnmanaged(*MenuAction) = .empty;
+            defer retired.deinit(self.allocator);
+            for (self.windows.items) |st| {
+                snapshotMenuActions(st, .tray_menu, &retired) catch |err| {
+                    log.print("[plugin-menu] tray action snapshot failed: {s}", .{@errorName(err)});
+                    return;
+                };
+            }
+
+            const owner = self.windowById(0);
+            var new_menu: ?*c.GtkMenu = null;
+            if (self.menu_state) |*model| {
+                new_menu = self.buildTrayMenuFromModel(model, owner, entries);
+            } else if (config.tray.?.menu) |items| {
+                new_menu = self.buildTrayMenu(items, owner, entries);
+            } else if (hasPluginTrayEntries(entries)) {
+                new_menu = self.buildTrayMenu(&.{}, owner, entries);
+            }
+            self.setTrayMenu(new_menu);
+
+            for (self.windows.items) |st| self.removeMenuActions(st, retired.items);
+            self.freeMenuActions(&retired);
+            retired = .empty;
+        }
+
+        /// GTK4 SNI 保存节点指针，因此插件条目必须进入一份活得够久的深拷贝快照。
+        fn rebuildSniTrayMenu(self: *Self, entries: []const plugin_host.MenuEntry) void {
+            const tray = self.gtk4_tray orelse return;
+            if (!hasPluginTrayEntries(entries)) {
+                if (self.menu_state) |*model| tray.setMenu(model.roots.items) else tray.setMenu(&.{});
+                if (self.tray_sni_model) |*old| old.deinit();
+                self.tray_sni_model = null;
+                return;
+            }
+
+            var snapshot = if (self.menu_state) |*model|
+                model.clone(self.allocator) catch |err| {
+                    log.print("[plugin-menu] SNI menu snapshot failed: {s}", .{@errorName(err)});
+                    return;
+                }
+            else
+                menu_model.Model.init(self.allocator);
+            errdefer snapshot.deinit();
+            snapshot.appendPluginMenuEntries(entries, .tray) catch |err| {
+                log.print("[plugin-menu] SNI plugin append failed: {s}", .{@errorName(err)});
+                return;
+            };
+            tray.setMenu(snapshot.roots.items);
+            if (self.tray_sni_model) |*old| old.deinit();
+            self.tray_sni_model = snapshot;
         }
 
         /// v0.6.1：SNI 左键/次级激活 → 挂窗 toggle（与 XEmbed 同一入口）。
@@ -10910,6 +11364,96 @@ fn Backend(comptime config: Config) type {
 }
 
 const testing = std.testing;
+
+/// config.menu 与原位追加的 Host .app 条目合成一份临时原生构建描述。
+/// 返回切片由 alloc 持有；条目字符串仍归 Host.menuEntries 的拷贝所有。
+fn mergeAppMenuItems(
+    alloc: std.mem.Allocator,
+    base: []const Config.MenuItem,
+    entries: []const plugin_host.MenuEntry,
+) ![]Config.MenuItem {
+    var plugin_count: usize = 0;
+    for (entries) |entry| {
+        if (entry.location == .app) plugin_count += 1;
+    }
+    const merged = try alloc.alloc(Config.MenuItem, base.len + plugin_count);
+    @memcpy(merged[0..base.len], base);
+    var index = base.len;
+    for (entries) |entry| {
+        if (entry.location != .app) continue;
+        merged[index] = .{
+            .label = entry.label,
+            .id = entry.id,
+            .accel = entry.accel,
+        };
+        index += 1;
+    }
+    return merged;
+}
+
+const Task6TestConfig = Config{ .commands = struct {} };
+
+test "plugin menu change callback only marks dirty before GTK init" {
+    const B = Backend(Task6TestConfig);
+    var backend = B{ .allocator = testing.allocator };
+    try testing.expect(!backend.plugin_menu_dirty.load(.acquire));
+    try testing.expect(!backend.plugin_menu_gtk_ready.load(.acquire));
+    try testing.expect(!backend.plugin_menu_idle_scheduled.load(.acquire));
+
+    B.pluginMenuChanged(@ptrCast(&backend));
+
+    try testing.expect(backend.plugin_menu_dirty.load(.acquire));
+    try testing.expect(!backend.plugin_menu_gtk_ready.load(.acquire));
+    try testing.expect(!backend.plugin_menu_idle_scheduled.load(.acquire));
+    try testing.expect(backend.plugins == null);
+}
+
+test "plugin app menu merge preserves config and appends only app entries in host order" {
+    const alloc = testing.allocator;
+    const base = [_]Config.MenuItem{
+        .{ .label = "File", .id = "file.new", .accel = "Ctrl+N" },
+        .{ .label = "-" },
+    };
+    const entries = [_]plugin_host.MenuEntry{
+        .{
+            .plugin = "alpha",
+            .id = "plugin:alpha:tray-only",
+            .location = .tray,
+            .label = "Tray only",
+            .command = "tray",
+            .accel = null,
+        },
+        .{
+            .plugin = "alpha",
+            .id = "plugin:alpha:first",
+            .location = .app,
+            .label = "First",
+            .command = "first",
+            .accel = "Ctrl+1",
+        },
+        .{
+            .plugin = "beta",
+            .id = "plugin:beta:second",
+            .location = .app,
+            .label = "Second",
+            .command = "second",
+            .accel = null,
+        },
+    };
+    const merged = try mergeAppMenuItems(alloc, &base, &entries);
+    defer alloc.free(merged);
+
+    try testing.expectEqual(@as(usize, 4), merged.len);
+    try testing.expectEqualStrings("File", merged[0].label);
+    try testing.expectEqualStrings("file.new", merged[0].id.?);
+    try testing.expectEqualStrings("Ctrl+N", merged[0].accel.?);
+    try testing.expectEqualStrings("-", merged[1].label);
+    try testing.expectEqualStrings("First", merged[2].label);
+    try testing.expectEqualStrings("plugin:alpha:first", merged[2].id.?);
+    try testing.expectEqualStrings("Ctrl+1", merged[2].accel.?);
+    try testing.expectEqualStrings("Second", merged[3].label);
+    try testing.expectEqualStrings("plugin:beta:second", merged[3].id.?);
+}
 
 test "entryPath: 常见 config.url 形态" {
     try testing.expectEqualStrings("/index.html", entryPath("https://zilt.app/index.html"));

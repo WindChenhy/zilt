@@ -289,6 +289,76 @@ else
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# 10) 设置存储 / 反向 zilt/settings（v0.8.2）
+# ---------------------------------------------------------------------------
+echo "== 10. 设置存储 / 反向 zilt/settings =="
+if [ -z "${APP_GUI:-}" ]; then
+  echo "  SKIP 无 zilt-app"
+else
+  P3=$(( PORT + 2 ))
+  export XDG_DATA_HOME="$TMP/data3"
+  mkdir -p "$XDG_DATA_HOME"
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) AD3="$LOCALAPPDATA/app.zilt.desktop" ;;
+    Darwin) AD3="$HOME/Library/Application Support/app.zilt.desktop" ;;
+    *) AD3="$XDG_DATA_HOME/app.zilt.desktop" ;;
+  esac
+  rm -rf "$AD3/plugins/demo/settings.json"
+  ( cd "$ROOT" && ZILT_HEADLESS=1 ZILT_HEADLESS_PORT="$P3" "$APP_GUI" >/dev/null 2>&1 & echo $! > "$TMP/app3.pid" )
+  APP_PID="$(cat "$TMP/app3.pid")"
+  ready3=0
+  for _ in $(seq 1 80); do
+    if curl -s -m 1 "http://127.0.0.1:$P3/zilt/health" 2>/dev/null | grep -q '^ok$'; then ready3=1; break; fi
+    sleep 0.5
+  done
+  if [ "$ready3" != "1" ]; then
+    bad "设置段 headless 启动失败"
+  else
+    ipc3() { curl -s -m 10 -X POST "http://127.0.0.1:$P3/zilt/ipc" -d "$1"; }
+    # 默认值：schema + values（含多种类型）；读取不落盘
+    r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"settings","name":"demo"}}')
+    echo "$r" | grep -q '"greeting": "hello"' && ok "settings 返回 schema 默认值" || bad "settings 默认值（$r）"
+    echo "$r" | grep -q '"tags"' && echo "$r" | grep -q '"mode": "safe"' && ok "settings 覆盖 array/enum" || bad "settings 类型面"
+    [ -f "$AD3/plugins/demo/settings.json" ] && bad "只读默认值不应落盘" || ok "默认值不落盘"
+    # setSetting 持久化（前端约定 value 为 JSON 文本）
+    r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"setSetting","name":"demo","key":"count","value":"7"}}')
+    echo "$r" | grep -q '^7$' && ok "setSetting 返回写入值" || bad "setSetting 返回（$r）"
+    [ -f "$AD3/plugins/demo/settings.json" ] && ok "settings.json 已落盘" || bad "settings.json 缺失"
+    grep -q '"count": 7' "$AD3/plugins/demo/settings.json" && ok "settings.json 记录 count=7" || bad "settings.json 内容"
+    # 未知键 / 类型错误
+    r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"setSetting","name":"demo","key":"nope","value":"1"}}')
+    echo "$r" | grep -q 'UnknownSettingKey' && ok "未知键拒绝" || bad "未知键未拒绝（$r）"
+    r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"setSetting","name":"demo","key":"count","value":"\"bad\""}}')
+    echo "$r" | grep -q 'InvalidSettingValue' && ok "类型错误拒绝" || bad "类型错误未拒绝（$r）"
+    # 插件内反向 zilt/settings 回环
+    r=$(ipc3 '{"method":"demo.settingsAll","args":{}}')
+    echo "$r" | grep -q '"settings"' && echo "$r" | grep -q '"count"' && ok "插件内 settingsAll 回环" || bad "settingsAll 回环（$r）"
+    r=$(ipc3 '{"method":"demo.settingsSet","args":{"key":"count","value":9}}')
+    echo "$r" | grep -q '"value":9' && ok "插件内 settingsSet 回环" || bad "settingsSet 回环（$r）"
+    # 重启后持久化仍生效
+    kill "$APP_PID" 2>/dev/null
+    wait "$APP_PID" 2>/dev/null
+    APP_PID=""
+    ( cd "$ROOT" && ZILT_HEADLESS=1 ZILT_HEADLESS_PORT="$P3" "$APP_GUI" >/dev/null 2>&1 & echo $! > "$TMP/app3.pid" )
+    APP_PID="$(cat "$TMP/app3.pid")"
+    ready3=0
+    for _ in $(seq 1 80); do
+      if curl -s -m 1 "http://127.0.0.1:$P3/zilt/health" 2>/dev/null | grep -q '^ok$'; then ready3=1; break; fi
+      sleep 0.5
+    done
+    if [ "$ready3" != "1" ]; then
+      bad "设置段重启失败"
+    else
+      r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"settings","name":"demo"}}')
+      echo "$r" | grep -q '"count": 9' && ok "重启后读取持久值" || bad "重启后持久化（$r）"
+      kill "$APP_PID" 2>/dev/null
+      wait "$APP_PID" 2>/dev/null
+      APP_PID=""
+    fi
+  fi
+fi
+
 echo
 if [ "$fail" -eq 0 ]; then
   echo "plugin E2E: all passed"

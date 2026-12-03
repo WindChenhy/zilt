@@ -15,6 +15,7 @@ const iso_mod = @import("../../isolation.zig");
 const updater = @import("../../updater.zig");
 const Config = @import("../../config.zig").Config;
 const plugin_host = @import("../../plugin_host.zig");
+const plugin_manifest = @import("../../plugin_manifest.zig");
 const plugin_sandbox = @import("../../plugin_sandbox.zig");
 const plugin_acl = @import("../../plugin_acl.zig");
 const com = @import("com.zig");
@@ -76,6 +77,7 @@ const win_drag = @import("drag_drop.zig");
 extern "user32" fn EnableWindow(win32.HWND, win32.BOOL) callconv(.c) win32.BOOL;
 extern "user32" fn IsWindowEnabled(win32.HWND) callconv(.c) win32.BOOL;
 extern "user32" fn IsZoomed(win32.HWND) callconv(.c) win32.BOOL;
+extern "user32" fn DrawMenuBar(win32.HWND) callconv(.c) win32.BOOL;
 
 const HRESULT = com.HRESULT;
 const WM_ZILT_EMIT: win32.UINT = win32.WM_APP + 1;
@@ -102,6 +104,8 @@ const WM_ZILT_FSWATCH: win32.UINT = win32.WM_APP + 15; // v0.1.22 目录监视�
 const WM_ZILT_FSCHUNK: win32.UINT = win32.WM_APP + 16; // v0.1.22 文件流式读取分块
 const WM_CLIPBOARDUPDATE: win32.UINT = 0x031D;
 const TRAY_MENU_BASE: u16 = 100;
+const PLUGIN_MENU_TIMER_ID: u16 = 7;
+const PLUGIN_MENU_POLL_MS: u32 = 200;
 
 extern "shell32" fn ShellExecuteW(
     hwnd: ?*anyopaque,
@@ -206,28 +210,34 @@ pub fn run(comptime config: Config) !void {
     // v0.7.0：进程外插件宿主（config.plugins 非空时装载；manifest/deny 校验在 loadAll）
     if (config.plugins.len > 0) {
         const host = try alloc.create(plugin_host.Host);
-        host.* = .{ .alloc = alloc, .opts = .{
-            .sources = config.plugins,
-            .deny_commands = config.security.deny_commands,
-            // v0.7.6：插件事件 → JS pluginEvent（reader 线程 → UI 线程 marshal）
-            .emit_event = B.pluginEmitEvent,
-            .emit_user = backend,
-            // v0.7.6：zilt/fs 宿主代理（scope 根 + win32 文件 IO）
-            .exec_fs_fn = B.pluginFsExec,
-            .exec_fs_user = backend,
-            // v0.7.6：zilt/http 宿主代理（WinHTTP 同步）
-            .exec_http_fn = B.pluginHttpExec,
-            .exec_http_user = backend,
-            // v0.7.7：插件日志/状态快照落 <appData>（与 store/fs 同一数据根）
-            .app_data_root = app_data.rootDirectory(alloc, config.data_dir, config.app_id) catch null,
-            .child_pid_fn = B.pluginChildPid,
-            // v0.8.0：沙箱（auto → Job Object；strict 在 AppContainer 实装前拒载）
-            .sandbox_mode = config.plugin_sandbox,
-            .sandbox_available = plugin_sandbox.detect(),
-            .apply_job_fn = B.pluginApplyJob,
-            .apply_job_user = backend,
-            .permission_policy = config.plugin_permissions,
-        } };
+        host.* = .{
+            .alloc = alloc,
+            .opts = .{
+                .sources = config.plugins,
+                .deny_commands = config.security.deny_commands,
+                // v0.7.6：插件事件 → JS pluginEvent（reader 线程 → UI 线程 marshal）
+                .emit_event = B.pluginEmitEvent,
+                .emit_user = backend,
+                // v0.8.2：菜单注册表变化只置脏；UI 线程在初始化/定时器中重建原生菜单。
+                .menu_changed_fn = B.pluginMenuChanged,
+                .menu_user = backend,
+                // v0.7.6：zilt/fs 宿主代理（scope 根 + win32 文件 IO）
+                .exec_fs_fn = B.pluginFsExec,
+                .exec_fs_user = backend,
+                // v0.7.6：zilt/http 宿主代理（WinHTTP 同步）
+                .exec_http_fn = B.pluginHttpExec,
+                .exec_http_user = backend,
+                // v0.7.7：插件日志/状态快照落 <appData>（与 store/fs 同一数据根）
+                .app_data_root = app_data.rootDirectory(alloc, config.data_dir, config.app_id) catch null,
+                .child_pid_fn = B.pluginChildPid,
+                // v0.8.0：沙箱（auto → Job Object；strict 在 AppContainer 实装前拒载）
+                .sandbox_mode = config.plugin_sandbox,
+                .sandbox_available = plugin_sandbox.detect(),
+                .apply_job_fn = B.pluginApplyJob,
+                .apply_job_user = backend,
+                .permission_policy = config.plugin_permissions,
+            },
+        };
         host.loadAll();
         backend.plugins = host;
     }
@@ -324,6 +334,9 @@ pub fn run(comptime config: Config) !void {
     }
     log.print("[win32] window created: \"{s}\" {d}x{d}", .{ config.title, config.width, config.height });
 
+    // Host.loadAll() 早于 init/main window；此时消费首次置脏并重建 app/tray 原生菜单。
+    backend.rebuildPluginMenus();
+
     // 全局快捷键（编译期校验 key 合法性）
     if (B.hotkey_cfg) |hks| {
         if (hotkey_mod.registerAll(main.hwnd, hks)) |failed_id| {
@@ -414,6 +427,8 @@ pub fn run(comptime config: Config) !void {
         const ms = std.fmt.parseInt(u32, ms_str, 10) catch 20000;
         _ = win32.SetTimer(main.hwnd, 1, ms, null);
         log.print("[test] smoke timer set: {d} ms", .{ms});
+        // v0.8.2：程序化 app/tray 插件菜单探针（CI 断言 [plugin-menu] 标记）
+        if (backend.plugins != null) backend.runPluginMenuProbe();
     }
 
     // 更新健康确认（v0.1.15）：新版本跑满 10s 才删除 .zilt-old 备份，
@@ -452,6 +467,7 @@ pub fn run(comptime config: Config) !void {
     backend.watcher = null;
 
     backend.saveAllStates();
+    backend.waitForPluginMenuWorkers();
     if (backend.plugins) |h| h.deinit();
     if (backend.plugin_job) |j| {
         _ = win32.CloseHandle(j);
@@ -859,7 +875,8 @@ fn statJson(alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
     if (win32.GetFileAttributesExW(w.ptr, 0, &data) == 0) return null;
     const is_dir = data.dwFileAttributes & win32.FILE_ATTRIBUTE_DIRECTORY != 0;
     const size: u64 = if (is_dir) 0 else (@as(u64, data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-    return std.fmt.allocPrint(alloc,
+    return std.fmt.allocPrint(
+        alloc,
         "{{\"dir\":{s},\"size\":{d},\"modified\":{d},\"created\":{d},\"attributes\":{d}}}",
         .{ if (is_dir) "true" else "false", size, fileTimeToUnixMs(data.ftLastWriteTime), fileTimeToUnixMs(data.ftCreationTime), data.dwFileAttributes },
     ) catch null;
@@ -1252,7 +1269,9 @@ fn Backend(comptime config: Config) type {
             modal_children: u32 = 0,
             parent_was_enabled: bool = true,
             menu: win32.HMENU = null,
+            menu_enabled: bool = false,
             menu_items: []const Config.MenuItem = &.{},
+            plugin_menu_ids: menu_mod.PluginMenuMap = .{},
             menu_arena: std.heap.ArenaAllocator,
             state_key: ?[]const u8 = null,
             normal_rect: win32.RECT = .{ .left = 0, .top = 0, .right = 900, .bottom = 640 },
@@ -1333,6 +1352,24 @@ fn Backend(comptime config: Config) type {
             composition_requested: bool = false,
             composition: ?*CompositionState = null,
             menu_bitmaps: std.ArrayListUnmanaged(win32.HBITMAP) = .empty,
+
+            fn deinitMenuResources(self: *Window) void {
+                for (self.menu_bitmaps.items) |bmp| {
+                    if (bmp) |h| _ = win32.DeleteObject(@ptrCast(h));
+                }
+                self.menu_bitmaps.deinit(self.backend.allocator);
+                self.menu_bitmaps = .empty;
+                self.plugin_menu_ids.deinit(self.backend.allocator);
+            }
+
+            /// 销毁已从 HWND 脱离的菜单及其动态资源；不触碰 Config.MenuItem arena。
+            fn destroyDetachedMenu(self: *Window) void {
+                if (self.menu) |menu| {
+                    _ = win32.DestroyMenu(menu);
+                    self.menu = null;
+                }
+                self.deinitMenuResources();
+            }
 
             fn updateBounds(self: *Window) void {
                 const controller = self.controller orelse return;
@@ -1424,6 +1461,7 @@ fn Backend(comptime config: Config) type {
         /// v0.1.13：托盘右键菜单的运行时模型（支持增删/勾选/禁用）
         menu_state: ?shared_menu_model.Model = null,
         tray_popup: ?menu_runtime.Built = null,
+        tray_plugin_ids: menu_mod.PluginMenuMap = .{},
         /// v0.1.18：托盘 hover 状态（TrackMouseEvent 只需登记一次）
         tray_hovering: bool = false,
         /// v0.3.16 G17：暗色模式托盘图标（setDarkIcon 运行时 op；主题切换换发）
@@ -1465,6 +1503,14 @@ fn Backend(comptime config: Config) type {
         dev_proxy: ?[]const u8 = null,
         /// v0.7.0：进程外插件宿主（config.plugins 非空时装载）
         plugins: ?*plugin_host.Host = null,
+        /// v0.8.2：Host 菜单注册表变化只置脏；实际 HMENU 重建固定在 UI 线程。
+        plugin_menu_dirty: std.atomic.Value(bool) = .init(false),
+        /// UI 线程独占：TrackPopupMenu 嵌套消息循环期间禁止替换正在跟踪的 HMENU。
+        menu_tracking_depth: u32 = 0,
+        /// UI 线程独占：跟踪期间收到运行时托盘重建请求，退出最外层循环后执行。
+        tray_menu_rebuild_pending: bool = false,
+        /// v0.8.2：已派发的插件菜单 worker 数；退出前等待，避免 Host/Backend 被提前释放。
+        plugin_menu_workers: std.atomic.Value(usize) = .init(0),
         /// v0.8.0：插件 Job Object（auto 档沙箱；KILL_ON_JOB_CLOSE 随宿主退出清理）
         plugin_job: ?win32.HANDLE = null,
         proxy_threaded: ?*std.Io.Threaded = null, // 懒建，连接池复用
@@ -1487,6 +1533,243 @@ fn Backend(comptime config: Config) type {
         iso_cache: iso_mod.ReplayCache = .{},
 
         // ---- 初始化 ----
+
+        /// Host.loadAll() 在 backend.init() 和 self.plugins 赋值之前调用；这里只置脏。
+        fn pluginMenuChanged(user: ?*anyopaque) void {
+            const self: *Self = @ptrCast(@alignCast(user orelse return));
+            self.plugin_menu_dirty.store(true, .release);
+        }
+
+        fn beginMenuTracking(self: *Self) void {
+            self.menu_tracking_depth += 1;
+        }
+
+        fn endMenuTracking(self: *Self) void {
+            std.debug.assert(self.menu_tracking_depth != 0);
+            self.menu_tracking_depth -= 1;
+            if (self.menu_tracking_depth != 0) return;
+            if (self.tray_menu_rebuild_pending) {
+                self.tray_menu_rebuild_pending = false;
+                self.rebuildTrayPopup();
+            }
+            if (self.plugin_menu_dirty.load(.acquire)) self.rebuildPluginMenus();
+        }
+
+        const WindowMenuBuild = struct {
+            hmenu: win32.HMENU,
+            plugins: menu_mod.PluginAppendResult,
+            bitmaps: std.ArrayListUnmanaged(win32.HBITMAP) = .empty,
+            plugin_ids: menu_mod.PluginMenuMap = .{},
+
+            fn deinit(self: *WindowMenuBuild, alloc: std.mem.Allocator) void {
+                if (self.hmenu) |hmenu| _ = win32.DestroyMenu(hmenu);
+                for (self.bitmaps.items) |bmp| {
+                    if (bmp) |h| _ = win32.DeleteObject(@ptrCast(h));
+                }
+                self.bitmaps.deinit(alloc);
+                self.plugin_ids.deinit(alloc);
+                self.* = .{ .hmenu = null, .plugins = .{} };
+            }
+        };
+
+        const PluginMenuJob = struct {
+            backend: *Self,
+            command: []u8,
+        };
+
+        fn pluginMenuEntries(self: *Self) ![]plugin_host.MenuEntry {
+            const host = self.plugins orelse return &.{};
+            return host.menuEntries(self.allocator);
+        }
+
+        fn freePluginMenuEntries(self: *Self, entries: []const plugin_host.MenuEntry) void {
+            for (entries) |entry| {
+                self.allocator.free(entry.plugin);
+                self.allocator.free(entry.id);
+                self.allocator.free(entry.label);
+                self.allocator.free(entry.command);
+                if (entry.accel) |accel| self.allocator.free(accel);
+            }
+            self.allocator.free(entries);
+        }
+
+        fn hasPluginMenuEntries(entries: []const plugin_host.MenuEntry, location: plugin_manifest.MenuLocation) bool {
+            for (entries) |entry| {
+                if (entry.location == location) return true;
+            }
+            return false;
+        }
+
+        fn buildWindowMenu(self: *Self, items: []const Config.MenuItem, entries: []const plugin_host.MenuEntry) !WindowMenuBuild {
+            var bitmaps: std.ArrayListUnmanaged(win32.HBITMAP) = .empty;
+            errdefer {
+                for (bitmaps.items) |bmp| {
+                    if (bmp) |h| _ = win32.DeleteObject(@ptrCast(h));
+                }
+                bitmaps.deinit(self.allocator);
+            }
+            var plugin_ids: menu_mod.PluginMenuMap = .{};
+            errdefer plugin_ids.deinit(self.allocator);
+            const built = try menu_mod.buildWin32WithPluginEntries(self.allocator, items, entries, &bitmaps, &plugin_ids);
+            return .{
+                .hmenu = built.hmenu,
+                .plugins = built.plugins,
+                .bitmaps = bitmaps,
+                .plugin_ids = plugin_ids,
+            };
+        }
+
+        fn rebuildWindowMenu(self: *Self, w: *Window, entries: []const plugin_host.MenuEntry) !void {
+            if (!w.alive or !w.menu_enabled) return;
+            const has_plugin = hasPluginMenuEntries(entries, .app);
+            if (w.menu_items.len == 0 and !has_plugin) {
+                if (w.menu != null) {
+                    if (win32.SetMenu(w.hwnd, null) == 0) {
+                        log.print("[plugin-menu] window #{d}: remove app menu failed", .{w.id});
+                        return error.SetMenuFailed;
+                    }
+                    w.destroyDetachedMenu();
+                    _ = DrawMenuBar(w.hwnd);
+                }
+                return;
+            }
+
+            var built = self.buildWindowMenu(w.menu_items, entries) catch |err| {
+                log.print("[plugin-menu] window #{d}: app menu rebuild failed: {s}", .{ w.id, @errorName(err) });
+                return err;
+            };
+            if (win32.SetMenu(w.hwnd, built.hmenu) == 0) {
+                built.deinit(self.allocator);
+                log.print("[plugin-menu] window #{d}: SetMenu failed", .{w.id});
+                return error.SetMenuFailed;
+            }
+            w.destroyDetachedMenu();
+            w.menu = built.hmenu;
+            w.menu_bitmaps = built.bitmaps;
+            w.plugin_menu_ids = built.plugin_ids;
+            built.hmenu = null;
+            built.bitmaps = .empty;
+            built.plugin_ids = .{};
+            _ = DrawMenuBar(w.hwnd);
+            if (built.plugins.exhausted > 0) {
+                log.print("[plugin-menu] window #{d}: skipped {d} app entries (Win32 command id space exhausted)", .{ w.id, built.plugins.exhausted });
+            }
+        }
+
+        fn rebuildPluginMenus(self: *Self) void {
+            // 保留 dirty flag，待最外层 TrackPopupMenu 返回后重试。
+            if (self.menu_tracking_depth != 0) return;
+            if (!self.plugin_menu_dirty.swap(false, .acq_rel)) return;
+            const entries = self.pluginMenuEntries() catch |err| {
+                self.plugin_menu_dirty.store(true, .release);
+                log.print("[plugin-menu] registry read failed: {s}", .{@errorName(err)});
+                return;
+            };
+            defer self.freePluginMenuEntries(entries);
+            var failed = false;
+            for (self.windows.items) |w| {
+                self.rebuildWindowMenu(w, entries) catch {
+                    failed = true;
+                };
+            }
+            self.rebuildTrayPopupWithEntries(entries) catch |err| {
+                failed = true;
+                log.print("[plugin-menu] tray rebuild failed: {s}", .{@errorName(err)});
+            };
+            if (failed) self.plugin_menu_dirty.store(true, .release);
+        }
+
+        /// UI 线程只解析并复制命令；阻塞的 Host.invoke 由 detached worker 执行。
+        fn dispatchPluginMenu(self: *Self, namespaced_id: []const u8) void {
+            const host = self.plugins orelse return;
+            const resolved = host.resolveMenuCommand(self.allocator, namespaced_id) catch |err| {
+                log.print("[plugin-menu] resolve '{s}' failed: {s}", .{ namespaced_id, @errorName(err) });
+                return;
+            } orelse return;
+            defer self.allocator.free(resolved);
+
+            const command = self.allocator.dupe(u8, resolved) catch |err| {
+                log.print("[plugin-menu] command copy failed: {s}", .{@errorName(err)});
+                return;
+            };
+            const job = self.allocator.create(PluginMenuJob) catch |err| {
+                self.allocator.free(command);
+                log.print("[plugin-menu] worker allocation failed: {s}", .{@errorName(err)});
+                return;
+            };
+            job.* = .{ .backend = self, .command = command };
+            _ = self.plugin_menu_workers.fetchAdd(1, .acq_rel);
+            const thread = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, pluginMenuWorker, .{job}) catch |err| {
+                _ = self.plugin_menu_workers.fetchSub(1, .acq_rel);
+                self.allocator.free(command);
+                self.allocator.destroy(job);
+                log.print("[plugin-menu] worker spawn failed: {s}", .{@errorName(err)});
+                return;
+            };
+            thread.detach();
+        }
+
+        fn pluginMenuWorker(job: *PluginMenuJob) void {
+            const backend = job.backend;
+            defer {
+                backend.allocator.free(job.command);
+                backend.allocator.destroy(job);
+                _ = backend.plugin_menu_workers.fetchSub(1, .release);
+            }
+            const host = backend.plugins orelse return;
+            const result = host.invoke(backend.allocator, job.command, "{}") catch |err| {
+                log.print("[plugin-menu] command '{s}' failed: {s}", .{ job.command, @errorName(err) });
+                return;
+            };
+            if (result) |value| backend.allocator.free(value);
+        }
+
+        fn waitForPluginMenuWorkers(self: *Self) void {
+            while (self.plugin_menu_workers.load(.acquire) != 0) {
+                win32.Sleep(1);
+            }
+        }
+
+        /// v0.8.2 冒烟：程序化触发 app/tray 插件菜单（无需人工点击）。
+        /// app 走真实 WM_COMMAND（含原生 id → namespaced id 映射）；tray 校验
+        /// 托盘原生映射后走同一 dispatchPluginMenu。命令回环另行直调验证。
+        fn runPluginMenuProbe(self: *Self) void {
+            const host = self.plugins orelse return;
+            const main = self.mainWindow() orelse return;
+            const entries = self.pluginMenuEntries() catch return;
+            defer self.freePluginMenuEntries(entries);
+
+            var app_ok = false;
+            var tray_ok = false;
+            for (entries) |entry| {
+                if (entry.location == .app and !app_ok) {
+                    for (main.plugin_menu_ids.items.items) |item| {
+                        if (!std.mem.eql(u8, item.id, entry.id)) continue;
+                        _ = win32.SendMessageW(main.hwnd, win32.WM_COMMAND, @intCast(item.win_id), 0);
+                        app_ok = pluginCommandOk(host, self.allocator, entry);
+                        break;
+                    }
+                } else if (entry.location == .tray and !tray_ok) {
+                    for (self.tray_plugin_ids.items.items) |item| {
+                        if (!std.mem.eql(u8, item.id, entry.id)) continue;
+                        self.dispatchPluginMenu(entry.id);
+                        tray_ok = pluginCommandOk(host, self.allocator, entry);
+                        break;
+                    }
+                }
+            }
+            self.waitForPluginMenuWorkers();
+            log.print("[plugin-menu] platform=windows location=app ok={s}", .{boolStr(app_ok)});
+            log.print("[plugin-menu] platform=windows location=tray ok={s}", .{boolStr(tray_ok)});
+        }
+
+        fn pluginCommandOk(host: *plugin_host.Host, alloc: std.mem.Allocator, entry: plugin_host.MenuEntry) bool {
+            const name = std.fmt.allocPrint(alloc, "{s}.{s}", .{ entry.plugin, entry.command }) catch return false;
+            defer alloc.free(name);
+            const result = host.invoke(alloc, name, "{}") catch return false;
+            if (result) |value| alloc.free(value);
+            return result != null;
+        }
 
         fn init(self: *Self, class_u8: []const u8) !void {
             self.class_u8 = try self.allocator.dupe(u8, class_u8);
@@ -1547,18 +1830,8 @@ fn Backend(comptime config: Config) type {
                     log.print("[tray] menu model init failed: {s}（回退静态菜单）", .{@errorName(err)});
                     break :blk null;
                 };
-                if (self.menu_state) |*model| {
-                    if (menu_runtime.buildPopup(self.allocator, model, TRAY_MENU_BASE)) |built| {
-                        self.tray_popup = built;
-                        log.print("[tray] popup menu built (runtime model, {d} leaves)", .{built.ids.items.len});
-                    } else |err| {
-                        log.print("[tray] popup menu build failed: {s}", .{@errorName(err)});
-                    }
-                } else if (menu_mod.buildPopup(self.allocator, items, TRAY_MENU_BASE) catch null) |m| {
-                    self.tray_menu = m;
-                    log.print("[tray] popup menu built (static fallback)", .{});
-                }
             }
+            self.rebuildTrayPopup();
 
             // v0.1.16：本地存储（与 WebView2 profile 同级目录）
             self.initStorage();
@@ -1647,6 +1920,9 @@ fn Backend(comptime config: Config) type {
                     .label = try alloc.dupe(u8, item.label),
                     .id = if (item.id) |id| try alloc.dupe(u8, id) else null,
                     .items = if (item.items) |children| try cloneMenu(alloc, children) else null,
+                    .accel = if (item.accel) |accel| try alloc.dupe(u8, accel) else null,
+                    .role = if (item.role) |role| try alloc.dupe(u8, role) else null,
+                    .icon = if (item.icon) |icon| try alloc.dupe(u8, icon) else null,
                 };
             }
             return copy;
@@ -1656,7 +1932,9 @@ fn Backend(comptime config: Config) type {
             if (opts.width == 0 or opts.height == 0 or opts.width > 32767 or opts.height > 32767) return error.InvalidWindowSize;
             if (opts.child and opts.modal) return error.InvalidWindowRelationship;
             const parent = if (opts.parent) |id| self.windowById(if (id == 0) 1 else id) orelse return error.ParentNotFound else null;
-            if (parent) |p| { if (!p.alive) return error.ParentNotFound; }
+            if (parent) |p| {
+                if (!p.alive) return error.ParentNotFound;
+            }
             if ((opts.child or opts.modal) and parent == null) return error.ParentRequired;
             const label = if (opts.label) |name| try self.allocator.dupe(u8, name) else try std.fmt.allocPrint(self.allocator, "window-{d}", .{self.next_id});
             errdefer self.allocator.free(label);
@@ -1671,6 +1949,11 @@ fn Backend(comptime config: Config) type {
             else
                 null;
             const menu_items = try cloneMenu(menu_arena.allocator(), opts.menu orelse config.menu orelse &.{});
+            const plugin_entries = self.pluginMenuEntries() catch |err| blk: {
+                log.print("[plugin-menu] registry read failed: {s}", .{@errorName(err)});
+                break :blk &[_]plugin_host.MenuEntry{};
+            };
+            defer self.freePluginMenuEntries(plugin_entries);
             const title = try self.allocator.dupe(u8, opts.title);
             errdefer self.allocator.free(title);
             const url = try self.allocator.dupe(u8, opts.url orelse config.url);
@@ -1697,6 +1980,7 @@ fn Backend(comptime config: Config) type {
                 .child = opts.child,
                 .menu_arena = menu_arena,
                 .menu_items = menu_items,
+                .menu_enabled = opts.decorations and !opts.titlebar_overlay and !opts.child,
                 .state_key = state_key,
                 .min_width = opts.min_width,
                 .min_height = opts.min_height,
@@ -1733,11 +2017,20 @@ fn Backend(comptime config: Config) type {
 
             const style = windowStyleFor(opts);
             const ex_style = windowExStyleFor(opts);
-            const has_menu = opts.decorations and !opts.titlebar_overlay and !opts.child and menu_items.len != 0;
+            const has_menu = w.menu_enabled and (menu_items.len != 0 or hasPluginMenuEntries(plugin_entries, .app));
             if (has_menu) {
-                w.menu = try menu_mod.buildWin32WithIcons(self.allocator, menu_items, &w.menu_bitmaps);
+                const built = try self.buildWindowMenu(menu_items, plugin_entries);
+                w.menu = built.hmenu;
+                w.menu_bitmaps = built.bitmaps;
+                w.plugin_menu_ids = built.plugin_ids;
+                if (built.plugins.exhausted > 0) {
+                    log.print("[plugin-menu] window #{d}: skipped {d} app entries (Win32 command id space exhausted)", .{ w.id, built.plugins.exhausted });
+                }
             }
-            errdefer { if (w.menu) |menu| _ = win32.DestroyMenu(menu); }
+            errdefer w.destroyDetachedMenu();
+            errdefer if (w.hwnd != null) {
+                _ = win32.DestroyWindow(w.hwnd);
+            };
             try self.windows.ensureUnusedCapacity(self.allocator, 1);
 
             var rect = win32.RECT{
@@ -1763,6 +2056,9 @@ fn Backend(comptime config: Config) type {
                 null,
             ) orelse return error.CreateWindowFailed;
 
+            if (self.plugins != null) {
+                _ = win32.SetTimer(w.hwnd, PLUGIN_MENU_TIMER_ID, PLUGIN_MENU_POLL_MS, null);
+            }
             w.dpi = win32.GetDpiForWindow(w.hwnd);
 
             if (has_menu) {
@@ -2113,13 +2409,13 @@ fn Backend(comptime config: Config) type {
             {
                 const hr_add = root.?.lpVtbl.AddVisual(root.?, webview_visual.?, 1, null);
                 if (com.failed(hr_add)) {
-                log.print("[comp] window #{d}: AddVisual failed hr=0x{x} — fallback", .{ w.id, @as(u32, @bitCast(hr_add)) });
-                webview_visual.?.release();
-                root.?.release();
-                target.?.release();
-                device.release();
-                cc.release();
-                return self.beginControllerWithEnv(w, self.env orelse return);
+                    log.print("[comp] window #{d}: AddVisual failed hr=0x{x} — fallback", .{ w.id, @as(u32, @bitCast(hr_add)) });
+                    webview_visual.?.release();
+                    root.?.release();
+                    target.?.release();
+                    device.release();
+                    cc.release();
+                    return self.beginControllerWithEnv(w, self.env orelse return);
                 }
             }
 
@@ -4012,7 +4308,6 @@ fn Backend(comptime config: Config) type {
                     defer alloc.free(path);
                     return .{ .json = statJson(alloc, path) orelse return error.FileNotFound };
                 },
-
             }
         }
 
@@ -4180,7 +4475,8 @@ fn Backend(comptime config: Config) type {
                     defer alloc.free(url_json);
                     const ver_json = try std.json.Stringify.valueAlloc(alloc, env.current_version, .{});
                     defer alloc.free(ver_json);
-                    return .{ .json = try std.fmt.allocPrint(alloc,
+                    return .{ .json = try std.fmt.allocPrint(
+                        alloc,
                         "{{\"configured\":true,\"manifest_url\":{s},\"current_version\":{s},\"channel\":\"{s}\",\"restart_required\":{s}}}",
                         .{ url_json, ver_json, @tagName(env.channel), if (restart_required) "true" else "false" },
                     ) };
@@ -4220,12 +4516,88 @@ fn Backend(comptime config: Config) type {
         }
 
         fn rebuildTrayPopup(self: *Self) void {
-            const model = if (self.menu_state) |*m| m else return;
-            if (self.tray_popup) |*old| old.deinit(self.allocator);
-            self.tray_popup = menu_runtime.buildPopup(self.allocator, model, TRAY_MENU_BASE) catch |err| blk: {
-                log.print("[tray] popup rebuild failed: {s}", .{@errorName(err)});
-                break :blk null;
+            if (self.menu_tracking_depth != 0) {
+                self.tray_menu_rebuild_pending = true;
+                return;
+            }
+            const entries = self.pluginMenuEntries() catch |err| {
+                log.print("[plugin-menu] tray registry read failed: {s}", .{@errorName(err)});
+                return;
             };
+            defer self.freePluginMenuEntries(entries);
+            self.rebuildTrayPopupWithEntries(entries) catch |err| {
+                log.print("[tray] popup rebuild failed: {s}", .{@errorName(err)});
+            };
+        }
+
+        /// 先构建新 popup 和映射，成功后再替换旧资源；失败时保留旧菜单。
+        fn rebuildTrayPopupWithEntries(self: *Self, entries: []const plugin_host.MenuEntry) !void {
+            if (self.menu_tracking_depth != 0) {
+                self.tray_menu_rebuild_pending = true;
+                return;
+            }
+            var new_popup: ?menu_runtime.Built = null;
+            var new_menu: ?win32.HMENU = null;
+            var new_ids: menu_mod.PluginMenuMap = .{};
+            errdefer {
+                if (new_popup) |*built| built.deinit(self.allocator);
+                if (new_menu) |hmenu| _ = win32.DestroyMenu(hmenu);
+                new_ids.deinit(self.allocator);
+            }
+
+            var result: menu_mod.PluginAppendResult = .{};
+            var runtime_build_failed = false;
+            if (self.menu_state) |*model| {
+                new_popup = menu_runtime.buildPopup(self.allocator, model, TRAY_MENU_BASE) catch |err| blk: {
+                    runtime_build_failed = true;
+                    log.print("[tray] popup menu build failed: {s}（回退静态菜单）", .{@errorName(err)});
+                    break :blk null;
+                };
+                if (new_popup) |*built| {
+                    var cursor = menu_mod.NativeIdCursor.init(@as(usize, TRAY_MENU_BASE) + built.ids.items.len + 1, false);
+                    result = try menu_mod.appendPluginEntries(self.allocator, built.hmenu, entries, .tray, &cursor, &new_ids);
+                }
+            }
+
+            if (new_popup == null) {
+                if (Self.tray_menu_cfg) |items| {
+                    new_menu = menu_mod.buildPopup(self.allocator, items, TRAY_MENU_BASE) catch |err| blk: {
+                        log.print("[tray] static popup build failed: {s}", .{@errorName(err)});
+                        break :blk null;
+                    };
+                } else if (hasPluginMenuEntries(entries, .tray)) {
+                    new_menu = win32.CreatePopupMenu();
+                    if (new_menu == null) log.print("[tray] plugin-only popup build failed", .{});
+                }
+                if (new_menu) |hmenu| {
+                    const leaf_count = if (Self.tray_menu_cfg) |items| menu_mod.countIds(items) else 0;
+                    var cursor = menu_mod.NativeIdCursor.init(@as(usize, TRAY_MENU_BASE) + leaf_count + 1, false);
+                    result = try menu_mod.appendPluginEntries(self.allocator, hmenu, entries, .tray, &cursor, &new_ids);
+                }
+            }
+
+            if (runtime_build_failed and Self.tray_menu_cfg != null and Self.tray_menu_cfg.?.len == 0) {
+                return error.TrayMenuBuildFailed;
+            }
+
+            if (new_popup == null and new_menu == null) {
+                const menu_expected =
+                    (if (self.menu_state) |model| model.roots.items.len != 0 else false) or
+                    (if (Self.tray_menu_cfg) |items| items.len != 0 else false) or
+                    hasPluginMenuEntries(entries, .tray);
+                if (menu_expected) return error.TrayMenuBuildFailed;
+            }
+
+            if (result.exhausted > 0) {
+                log.print("[plugin-menu] skipped {d} tray entries (Win32 command id space exhausted)", .{result.exhausted});
+            }
+
+            if (self.tray_popup) |*old| old.deinit(self.allocator);
+            if (self.tray_menu) |hmenu| _ = win32.DestroyMenu(hmenu);
+            self.tray_plugin_ids.deinit(self.allocator);
+            self.tray_popup = new_popup;
+            self.tray_menu = new_menu;
+            self.tray_plugin_ids = new_ids;
         }
 
         fn runMenuOp(self: *Self, w: *Window, op: shared_system.MenuOp, alloc: std.mem.Allocator) !shared_system.Result {
@@ -4269,11 +4641,18 @@ fn Backend(comptime config: Config) type {
                 },
                 .popup => |pt| {
                     const built = if (self.tray_popup) |*b| b else return error.MenuNotConfigured;
+                    self.beginMenuTracking();
+                    defer self.endMenuTracking();
                     _ = win32.SetForegroundWindow(w.hwnd);
                     const cmd = win32.TrackPopupMenu(built.hmenu, win32.TPM_RIGHTBUTTON | win32.TPM_RETURNCMD, pt.x, pt.y, 0, w.hwnd, null);
                     _ = win32.PostMessageW(w.hwnd, win32.WM_NULL, 0, 0);
                     if (cmd == 0) return .{ .ok = false };
                     const menu_id: u16 = @intCast(cmd & 0xffff);
+                    if (self.tray_plugin_ids.resolve(menu_id)) |id| {
+                        log.print("[plugin-menu] tray action {s}", .{id});
+                        self.dispatchPluginMenu(id);
+                        return .{ .ok = true };
+                    }
                     if (built.idFor(menu_id)) |id| {
                         log.print("[menu] popup pick {s}", .{id});
                         if (built.roleFor(menu_id)) |role| {
@@ -4932,12 +5311,25 @@ fn Backend(comptime config: Config) type {
         /// v0.7.7/v0.8.1：`__zilt.plugins` 转发到宿主（status/restart/permissions.*）。
         fn pluginsApiDispatch(backend_ptr: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
-            const h = self.plugins orelse return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            const h = self.plugins orelse {
+                if (std.mem.eql(u8, action, "settings") or std.mem.eql(u8, action, "setSetting")) return error.PluginsNotAvailable;
+                return alloc.dupe(u8, if (std.mem.eql(u8, action, "status")) "[]" else "false");
+            };
             if (std.mem.eql(u8, action, "status")) return h.statusJson(alloc);
             if (std.mem.eql(u8, action, "permissions.list")) return h.aclJson(alloc);
             var parsed = if (args_json) |j| std.json.parseFromSlice(std.json.Value, alloc, j, .{}) catch null else null;
             defer if (parsed) |*p| p.deinit();
             const obj = if (parsed) |p| (if (p.value == .object) p.value.object else null) else null;
+            if (std.mem.eql(u8, action, "settings")) {
+                const name = strField(obj, "name") orelse return error.MissingName;
+                return h.settingsJson(alloc, name);
+            }
+            if (std.mem.eql(u8, action, "setSetting")) {
+                const name = strField(obj, "name") orelse return error.MissingName;
+                const key = strField(obj, "key") orelse return error.MissingKey;
+                const value = strField(obj, "value") orelse return error.MissingValue;
+                return h.setSettingJson(alloc, name, key, value);
+            }
             if (std.mem.eql(u8, action, "restart")) {
                 const ok = if (obj) |o| (if (o.get("name")) |v| (if (v == .string) h.restart(v.string) else false) else false) else false;
                 return alloc.dupe(u8, if (ok) "true" else "false");
@@ -5846,6 +6238,8 @@ fn Backend(comptime config: Config) type {
             // v0.1.13：优先用运行时模型构建的弹菜单（勾选/禁用态实时反映）
             const popup_hm = if (self.tray_popup) |*b| b.hmenu else self.tray_menu;
             const hm = popup_hm orelse return;
+            self.beginMenuTracking();
+            defer self.endMenuTracking();
             var pt: win32.POINT = undefined;
             if (win32.GetCursorPos(&pt) == 0) return;
             _ = win32.SetForegroundWindow(hwnd);
@@ -5854,6 +6248,11 @@ fn Backend(comptime config: Config) type {
             if (cmd == 0) return;
             const menu_id: u16 = @intCast(cmd & 0xffff);
 
+            if (self.tray_plugin_ids.resolve(menu_id)) |id| {
+                log.print("[plugin-menu] tray action {s}", .{id});
+                self.dispatchPluginMenu(id);
+                return;
+            }
             if (self.tray_popup) |*built| {
                 if (built.idFor(menu_id)) |id| {
                     log.print("[tray] menu {s}", .{id});
@@ -6082,7 +6481,7 @@ fn Backend(comptime config: Config) type {
                 if (etag) |e| self.appendHeader(h, "ETag", &e) catch return;
                 if (status == 206 or status == 416) {
                     const value = if (status == 206)
-                        std.fmt.allocPrint(self.allocator, "bytes {d}-{d}/{d}", .{range_start, range_end, range_total}) catch return
+                        std.fmt.allocPrint(self.allocator, "bytes {d}-{d}/{d}", .{ range_start, range_end, range_total }) catch return
                     else
                         std.fmt.allocPrint(self.allocator, "bytes */{d}", .{range_total}) catch return;
                     defer self.allocator.free(value);
@@ -6196,7 +6595,8 @@ fn Backend(comptime config: Config) type {
             _ = args.putResponse(response);
         }
 
-        fn appendHeader(self: *Self, headers: *wv2.ICoreWebView2HttpResponseHeaders, name: []const u8, value: []const u8) !void {            const name_w = try std.unicode.utf8ToUtf16LeAllocZ(self.allocator, name);
+        fn appendHeader(self: *Self, headers: *wv2.ICoreWebView2HttpResponseHeaders, name: []const u8, value: []const u8) !void {
+            const name_w = try std.unicode.utf8ToUtf16LeAllocZ(self.allocator, name);
             defer self.allocator.free(name_w);
             const value_w = try std.unicode.utf8ToUtf16LeAllocZ(self.allocator, value);
             defer self.allocator.free(value_w);
@@ -6282,7 +6682,7 @@ fn Backend(comptime config: Config) type {
             };
 
             const uri = try std.Uri.parse(url);
-            var req = try client.request(.GET, uri, .{ .redirect_behavior = @enumFromInt(3) });
+            var req = try client.request(.GET, uri, .{ .redirect_behavior = @fromBackingInt(@intCast(3)) });
             defer req.deinit();
             try req.sendBodiless();
             var redirect_buffer: [8192]u8 = undefined;
@@ -6462,6 +6862,7 @@ fn Backend(comptime config: Config) type {
             self.procs.deinit(self.allocator);
             if (self.storage_root) |root| self.allocator.free(root);
             if (self.tray_popup) |*b| b.deinit(self.allocator);
+            self.tray_plugin_ids.deinit(self.allocator);
             if (self.menu_state) |*m| m.deinit();
             if (self.toast) |*t| t.deinit();
             self.proxyClientReset();
@@ -6478,7 +6879,9 @@ fn Backend(comptime config: Config) type {
                 }
                 self.asset_cache.deinit(self.allocator);
             }
-            for (self.windows.items) |w| if (w.alive) { _ = win32.DestroyWindow(w.hwnd); };
+            for (self.windows.items) |w| if (w.alive) {
+                _ = win32.DestroyWindow(w.hwnd);
+            };
             for (self.windows.items) |w| {
                 releaseWindowCom(w);
                 if (w.own_env) |e| _ = e.lpVtbl.Release(e);
@@ -6486,6 +6889,7 @@ fn Backend(comptime config: Config) type {
                 self.allocator.free(w.title);
                 self.allocator.free(w.url);
                 self.allocator.free(w.label);
+                w.destroyDetachedMenu();
                 w.menu_arena.deinit();
                 self.allocator.destroy(w);
             }
@@ -6526,10 +6930,7 @@ fn Backend(comptime config: Config) type {
                 // v0.1.23：无原生边框后自绘 8px 缩放命中区（最大化时不缩放）。
                 // v0.3.12 A11：组合模式鼠标输入转发（HWND webview 原生接收，
                 // 组合模式靠 SendMouseInput——kind/虚拟键映射见 webview2.zig）
-                win32.WM_MOUSEMOVE, win32.WM_LBUTTONDOWN, win32.WM_LBUTTONUP,
-                win32.WM_LBUTTONDBLCLK, win32.WM_RBUTTONDOWN, win32.WM_RBUTTONUP,
-                win32.WM_RBUTTONDBLCLK, win32.WM_MBUTTONDOWN, win32.WM_MBUTTONUP,
-                win32.WM_MBUTTONDBLCLK => {
+                win32.WM_MOUSEMOVE, win32.WM_LBUTTONDOWN, win32.WM_LBUTTONUP, win32.WM_LBUTTONDBLCLK, win32.WM_RBUTTONDOWN, win32.WM_RBUTTONUP, win32.WM_RBUTTONDBLCLK, win32.WM_MBUTTONDOWN, win32.WM_MBUTTONUP, win32.WM_MBUTTONDBLCLK => {
                     if (instance) |b| {
                         if (b.windowOfHwnd(hwnd)) |w| {
                             if (w.composition) |comp| {
@@ -6765,7 +7166,7 @@ fn Backend(comptime config: Config) type {
                 // v0.3.2：电源/会话事件（powerSuspend/powerResume/powerStatusChanged/sessionLock/sessionUnlock）
                 win32.WM_POWERBROADCAST => {
                     if (instance) |b| {
-                        if (power.powerEventName(@intCast(wparam)) ) |name| {
+                        if (power.powerEventName(@intCast(wparam))) |name| {
                             log.print("[power] {s}", .{name});
                             b.emitAll(name, @as(?u8, null));
                         }
@@ -6860,13 +7261,10 @@ fn Backend(comptime config: Config) type {
                             w.driver = null;
                             if (w.drop_target) |t| t.destroy();
                             w.drop_target = null;
-                            // v0.1.18：加速键表与菜单位图
+                            // v0.1.18：加速键表与菜单位图；v0.8.2：插件命令映射
                             if (w.accel) |h| _ = win32.DestroyAcceleratorTable(h);
                             w.accel = null;
-                            for (w.menu_bitmaps.items) |bmp| {
-                                if (bmp) |h| _ = win32.DeleteObject(@ptrCast(h));
-                            }
-                            w.menu_bitmaps.deinit(b.allocator);
+                            w.deinitMenuResources();
                             if (w.clipboard_listening) win_clipboard.stopListening(w.hwnd);
                             w.clipboard_listening = false;
                             w.alive = false;
@@ -6900,6 +7298,10 @@ fn Backend(comptime config: Config) type {
                     return 0;
                 },
                 win32.WM_TIMER => {
+                    if (wparam == PLUGIN_MENU_TIMER_ID) {
+                        if (instance) |b| b.rebuildPluginMenus();
+                        return 0;
+                    }
                     if (instance) |b| {
                         if (b.windowOfHwnd(hwnd)) |w| {
                             // v0.3.3：move 去抖补发终值（id 5；smoke=1/health=3 走原逻辑）
@@ -6976,6 +7378,9 @@ fn Backend(comptime config: Config) type {
                                     w.emitEventPayload("menuRole", .{ .id = id, .role = role });
                                 }
                                 w.emitEventPayload("menu", .{ .id = id });
+                            } else if (w.plugin_menu_ids.resolve(mid)) |id| {
+                                log.print("[plugin-menu] app action {s}", .{id});
+                                b.dispatchPluginMenu(id);
                             }
                         }
                     }
@@ -7217,9 +7622,9 @@ fn Backend(comptime config: Config) type {
                                         } else {
                                             mw.emitEventPayload("wsEvent", .{ .id = ev.id, .kind = "error", .err = "WsSpawnFailed" });
                                             {
-                                            tc.ws.deinit();
-                                            std.heap.page_allocator.destroy(tc);
-                                        }
+                                                tc.ws.deinit();
+                                                std.heap.page_allocator.destroy(tc);
+                                            }
                                         }
                                     } else if (ev.conn) |conn| {
                                         const t = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, wsReadLoop, .{conn}) catch null;
@@ -7238,9 +7643,9 @@ fn Backend(comptime config: Config) type {
                                     b.wsRemoveConn(conn);
                                 } else if (ev.tls) |tc| {
                                     {
-                                            tc.ws.deinit();
-                                            std.heap.page_allocator.destroy(tc);
-                                        }
+                                        tc.ws.deinit();
+                                        std.heap.page_allocator.destroy(tc);
+                                    }
                                 }
                             },
                             .message => {
@@ -8826,10 +9231,10 @@ fn httpWorker(job: *HttpJob) void {
 // v0.1.16：单窗口多 WebView
 // ---------------------------------------------------------------------------
 
-        /// 附加子 WebView。WebView2 一个 HWND 只能绑一个 controller，所以每个
-        /// 附加 webview 各有一个 WS_CHILD 子窗口（父 = 应用窗口）。同一 Environment
-        /// → 同一 user data folder（Cookie/存储共享）；独立分区需要独立 env，留待后续。
-        /// 生命周期：create（HWND 同步创建，controller 异步就绪）→ remove / 窗口销毁时释放。
+/// 附加子 WebView。WebView2 一个 HWND 只能绑一个 controller，所以每个
+/// 附加 webview 各有一个 WS_CHILD 子窗口（父 = 应用窗口）。同一 Environment
+/// → 同一 user data folder（Cookie/存储共享）；独立分区需要独立 env，留待后续。
+/// 生命周期：create（HWND 同步创建，controller 异步就绪）→ remove / 窗口销毁时释放。
 
 // ---------------------------------------------------------------------------
 // v0.1.16：子进程执行（协议层 ProcessOp；线程与事件编排在此）
@@ -9570,7 +9975,7 @@ fn httpFetch(backend_ptr: *anyopaque, alloc: std.mem.Allocator, url: []const u8)
         .response_writer = &aw.writer,
     });
     if (result.status != .ok) {
-        log.print("[updater] http {s} -> status {d}", .{ url, @intFromEnum(result.status) });
+        log.print("[updater] http {s} -> status {d}", .{ url, @backingInt(result.status) });
         return error.HttpRequestFailed;
     }
     return aw.toOwnedSlice();
@@ -9592,7 +9997,7 @@ fn httpFetchStreaming(backend_ptr: *anyopaque, alloc: std.mem.Allocator, url: []
     var redirect_buffer: [8 * 1024]u8 = undefined;
     var response = try req.receiveHead(&redirect_buffer);
     if (response.head.status != .ok) {
-        log.print("[updater] http {s} -> status {d}", .{ url, @intFromEnum(response.head.status) });
+        log.print("[updater] http {s} -> status {d}", .{ url, @backingInt(response.head.status) });
         return error.HttpRequestFailed;
     }
     const total: u64 = response.head.content_length orelse 0;
@@ -9834,4 +10239,168 @@ test "SyncWait completion copies JSON and propagates errors" {
     try testing.expect(failed.done);
     try testing.expectEqual(error.JavaScriptException, failed.err.?);
     try testing.expect(failed.json == null);
+}
+
+const Task5TestConfig = Config{ .commands = struct {} };
+
+test "cloneMenu preserves config ids roles icons and accelerators" {
+    const B = Backend(Task5TestConfig);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const items = [_]Config.MenuItem{.{
+        .label = "File",
+        .items = &.{.{
+            .label = "Copy",
+            .id = "edit.copy",
+            .role = "copy",
+            .icon = "/copy.ico",
+            .accel = "Ctrl+C",
+        }},
+    }};
+    const copy = try B.cloneMenu(arena.allocator(), &items);
+    const leaf = copy[0].items.?[0];
+    try testing.expectEqualStrings("edit.copy", leaf.id.?);
+    try testing.expectEqualStrings("copy", leaf.role.?);
+    try testing.expectEqualStrings("/copy.ico", leaf.icon.?);
+    try testing.expectEqualStrings("Ctrl+C", leaf.accel.?);
+}
+
+test "plugin menu change callback only marks dirty before plugins are attached" {
+    const B = Backend(Task5TestConfig);
+    var backend = B{ .allocator = testing.allocator };
+    try testing.expect(!backend.plugin_menu_dirty.load(.acquire));
+    B.pluginMenuChanged(@ptrCast(&backend));
+    try testing.expect(backend.plugin_menu_dirty.load(.acquire));
+    try testing.expect(backend.plugins == null);
+}
+
+test "tray rebuild failure preserves last working menu and plugin ids" {
+    const B = Backend(Task5TestConfig);
+    var backend = B{ .allocator = testing.allocator };
+    const old_menu = win32.CreatePopupMenu() orelse return error.TestUnexpectedResult;
+    backend.tray_menu = old_menu;
+    defer if (backend.tray_menu) |hmenu| {
+        _ = win32.DestroyMenu(hmenu);
+    };
+    try backend.tray_plugin_ids.add(testing.allocator, 101, "plugin:old:keep");
+    defer backend.tray_plugin_ids.deinit(testing.allocator);
+
+    backend.menu_state = try shared_menu_model.Model.fromConfig(testing.allocator, &.{
+        .{ .label = "Working", .id = "working" },
+    });
+    defer if (backend.menu_state) |*model| model.deinit();
+
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    backend.allocator = failing.allocator();
+
+    const result = backend.rebuildTrayPopupWithEntries(&.{});
+    if (result) |_| return error.TestUnexpectedResult else |_| {}
+
+    try testing.expectEqual(old_menu, backend.tray_menu.?);
+    try testing.expectEqualStrings("plugin:old:keep", backend.tray_plugin_ids.resolve(101).?);
+}
+
+test "tray runtime build failure with empty static fallback preserves last working menu" {
+    const B = Backend(Config{ .commands = struct {}, .tray = .{ .menu = &.{} } });
+    var backend = B{ .allocator = testing.allocator };
+    const old_menu = win32.CreatePopupMenu() orelse return error.TestUnexpectedResult;
+    backend.tray_menu = old_menu;
+    defer if (backend.tray_menu) |hmenu| {
+        _ = win32.DestroyMenu(hmenu);
+    };
+    try backend.tray_plugin_ids.add(testing.allocator, 101, "plugin:old:keep");
+    defer backend.tray_plugin_ids.deinit(testing.allocator);
+
+    backend.menu_state = try shared_menu_model.Model.fromConfig(testing.allocator, &.{
+        .{ .label = "Working", .id = "working" },
+    });
+    defer if (backend.menu_state) |*model| model.deinit();
+
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    backend.allocator = failing.allocator();
+
+    try testing.expectError(error.TrayMenuBuildFailed, backend.rebuildTrayPopupWithEntries(&.{}));
+    try testing.expectEqual(old_menu, backend.tray_menu.?);
+    try testing.expectEqualStrings("plugin:old:keep", backend.tray_plugin_ids.resolve(101).?);
+}
+
+test "tray rebuild clears resources for genuinely empty desired menu" {
+    const B = Backend(Task5TestConfig);
+    var backend = B{ .allocator = testing.allocator };
+    const old_menu = win32.CreatePopupMenu() orelse return error.TestUnexpectedResult;
+    backend.tray_menu = old_menu;
+    defer if (backend.tray_menu) |hmenu| {
+        _ = win32.DestroyMenu(hmenu);
+    };
+    try backend.tray_plugin_ids.add(testing.allocator, 101, "plugin:old:keep");
+    defer backend.tray_plugin_ids.deinit(testing.allocator);
+
+    try backend.rebuildTrayPopupWithEntries(&.{});
+    try testing.expect(backend.tray_menu == null);
+    try testing.expect(backend.tray_popup == null);
+    try testing.expect(backend.tray_plugin_ids.resolve(101) == null);
+}
+
+test "menu tracking defers plugin rebuild and retains dirty flag" {
+    const B = Backend(Task5TestConfig);
+    var backend = B{ .allocator = testing.allocator };
+    backend.plugin_menu_dirty.store(true, .release);
+
+    backend.beginMenuTracking();
+    backend.rebuildPluginMenus();
+    try testing.expect(backend.plugin_menu_dirty.load(.acquire));
+
+    backend.endMenuTracking();
+    try testing.expect(!backend.plugin_menu_dirty.load(.acquire));
+}
+
+test "menu tracking defers runtime tray rebuild until outermost exit" {
+    const B = Backend(Task5TestConfig);
+    var backend = B{ .allocator = testing.allocator };
+    const old_menu = win32.CreatePopupMenu() orelse return error.TestUnexpectedResult;
+    backend.tray_menu = old_menu;
+    defer if (backend.tray_menu) |hmenu| {
+        _ = win32.DestroyMenu(hmenu);
+    };
+
+    backend.beginMenuTracking();
+    backend.beginMenuTracking();
+    backend.rebuildTrayPopup();
+    try testing.expect(backend.tray_menu_rebuild_pending);
+    try testing.expectEqual(old_menu, backend.tray_menu.?);
+
+    backend.endMenuTracking();
+    try testing.expectEqual(@as(u32, 1), backend.menu_tracking_depth);
+    try testing.expect(backend.tray_menu_rebuild_pending);
+    try testing.expectEqual(old_menu, backend.tray_menu.?);
+
+    backend.endMenuTracking();
+    try testing.expectEqual(@as(u32, 0), backend.menu_tracking_depth);
+    try testing.expect(!backend.tray_menu_rebuild_pending);
+    try testing.expect(backend.tray_menu == null);
+}
+
+test "plugin menu rebuild restores dirty after app window failure" {
+    const B = Backend(Task5TestConfig);
+    var backend = B{ .allocator = testing.allocator };
+    var window = B.Window{
+        .backend = &backend,
+        .id = 1,
+        .title = "",
+        .url = "",
+        .label = "",
+        .menu_arena = std.heap.ArenaAllocator.init(testing.allocator),
+        .alive = true,
+        .menu_enabled = true,
+        .menu_items = &.{
+            .{ .label = "File", .id = "file" },
+        },
+    };
+    defer window.menu_arena.deinit();
+    try backend.windows.append(testing.allocator, &window);
+    defer backend.windows.deinit(testing.allocator);
+    backend.plugin_menu_dirty.store(true, .release);
+
+    backend.rebuildPluginMenus();
+    try testing.expect(backend.plugin_menu_dirty.load(.acquire));
 }

@@ -239,6 +239,22 @@ fn pluginsCmd(ctx: ipc.Context, a: Args) ![]u8 {
         const args = try std.fmt.allocPrint(ctx.allocator, "{{\"name\":{f}}}", .{std.json.fmt(name, .{})});
         return f(ctx.backend, ctx.allocator, "restart", args);
     }
+    if (std.mem.eql(u8, a.action, "settings")) {
+        const name = a.name orelse return error.MissingName;
+        const args = try std.fmt.allocPrint(ctx.allocator, "{{\"name\":{f}}}", .{std.json.fmt(name, .{})});
+        defer ctx.allocator.free(args);
+        return f(ctx.backend, ctx.allocator, "settings", args);
+    }
+    if (std.mem.eql(u8, a.action, "setSetting")) {
+        const name = a.name orelse return error.MissingName;
+        const key = a.key orelse return error.MissingKey;
+        const value = a.value orelse return error.MissingValue;
+        const args = try std.fmt.allocPrint(ctx.allocator, "{{\"name\":{f},\"key\":{f},\"value\":{f}}}", .{
+            std.json.fmt(name, .{}), std.json.fmt(key, .{}), std.json.fmt(value, .{}),
+        });
+        defer ctx.allocator.free(args);
+        return f(ctx.backend, ctx.allocator, "setSetting", args);
+    }
     if (std.mem.eql(u8, a.action, "permissions.list")) {
         return f(ctx.backend, ctx.allocator, "permissions.list", null);
     }
@@ -1292,6 +1308,22 @@ fn mockSystem(_: *anyopaque, _: u32, alloc: std.mem.Allocator, req: system_api.R
     };
 }
 
+var last_plugins_action: [64]u8 = undefined;
+var last_plugins_action_len: usize = 0;
+var last_plugins_args: [512]u8 = undefined;
+var last_plugins_args_len: usize = 0;
+
+fn mockPlugins(_: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 {
+    last_plugins_action_len = @min(action.len, last_plugins_action.len);
+    @memcpy(last_plugins_action[0..last_plugins_action_len], action[0..last_plugins_action_len]);
+    last_plugins_args_len = 0;
+    if (args_json) |args| {
+        last_plugins_args_len = @min(args.len, last_plugins_args.len);
+        @memcpy(last_plugins_args[0..last_plugins_args_len], args[0..last_plugins_args_len]);
+    }
+    return alloc.dupe(u8, "{}");
+}
+
 fn testContext(alloc: Allocator) ipc.Context {
     return .{
         .allocator = alloc,
@@ -1304,6 +1336,30 @@ fn testContext(alloc: Allocator) ipc.Context {
         .spawn_window_fn = mockSpawn,
         .system_fn = mockSystem,
     };
+}
+
+test "v0.8.2: plugins builtin forwards settings and setSetting arguments" {
+    const t = std.testing;
+    var ctx = testContext(t.allocator);
+    ctx.plugins_key_fn = mockPlugins;
+
+    const settings = try dispatch(ctx, "__zilt.plugins", "{\"action\":\"settings\",\"name\":\"demo\"}");
+    defer t.allocator.free(settings.?);
+    try t.expectEqualStrings("{}", settings.?);
+    try t.expectEqualStrings("settings", last_plugins_action[0..last_plugins_action_len]);
+    try t.expectEqualStrings("{\"name\":\"demo\"}", last_plugins_args[0..last_plugins_args_len]);
+
+    const set_setting = try dispatch(ctx, "__zilt.plugins",
+        \\{"action":"setSetting","name":"demo","key":"theme","value":"\"dark\""}
+    );
+    defer t.allocator.free(set_setting.?);
+    try t.expectEqualStrings("setSetting", last_plugins_action[0..last_plugins_action_len]);
+    try t.expectEqualStrings("{\"name\":\"demo\",\"key\":\"theme\",\"value\":\"\\\"dark\\\"\"}", last_plugins_args[0..last_plugins_args_len]);
+
+    try t.expectError(error.MissingName, dispatch(ctx, "__zilt.plugins", "{\"action\":\"settings\"}"));
+    try t.expectError(error.MissingName, dispatch(ctx, "__zilt.plugins", "{\"action\":\"setSetting\",\"key\":\"theme\",\"value\":\"1\"}"));
+    try t.expectError(error.MissingKey, dispatch(ctx, "__zilt.plugins", "{\"action\":\"setSetting\",\"name\":\"demo\",\"value\":\"1\"}"));
+    try t.expectError(error.MissingValue, dispatch(ctx, "__zilt.plugins", "{\"action\":\"setSetting\",\"name\":\"demo\",\"key\":\"theme\"}"));
 }
 
 test "builtin method detection and unknown methods" {

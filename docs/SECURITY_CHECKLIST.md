@@ -1,4 +1,4 @@
-# Zilt 安全自查清单（v0.6.4）
+# Zilt 安全自查清单（v0.6.4 基线 + v0.8 插件平台增补）
 
 > 配套 [THREAT_MODEL.md](THREAT_MODEL.md)（威胁 → 缓解映射）。本表是**逐项核对表**：
 > 每条 = 安全需求 + 实现位置 + 验证证据 + v0.6.4 核对结论。对标 Tauri 外部审计关注的维度
@@ -89,6 +89,21 @@
 | H1 | 只用 std.crypto / 平台原语（无自研原语） | HMAC-SHA256 / Ed25519 / DPAPI / libsecret | THREAT_MODEL §4 | ✅ |
 | H2 | 非安全用途的校验和（FNV-1a32/字节和）不冒充安全校验 | 文档化「防损伤不防攻击」 | R-4 + §4 备注 | ✅ |
 | H3 | 隔离 nonce 有界防重放（512 槽环形） | ReplayCache | isolation.zig 测试 | ✅ |
+
+## I. 插件平台 v2（v0.8.2–v0.8.4）
+
+| # | 需求 | 实现 | 证据 | 状态 |
+|---|---|---|---|---|
+| I1 | manifest v2 严格校验（未知字段/菜单/settings/sandbox） | `plugin_manifest.parse` + Host 装载期 `validateSchema` | `zig build test`（manifest/settings 单测） | ✅ |
+| I2 | 设置存储不越界、不半截写、不覆盖损坏文件 | `<appData>/plugins/<name>/settings.json` + 原子替换 + 上限 | `plugin_settings` 单测；`dev-plugin-e2e.sh` §10 | ✅ |
+| I3 | 设置不是 secret store，密钥只走环境变量 | PLUGINS §2.2/§7；官方插件 env 读取 | `test-official-plugins.mjs` 密钥不出现在输出 | ✅ |
+| I4 | 菜单点击只走宿主解析 + detached worker | `Host.resolveMenuCommand` + 平台 worker | 三平台 backend 单测；`[plugin-menu]` 冒烟标记 | ✅ |
+| I5 | registry v2 checksum / min_zilt / sandbox / 权限强校验 | `plugin_registry.parse` v2 分支 | v2 单测（重复/格式/门槛/渲染） | ✅ |
+| I6 | `plugin add/update` 的 min_zilt 硬门槛与 checksum 落位前校验 | `supportsZilt` + `checksumMatches` | registry 单测；本地 publish E2E | ✅ |
+| I7 | 离线 publish 不联网、不推送、不改插件目录 | `cmdPublish` + `writeTextAtomic` | 本地 publish E2E（--out/--registry/同版本拒绝） | ✅ |
+| I8 | 官方插件只经 `zilt/http` / `zilt/fs` | 源码守卫 + mock-host 测试 | `node scripts/test-official-plugins.mjs` | ✅ |
+| I9 | 沙箱 argv 包装真正应用（不假报） | spawn 前 bwrap / sandbox-exec 包装 | 沙箱 argv 单测；`state.json` 的 `sandboxMode` | ✅ |
+| I10 | 三平台 E2E 覆盖插件 v2（settings/menu/publish） | `scripts/plugin-v2-e2e.mjs` + CI jobs | CI `test` / `linux-test` / `linux-gtk3` / macOS | ✅ |
 
 ## 核对结论（v0.6.4）
 

@@ -1,10 +1,44 @@
 {
   "name": "demo",
   "version": "1.0.0",
-  "description": "v0.7.0 demo plugin (echo/fail/emit + v0.7.6 hostFs/hostHttp) — 进程外插件回环冒烟用",
+  "description": "v0.8.2 demo plugin (echo/fail/emit + hostFs/hostHttp + settings/menu) — 进程外插件回环冒烟用",
   "platforms": ["windows", "linux", "macos"],
   "entry": {"windows": "bin/demo-plugin.exe", "linux": "bin/demo-plugin", "macos": "bin/demo-plugin"},
-  "provides": {"commands": ["echo", "fail", "emit", "hostFs", "hostHttp"], "events": ["demoEvent"]},
+  "provides": {
+    "commands": [
+      {"name": "echo", "input": {"type": "object"}, "output": {"type": "object"}},
+      {"name": "fail", "input": {"type": "object"}},
+      {"name": "emit", "input": {"type": "object"}, "output": {"type": "object"}},
+      {"name": "hostFs", "input": {"type": "object"}, "output": {"type": "object"}},
+      {"name": "hostHttp", "input": {"type": "object"}, "output": {"type": "object"}},
+      {"name": "menuApp", "input": {"type": "object"}, "output": {"type": "object"}},
+      {"name": "menuTray", "input": {"type": "object"}, "output": {"type": "object"}},
+      {"name": "settingsAll", "input": {"type": "object"}, "output": {"type": "object"}},
+      {"name": "settingsSet", "input": {"type": "object"}, "output": {"type": "object"}}
+    ],
+    "events": [
+      {"name": "demoEvent", "payload": {"type": "object"}}
+    ]
+  },
   "subscribes": ["windowMoved"],
-  "permissions": {"fs": ["appData/**"], "http": ["http://127.0.0.1:8788/**"]}
+  "permissions": {"fs": ["appData/**"], "http": ["http://127.0.0.1:8788/**"]},
+  "contributes": {
+    "settings": {
+      "type": "object",
+      "properties": {
+        "greeting": {"type": "string", "default": "hello"},
+        "count": {"type": "integer", "default": 3},
+        "enabled": {"type": "boolean", "default": true},
+        "tags": {"type": "array", "items": {"type": "string"}, "default": ["alpha", "beta"]},
+        "mode": {"type": "string", "enum": ["fast", "safe"], "default": "safe"},
+        "nickname": {"type": "string", "nullable": true, "default": null},
+        "ratio": {"type": "number", "default": 0.5}
+      },
+      "required": ["greeting"]
+    },
+    "menus": [
+      {"location": "app", "id": "app-action", "label": "Demo: App Action", "command": "menuApp", "accel": "Ctrl+Alt+A"},
+      {"location": "tray", "id": "tray-action", "label": "Demo: Tray Action", "command": "menuTray", "accel": "Ctrl+Alt+T"}
+    ]
+  }
 }

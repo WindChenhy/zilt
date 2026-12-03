@@ -55,6 +55,13 @@ jobs:
       - name: Unit tests
         run: zig build test
 
+      # v0.8.4：插件 v2 文档漂移 / 官方插件 mock-host / 跨平台插件 E2E
+      - name: Plugin v2 checks (API docs / official plugins / E2E)
+        run: |
+          zig build check-plugin-api
+          node scripts/test-official-plugins.mjs
+          node scripts/plugin-v2-e2e.mjs
+
       # v0.6.2：runtime 是 ipc.zig 里的巨型字符串，语法错只在页面启动时暴露。
       # 用 Node 按同一拼接规则还原并只做语法编译（不执行、不需要 DOM）。
       # test-wml.mjs 把 WML 段抽出来跑最小 DOM 桩，覆盖启用/载荷/confirm/停用。
@@ -132,6 +139,10 @@ jobs:
           }
           $servers | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
           if ($code -ne 0) { throw "smoke failed with exit $code (2 attempts)" }
+          # v0.8.2：原生插件菜单探针（app + tray）必须成功
+          $appMenu = Select-String -Path zilt.log -Pattern "\[plugin-menu\] platform=windows location=app ok=true" -Quiet
+          $trayMenu = Select-String -Path zilt.log -Pattern "\[plugin-menu\] platform=windows location=tray ok=true" -Quiet
+          if (-not $appMenu -or -not $trayMenu) { throw "plugin menu markers missing (app=$appMenu tray=$trayMenu)" }
 
       # v0.6.5：doctor 接入 CI（--json 机器可读形态即门禁——核心依赖缺失 exit 1）
       - name: Doctor (json gate)
@@ -421,6 +432,18 @@ jobs:
       - name: Unit tests
         run: zig build test
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # v0.8.4：插件 v2 文档漂移 / 官方插件 mock-host / 跨平台插件 E2E
+      - name: Plugin v2 checks (API docs / official plugins / E2E)
+        run: |
+          zig build check-plugin-api
+          node scripts/test-official-plugins.mjs
+          node scripts/plugin-v2-e2e.mjs
+
       # 单测在 CI 上静默崩溃（无 FAIL 摘要）时，直跑测试二进制拿真实栈
       - name: Test crash triage
         if: failure()
@@ -469,6 +492,13 @@ jobs:
             fi
             echo "smoke failed with exit $code"; exit 1
           fi
+          # v0.8.2：原生插件菜单探针（app + tray）必须成功
+          grep -qF "[plugin-menu] platform=linux location=app ok=true" zilt.log || {
+            echo "::error::missing [plugin-menu] app marker"; exit 1;
+          }
+          grep -qF "[plugin-menu] platform=linux location=tray ok=true" zilt.log || {
+            echo "::error::missing [plugin-menu] tray marker"; exit 1;
+          }
 
       # v0.6.2：GTK4 SNI 的 headless 契约探针（不需要桌面宿主）：
       # 总线名 → IconName/Status/Menu → dbusmenu GetLayout → Activate 挂窗 toggle。
@@ -691,6 +721,18 @@ jobs:
       - name: Unit tests (GTK3 legacy)
         run: zig build test -Dgtk=gtk3
 
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # v0.8.4：同一套插件 v2 E2E 在 GTK3 legacy 栈上再跑一次
+      - name: Plugin v2 checks (API docs / official plugins / E2E)
+        run: |
+          zig build check-plugin-api
+          node scripts/test-official-plugins.mjs
+          node scripts/plugin-v2-e2e.mjs
+
       - name: Test crash triage
         if: failure()
         run: |
@@ -722,6 +764,13 @@ jobs:
             grep -a "FAIL" zilt.log | tail -40 || true
             exit $code
           fi
+          # v0.8.2：GTK3 路径同样必须出现 app + tray 插件菜单标记
+          grep -qF "[plugin-menu] platform=linux location=app ok=true" zilt.log || {
+            echo "::error::missing [plugin-menu] app marker (GTK3)"; exit 1;
+          }
+          grep -qF "[plugin-menu] platform=linux location=tray ok=true" zilt.log || {
+            echo "::error::missing [plugin-menu] tray marker (GTK3)"; exit 1;
+          }
 
       # v0.6.1：GTK3 legacy 的 XEmbed 托盘点击路径（GTK4 默认 job 走 SNI，CI 无宿主）
       - name: Tray attach E2E (stalonetray, GTK3 legacy)

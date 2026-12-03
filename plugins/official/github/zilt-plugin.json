@@ -1,0 +1,17 @@
+{
+  "name": "github",
+  "version": "1.0.0",
+  "description": "GitHub REST 官方参考插件（全部网络经 zilt/http）",
+  "platforms": ["windows", "linux", "macos"],
+  "entry": {"windows": "bin/github.mjs", "linux": "bin/github.mjs", "macos": "bin/github.mjs"},
+  "provides": {
+    "commands": [
+      {"name": "searchRepositories", "input": {"type": "object", "properties": {"query": {"type": "string"}, "perPage": {"type": "integer"}}, "required": ["query"]}, "output": {"type": "object", "properties": {"totalCount": {"type": "integer"}, "items": {"type": "array", "items": {"type": "object"}}}}},
+      {"name": "getRepository", "input": {"type": "object", "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}}, "required": ["owner", "repo"]}, "output": {"type": "object"}},
+      {"name": "listIssues", "input": {"type": "object", "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "state": {"type": "string", "enum": ["open", "closed", "all"]}}, "required": ["owner", "repo"]}, "output": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object"}}}}}
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {"http": ["https://api.github.com/**"]}
+}

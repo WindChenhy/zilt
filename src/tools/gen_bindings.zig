@@ -10,7 +10,9 @@ const zilt = @import("zilt");
 const app = @import("app_config");
 const plugin_tsgen = @import("plugin_tsgen.zig");
 
-const OUTPUT_PATH = "frontend/bindings/zilt.ts";
+const OUTPUT_PATH = "frontend/zilt-bindings.ts";
+/// 保留模板工程沿用的 gitignored 输出路径，内容与 tracked 绑定同步生成。
+const TEMPLATE_OUTPUT_PATH = "frontend/bindings/zilt.ts";
 /// v0.7.8：插件绑定输出目录（`frontend/bindings/plugins/`）
 const PLUGIN_OUT_DIR = "frontend/bindings/plugins";
 const PLUGIN_SRC_DIR = "plugins";
@@ -28,12 +30,17 @@ fn toolIo() Io {
 pub fn main() !void {
     const ts = comptime zilt.bindings.generateTs(app.commands, app.events);
 
-    // 确保输出目录存在（frontend/bindings），再写文件
+    // 确保输出目录存在，再写文件。
     if (std.mem.lastIndexOfScalar(u8, OUTPUT_PATH, '/')) |slash| {
         _ = try Io.Dir.cwd().createDirPathStatus(toolIo(), OUTPUT_PATH[0..slash], .default_dir);
     }
     try Io.Dir.cwd().writeFile(toolIo(), .{ .sub_path = OUTPUT_PATH, .data = ts });
     std.debug.print("generated {s} ({d} bytes)\n", .{ OUTPUT_PATH, ts.len });
+    if (std.mem.lastIndexOfScalar(u8, TEMPLATE_OUTPUT_PATH, '/')) |slash| {
+        _ = try Io.Dir.cwd().createDirPathStatus(toolIo(), TEMPLATE_OUTPUT_PATH[0..slash], .default_dir);
+    }
+    try Io.Dir.cwd().writeFile(toolIo(), .{ .sub_path = TEMPLATE_OUTPUT_PATH, .data = ts });
+    std.debug.print("generated {s} ({d} bytes)\n", .{ TEMPLATE_OUTPUT_PATH, ts.len });
 
     // v0.7.8-b：插件命令/事件 schema → TS 绑定（plugins/* → frontend/bindings/plugins/*）
     const alloc = std.heap.page_allocator;
