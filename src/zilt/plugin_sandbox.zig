@@ -206,7 +206,10 @@ pub fn wrapArgvExtra(
                 // 系统目录只读（merged-usr 发行版上 /lib /bin 是符号链接，存在即绑）
                 "--ro-bind", "/usr", "/usr",
             });
-            inline for (.{ "/lib", "/lib64", "/bin", "/sbin", "/etc" }) |sys| {
+            // /usr/local 与 /opt 也常放运行时（CI 的 node 在 /opt/hostedtoolcache，
+            // Homebrew on Linux 在 /home/linuxbrew 或 /usr/local）——只读绑进来，
+            // 免得解释器在沙箱里 ENOENT。
+            inline for (.{ "/lib", "/lib64", "/bin", "/sbin", "/etc", "/usr/local", "/opt" }) |sys| {
                 if (exists(io, sys)) try list.appendSlice(alloc, &.{ "--ro-bind", sys, sys });
             }
             // $HOME 私有 tmpfs（不可读写宿主家目录）**必须排在插件目录 bind 之前**：
