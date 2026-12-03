@@ -9,8 +9,8 @@
 //!   | 平台 | 可用能力 | auto 结果 | strict 结果 |
 //!   |---|---|---|---|
 //!   | Windows | Job Object（资源限制/随宿主退出） | `job` | 拒绝（AppContainer 未实装）|
-//!   | Linux | bwrap 存在时 | `bwrap`，缺失 → `cooperative` | 缺失则拒绝 |
-//!   | macOS | sandbox-exec 存在时 | `sandbox-exec`，缺失 → `cooperative` | 缺失则拒绝 |
+//!   | Linux | bwrap 实测可用时 | `bwrap`，不可用 → `cooperative` | 不可用则拒绝 |
+//!   | macOS | sandbox-exec 实测可用时 | `sandbox-exec`，不可用 → `cooperative` | 不可用则拒绝 |
 //!
 //! 本模块只做**纯决策 + argv 构造**（可三平台单测），进程创建由 plugin_host 与后端完成。
 
@@ -110,21 +110,61 @@ pub fn plan(mode: Mode, available: Kind, requirement: Requirement) Plan {
     };
 }
 
-/// 探测本机是否具备某隔离手段（平台后端在 init 时调用一次）。
+/// 探测本机**可用**的隔离手段（平台后端在 init 时调用一次）。
 /// 自带 Io 实例：调用点遍布三平台 init（各自持有不同 Io 形态），避免参数耦合。
+///
+/// 「存在 ≠ 可用」：macOS 15.8 的 GitHub runner 上 `/usr/bin/sandbox-exec` 文件还在，
+/// 但带 profile 启动时直接 `Abort trap: 6`（v0.8.4 CI 实证：插件一 spawn 就 SIGABRT，
+/// 宿主表现为握手超时）。bwrap 同理——容器里没有 user namespace 时 exit 1。
+/// 因此这里真跑一次最小命令，失败即降级 cooperative（如实写进 sandboxMode）。
 pub fn detect() Kind {
     var threaded: Io.Threaded = .init(std.heap.page_allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
     switch (@import("builtin").os.tag) {
         .windows => return .job,
-        .macos => return if (exists(io, "/usr/bin/sandbox-exec")) .sandbox_exec else .cooperative,
-        else => return if (exists(io, "/usr/bin/bwrap") or exists(io, "/bin/bwrap")) .bwrap else .cooperative,
+        .macos => return if (sandboxExecUsable(io)) .sandbox_exec else .cooperative,
+        else => return if (bwrapUsable(io)) .bwrap else .cooperative,
     }
 }
 
 fn exists(io: Io, path: []const u8) bool {
     if (Io.Dir.cwd().access(io, path, .{})) |_| return true else |_| return false;
+}
+
+/// 用**真实** wrapArgv 生成启动器，跑一个必然成功的命令：
+/// `sandbox-exec -p <生产同款 SBPL> /usr/bin/true`（root 传 "/usr"）。
+fn sandboxExecUsable(io: Io) bool {
+    if (!exists(io, "/usr/bin/sandbox-exec")) return false;
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const argv = wrapArgv(arena.allocator(), .sandbox_exec, "/usr", &.{"/usr/bin/true"}, io) catch return false;
+    return runQuietly(io, argv);
+}
+
+/// `bwrap --ro-bind / / --unshare-net <true>` 能否跑通。
+/// 关键在 `--unshare-net`：GitHub runner 的容器里没有 NET_ADMIN，bwrap 建 netns 后
+/// 配 loopback 失败（`loopback: Failed RTM_NEWADDR: Operation not permitted`）→ exit 1，
+/// 插件随即被判定启动失败（v0.8.4 CI 实证）。这里只探这一个改动点，命令用绝对路径的
+/// 系统 true，避免 merged-usr 符号链接干扰。
+fn bwrapUsable(io: Io) bool {
+    const path = if (exists(io, "/usr/bin/bwrap")) "/usr/bin/bwrap" else if (exists(io, "/bin/bwrap")) "/bin/bwrap" else return false;
+    const true_path = if (exists(io, "/usr/bin/true")) "/usr/bin/true" else if (exists(io, "/bin/true")) "/bin/true" else return false;
+    return runQuietly(io, &.{ path, "--ro-bind", "/", "/", "--unshare-net", true_path });
+}
+
+fn runQuietly(io: Io, argv: []const []const u8) bool {
+    var child = std.process.spawn(io, .{
+        .argv = argv,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch return false;
+    const term = child.wait(io) catch return false;
+    return switch (term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
 }
 
 /// 把入口 argv 包进沙箱启动器（job 模式不需要包装，由后端在 spawn 后 Apply）。
