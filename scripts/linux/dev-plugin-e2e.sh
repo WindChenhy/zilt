@@ -223,12 +223,22 @@ esac
 # 8) 沙箱模式上报（v0.8.0）：auto 下按平台能力如实报 bwrap/job/cooperative
 # ---------------------------------------------------------------------------
 echo "== 8. 沙箱模式 =="
+# v0.8.4：宿主 detect() 是「实测可用」而非「文件存在」——这里的期望值必须同口径，
+# 否则容器里（bwrap 建 netns 失败 / sandbox-exec 一用就 Abort）会误报。
 case "$(uname -s)" in
   Linux*)
-    if command -v bwrap >/dev/null 2>&1; then expect_mode="bwrap"; else expect_mode="cooperative"; fi
+    if command -v bwrap >/dev/null 2>&1 && bwrap --ro-bind / / --unshare-net /usr/bin/true >/dev/null 2>&1; then
+      expect_mode="bwrap"
+    else
+      expect_mode="cooperative"
+    fi
     ;;
   Darwin*)
-    if [ -x /usr/bin/sandbox-exec ]; then expect_mode="sandbox-exec"; else expect_mode="cooperative"; fi
+    if [ -x /usr/bin/sandbox-exec ] && sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1; then
+      expect_mode="sandbox-exec"
+    else
+      expect_mode="cooperative"
+    fi
     ;;
   *) expect_mode="job" ;;
 esac
