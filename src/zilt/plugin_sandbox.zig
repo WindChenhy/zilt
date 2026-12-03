@@ -176,6 +176,20 @@ pub fn wrapArgv(
     argv: []const []const u8,
     io: Io,
 ) ![]const []const u8 {
+    return wrapArgvExtra(alloc, kind, plugin_root_abs, argv, io, &.{});
+}
+
+/// 同 wrapArgv，额外把 `extra_ro_binds` 以只读方式绑定进沙箱。
+/// 用途：Node 解释器可能不在 /usr 下（GitHub runner 的 node 在
+/// `/opt/hostedtoolcache/node/...`），不绑进去 bwrap 里 `execvp node` 直接 ENOENT。
+pub fn wrapArgvExtra(
+    alloc: std.mem.Allocator,
+    kind: Kind,
+    plugin_root_abs: []const u8,
+    argv: []const []const u8,
+    io: Io,
+    extra_ro_binds: []const []const u8,
+) ![]const []const u8 {
     switch (kind) {
         .cooperative, .job, .appcontainer => return argv,
         .bwrap => {
@@ -200,6 +214,11 @@ pub fn wrapArgv(
             // /home/runner/work/...），先 bind 再 tmpfs /home 会把它整个盖掉——
             // 现象是 `bwrap: Can't chdir to ...: No such file or directory`。
             try list.appendSlice(alloc, &.{ "--tmpfs", "/home" });
+            // 额外只读绑定（解释器目录等）同样要排在 tmpfs /home 之后
+            for (extra_ro_binds) |dir| {
+                if (dir.len == 0) continue;
+                try list.appendSlice(alloc, &.{ "--ro-bind", dir, dir });
+            }
             // 插件目录可读写（日志/自持状态）
             try list.appendSlice(alloc, &.{ "--bind", plugin_root_abs, plugin_root_abs });
             try list.appendSlice(alloc, &.{ "--chdir", plugin_root_abs });
@@ -275,6 +294,11 @@ test "v0.8.0: wrapArgv 只对 bwrap/sandbox-exec 生效" {
     const tmpfs_pos = std.mem.indexOf(u8, joined, "--tmpfs /home") orelse unreachable;
     const bind_pos = std.mem.indexOf(u8, joined, "--bind /tmp/p /tmp/p") orelse unreachable;
     try testing.expect(tmpfs_pos < bind_pos);
+
+    // 额外只读绑定（解释器目录）出现在 bwrap 参数里
+    const with_extra = try wrapArgvExtra(a, .bwrap, "/tmp/p", &argv, testing.io, &.{"/opt/node/bin"});
+    const joined2 = try std.mem.join(a, " ", with_extra);
+    try testing.expect(std.mem.indexOf(u8, joined2, "--ro-bind /opt/node/bin /opt/node/bin") != null);
 
     // sandbox-exec：SBPL 里 deny network + 允许插件目录
     const se = try wrapArgv(a, .sandbox_exec, "/tmp/p", &argv, testing.io);

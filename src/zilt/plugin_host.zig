@@ -334,9 +334,50 @@ fn sandboxSpawnArgv(
     argv: []const []const u8,
     io: Io,
 ) ![]const []const u8 {
-    if (kind == .bwrap or kind == .sandbox_exec)
-        return plugin_sandbox.wrapArgv(alloc, kind, plugin_root_abs, argv, io);
-    return argv;
+    if (kind != .bwrap and kind != .sandbox_exec) return argv;
+    // v0.8.4：Node 可能不在 /usr 下（GitHub runner: /opt/hostedtoolcache/node/…），
+    // bwrap 只绑了系统目录 + 插件目录，沙箱里 `execvp node` 会 ENOENT。
+    // 解析解释器真实路径，把它所在目录与其上一级（bin + lib 布局）只读绑进去。
+    var extra: [2][]const u8 = .{ "", "" };
+    var extra_len: usize = 0;
+    if (kind == .bwrap and argv.len > 0 and std.mem.indexOfScalar(u8, argv[0], '/') == null) {
+        if (resolveOnPath(alloc, argv[0])) |exe| {
+            if (std.fs.path.dirname(exe)) |dir| {
+                extra[extra_len] = dir;
+                extra_len += 1;
+                // 上一级（node 的 bin/lib 布局根）；顶层目录（/home、/opt）不绑，
+                // 否则会把整个家目录以只读方式重新暴露出来，违背私有 $HOME 的初衷。
+                if (std.fs.path.dirname(dir)) |parent| {
+                    if (pathDepth(parent) >= 2) {
+                        extra[extra_len] = parent;
+                        extra_len += 1;
+                    }
+                }
+            }
+        }
+    }
+    return plugin_sandbox.wrapArgvExtra(alloc, kind, plugin_root_abs, argv, io, extra[0..extra_len]);
+}
+
+/// 路径深度（"/a/b" = 2，"a" = 1）。
+fn pathDepth(path: []const u8) usize {
+    var n: usize = 0;
+    var it = std.mem.tokenizeAny(u8, path, "/\\");
+    while (it.next()) |_| n += 1;
+    return n;
+}
+
+/// 在 PATH 里找可执行文件（返回 alloc 持有、非 dirname 的绝对路径）。
+fn resolveOnPath(alloc: std.mem.Allocator, name: []const u8) ?[]const u8 {
+    const path_env = getEnvAlloc(alloc, "PATH") orelse return null;
+    defer alloc.free(path_env);
+    var it = std.mem.splitScalar(u8, path_env, ':');
+    while (it.next()) |dir| {
+        if (dir.len == 0) continue;
+        const candidate = std.fmt.allocPrint(alloc, "{s}/{s}", .{ dir, name }) catch return null;
+        if (Io.Dir.cwd().access(hostIo(), candidate, .{})) |_| return candidate else |_| alloc.free(candidate);
+    }
+    return null;
 }
 
 /// 子进程 PID（Windows 经 GetProcessId 转换；POSIX 的 Id 就是 pid）。
