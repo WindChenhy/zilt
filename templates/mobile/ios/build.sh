@@ -53,6 +53,12 @@ clang -isysroot "$SDK_PATH" -target "$CLANG_TARGET" -fobjc-arc -O2 \
 echo "==> 组装 .app"
 cp "$ROOT/ios/Info.plist" "$OUT/$APP_NAME.app/Info.plist"
 printf 'APPL????' > "$OUT/$APP_NAME.app/PkgInfo"
+# v0.9.4：隐私清单（App Store 2024-05 起要求随包分发）
+if [ -f "$ROOT/ios/PrivacyInfo.xcprivacy" ]; then
+  cp "$ROOT/ios/PrivacyInfo.xcprivacy" "$OUT/$APP_NAME.app/PrivacyInfo.xcprivacy"
+else
+  echo "   警告：缺少 ios/PrivacyInfo.xcprivacy（上架会被拒）"
+fi
 # Info.plist 模板里的 $(EXECUTABLE_NAME)/$(PRODUCT_NAME) 是 Xcode 变量；
 # 不走 Xcode 时必须落成字面量，否则 simctl 会报 "missing its bundle executable"（CI 实证）
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable ${APP_NAME}" "$OUT/$APP_NAME.app/Info.plist"

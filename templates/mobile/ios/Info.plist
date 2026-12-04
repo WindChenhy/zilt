@@ -45,5 +45,17 @@
 	<!-- 首版最低 iOS 15.0（DESIGN_v0.9-v0.10_mobile.md D-0.9-3） -->
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
+	<!-- v0.9.4：深链 scheme（`xcrun simctl openurl booted "zilt://app/…"`） -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>__APP_ID__</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>zilt</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

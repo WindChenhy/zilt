@@ -54,6 +54,7 @@ pub fn mainCmd(args: []const []const u8) !u8 {
     const sub = if (args.len > 0) args[0] else "help";
     if (std.mem.eql(u8, sub, "init")) return runInit(args[1..]);
     if (std.mem.eql(u8, sub, "doctor")) return runDoctor(args[1..]);
+    if (std.mem.eql(u8, sub, "build")) return runBuild(args[1..]);
     if (std.mem.eql(u8, sub, "help") or std.mem.eql(u8, sub, "--help") or std.mem.eql(u8, sub, "-h")) {
         printHelp();
         return 0;
@@ -69,13 +70,77 @@ fn printHelp() void {
         \\
         \\用法:
         \\  zilt mobile init --platform ios [-d 目录] [-n 应用名] [--force]
+        \\  zilt mobile build --platform ios [--release] [--arch arm64|x86_64]
         \\  zilt mobile doctor [--platform ios|android]
         \\
         \\说明:
-        \\  init   在现有 Zilt 项目里生成 ios/ 壳工程（Info.plist / main.m / build.sh / project.yml）
+        \\  init   在现有 Zilt 项目里生成 ios/ 壳工程（Info.plist / main.m / build.sh /
+        \\         PrivacyInfo.xcprivacy / project.yml）
+        \\  build  包一层 ios/build.sh：默认模拟器；--release 走 device（未签名，需自行 codesign）
         \\  doctor 检查本机工具链（iOS 需要 macOS + Xcode）
         \\
     , .{});
+}
+
+/// `zilt mobile build`：包装 `ios/build.sh`（设计 §6.1）。
+fn runBuild(raw_args: []const []const u8) !u8 {
+    var platform: []const u8 = "ios";
+    var release = false;
+    var arch: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < raw_args.len) : (i += 1) {
+        const a = raw_args[i];
+        if (std.mem.eql(u8, a, "--platform") or std.mem.eql(u8, a, "-p")) {
+            i += 1;
+            if (i >= raw_args.len) return usageErr("--platform 需要参数");
+            platform = raw_args[i];
+        } else if (std.mem.eql(u8, a, "--release")) {
+            release = true;
+        } else if (std.mem.eql(u8, a, "--arch")) {
+            i += 1;
+            if (i >= raw_args.len) return usageErr("--arch 需要参数");
+            arch = raw_args[i];
+        } else if (std.mem.startsWith(u8, a, "-")) {
+            return usageErr(a);
+        }
+    }
+    if (!std.mem.eql(u8, platform, "ios")) {
+        print("zilt mobile build: 首版只支持 --platform ios（Android 在 v0.10）\n", .{});
+        return 2;
+    }
+    if (Io.Dir.cwd().access(toolIo(), "ios/build.sh", .{})) |_| {} else |_| {
+        print("zilt mobile build: 找不到 ios/build.sh（先运行 zilt mobile init --platform ios）\n", .{});
+        return 1;
+    }
+
+    const mode: []const u8 = if (release) "device" else "simulator";
+    var argv_buf: [4][]const u8 = undefined;
+    var n: usize = 0;
+    argv_buf[n] = "bash";
+    n += 1;
+    argv_buf[n] = "ios/build.sh";
+    n += 1;
+    argv_buf[n] = mode;
+    n += 1;
+    if (arch) |az| {
+        argv_buf[n] = az;
+        n += 1;
+    }
+    print("zilt mobile build: ios/build.sh {s}{s}\n", .{ mode, if (release) "（--release：真机，未签名）" else "" });
+    var child = std.process.spawn(toolIo(), .{
+        .argv = argv_buf[0..n],
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    }) catch |e| {
+        print("zilt mobile build: 启动失败 {s}\n", .{@errorName(e)});
+        return 1;
+    };
+    const term = child.wait(toolIo()) catch return 1;
+    return switch (term) {
+        .exited => |code| if (code == 0) 0 else code,
+        else => 1,
+    };
 }
 
 const InitOpts = struct {
@@ -128,7 +193,7 @@ fn runInit(raw_args: []const []const u8) !u8 {
     var skipped: usize = 0;
     const root = try templatesRoot(alloc);
     defer alloc.free(root);
-    const names = [_][]const u8{ "Info.plist", "main.m", "build.sh", "project.yml" };
+    const names = [_][]const u8{ "Info.plist", "main.m", "build.sh", "project.yml", "PrivacyInfo.xcprivacy" };
     for (names) |n| {
         const tpl_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, n });
         defer alloc.free(tpl_path);

@@ -2,7 +2,7 @@
 
 > 状态：**v0.9.0（iOS 工具链 + 首窗口主链，2026-12-04 发布）**。设计见
 > [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)。
-> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ✅ · 0.9.3 ✅（部分）· 0.9.4 ⏳ · 0.10.x 未开始。
+> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ✅ · 0.9.3 ✅（部分）· 0.9.4 ✅（分发 + 深链）· 0.10.x 未开始。
 >
 > 0.9.0 的模拟器实测（CI 断言 + 截图）：`didFinishLaunching` → `window created 402x874`
 > → `webview created` → `loading zilt://app/index.html` → `[assets] /index.html -> 200
@@ -109,9 +109,10 @@ window.webkit.messageHandlers.zilt.postMessage({ zilt:1, kind:"event",
 |---|---|---|
 | 剪贴板读写 | ✅ | `UIPasteboard`（text），经 `clipboard_read_data_fn` / `clipboard_write_data_fn` |
 | 设备/系统信息 | ✅ | `UIDevice` + `UIScreen`（`window.zilt.system.info('os'|'monitors'|'all')`）|
-| 本地通知 | ⏳ | 0.9.4（需 UNUserNotificationCenter 授权流程）|
-| 分享面板 | ⏳ | 0.9.4（需要新增 `__zilt.share` 钩子）|
-| 文档/照片选择、深链、权限探针、触觉 | ⏳ | 0.9.4 |
+| 深链 | ✅ | `application:openURL:options:` → 日志 + `deepLink` 事件（`simctl openurl` 可断言）|
+| 本地通知 | ⏳ | 0.10（UNUserNotificationCenter 授权是 block API，与 Android 通知一起做）|
+| 分享面板 | ⏳ | 0.10（需要新增 `__zilt.share` 钩子，两端一起定义）|
+| 文档/照片选择、权限探针、触觉 | ⏳ | 0.10（与 Android 对等）|
 
 CI 断言：探针在页面里做一次剪贴板写读往返与 `system.info('os')`，后端打
 `[ios] clipboard=zilt-ios` 与 `[ios] sysinfo iOS <ver>`。
@@ -124,6 +125,13 @@ CI 断言：探针在页面里做一次剪贴板写读往返与 `system.info('os
 2. **只给 `NSURLResponse` 的 MIME 在 iOS 上不生效**：截图里页面被当成纯文本渲染（显示
    HTML 源码）。改用 `NSHTTPURLResponse initWithURL:statusCode:HTTPVersion:headerFields:`
    并显式带 `Content-Type` / `Content-Length` 后正常。
+
+## 4.5 分发（v0.9.4）
+
+`zilt mobile build --platform ios [--release]` 包一层 `ios/build.sh`；包内固定包含
+`PrivacyInfo.xcprivacy`（Required Reason API 声明见
+[MOBILE_DISTRIBUTION.md](MOBILE_DISTRIBUTION.md)）。真机签名 / TestFlight / App Store
+提交需证书，按该文档的清单人工执行；CI 只验证模拟器 + 未签名路径 + 深链。
 
 ## 5. 已知差异与注意
 

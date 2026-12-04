@@ -98,6 +98,8 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "applicationDidBecomeActive:", .imp = imp(&onBecomeActive), .types = "v@:@" },
                 .{ .name = "applicationWillResignActive:", .imp = imp(&onResignActive), .types = "v@:@" },
                 .{ .name = "applicationDidReceiveMemoryWarning:", .imp = imp(&onMemoryWarning), .types = "v@:@" },
+                // v0.9.4：深链（Info.plist 里 CFBundleURLTypes 注册 zilt）
+                .{ .name = "application:openURL:options:", .imp = imp(&onOpenUrl), .types = "c@:@@@" },
             });
             _ = objc.defineSubclass("ZiltViewController", "UIViewController", &.{}, &.{
                 .{ .name = "viewDidLoad", .imp = imp(&onViewDidLoad), .types = "v@:" },
@@ -200,6 +202,25 @@ fn Backend(comptime config: Config) type {
             const tc = msg0(Id, self, "traitCollection");
             const style: c_long = msg0(c_long, tc, "userInterfaceStyle");
             ilog("[ios] trait dark={s} (style={d})", .{ boolStr(style == 2), style });
+        }
+
+        // ------------------------------------------------------------------
+        // v0.9.4：深链（`xcrun simctl openurl booted "zilt://app/..."`）
+        // ------------------------------------------------------------------
+        fn onOpenUrl(_: Id, _: Sel, _: Id, url: Id, _: Id) callconv(.c) bool {
+            const cstr = objc.msgSend(*const fn (Id, Sel) callconv(.c) [*:0]const u8)(
+                msg0(Id, url, "absoluteString"),
+                objc.sel("UTF8String"),
+            );
+            const abs = std.mem.span(cstr);
+            ilog("[ios] deeplink {s}", .{abs});
+            // 转发给前端（与桌面 deepLink 事件同名同载荷）
+            var arena = std.heap.ArenaAllocator.init(inst.alloc);
+            defer arena.deinit();
+            const payload = std.fmt.allocPrint(arena.allocator(), "{{\"url\":\"{s}\"}}", .{abs}) catch return true;
+            const ev = ipc.encodeEvent(arena.allocator(), "deepLink", payload) catch return true;
+            deliver(ev);
+            return true;
         }
 
         // ------------------------------------------------------------------

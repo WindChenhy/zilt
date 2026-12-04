@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Zilt iOS 隐私清单（Privacy Manifest，v0.9.4）。
+  App Store 自 2024-05 起要求：二进制需带隐私清单 + 签名。
+  Zilt 框架本身不采集任何数据；下面声明的是**框架用到的 Required Reason API**：
+  - UserDefaults：窗口/设置持久化（NSPrivacyAccessedAPICategoryUserDefaults，CA92.1 应用自身数据）
+  - 文件时间戳：设置/日志落盘（NSPrivacyAccessedAPICategoryFileTimestamp，C617.1 应用容器内）
+  应用若额外用其它 reason API（如 SystemBootTime / DiskSpace），需自行在本文件追加。
+-->
+<plist version="1.0">
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
