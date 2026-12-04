@@ -130,6 +130,14 @@ jobs:
           wc -l ios-run.log
           tail -60 ios-run.log || true
 
+          echo "== 切到深色模式（v0.9.2：traitCollectionDidChange 断言）=="
+          xcrun simctl ui "$UDID" appearance dark || true
+          sleep 3
+          xcrun simctl spawn "$UDID" log show --last 40s --style compact \
+            --predicate 'processImagePath CONTAINS "ZiltApp"' > ios-dark.log 2>&1 || true
+          grep -a "trait dark=" ios-dark.log | tail -3 || true
+          xcrun simctl ui "$UDID" appearance light || true
+
           echo "== 崩溃报告 =="
           ls -t ~/Library/Logs/DiagnosticReports 2>/dev/null | head -5 || true
           latest=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1 || true)
@@ -147,7 +155,12 @@ jobs:
           # v0.9.1：runtime 注入 + JS→Zig→JS 往返 + DOM 标题
           grep -qF "[ios] ipc roundtrip greet=true" ios-run.log
           grep -qE "\[ios\] dom title=.+" ios-run.log
-          echo "iOS 启动链 + IPC 往返断言通过"
+          # v0.9.2：安全区 / 方向 / 明暗切换
+          grep -qE "\[ios\] safe area top=[0-9-]+ bottom=[0-9-]+" ios-run.log
+          grep -qE "\[ios\] orientation (portrait|landscape)" ios-run.log
+          grep -qE "\[ios\] trait dark=(true|false)" ios-run.log
+          grep -qF "[ios] trait dark=true" ios-dark.log
+          echo "iOS 启动链 + IPC 往返 + 生命周期/安全区/明暗断言通过"
 
       - name: Screenshot
         if: always()
@@ -165,5 +178,6 @@ jobs:
           name: ios-simulator-evidence
           path: |
             ios-run.log
+            ios-dark.log
             shot.png
           if-no-files-found: warn

@@ -2,7 +2,7 @@
 
 > 状态：**v0.9.0（iOS 工具链 + 首窗口主链，2026-12-04 发布）**。设计见
 > [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)。
-> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ⏳ · 0.9.3 ⏳ · 0.9.4 ⏳ · 0.10.x 未开始。
+> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ✅ · 0.9.3 ⏳ · 0.9.4 ⏳ · 0.10.x 未开始。
 >
 > 0.9.0 的模拟器实测（CI 断言 + 截图）：`didFinishLaunching` → `window created 402x874`
 > → `webview created` → `loading zilt://app/index.html` → `[assets] /index.html -> 200
@@ -93,7 +93,17 @@ window.webkit.messageHandlers.zilt.postMessage({ zilt:1, kind:"event",
 证明「runtime.js 注入成功 → invoke 到 Zig → Zig 回包 → JS Promise 拿到结果 → 事件再回 Zig」
 整条链是通的，不只是单向调用。
 
-## 4.2 两个 iOS 专属坑（0.9.0 实测）
+## 4.2 生命周期 / 安全区 / 明暗（v0.9.2）
+
+- WebView 现在铺在**安全区**内（`safeAreaInsets` 计算 frame，viewSafeAreaInsetsDidChange 与
+  viewWillTransitionToSize 时重排），日志 `[ios] safe area top=… bottom=… left=… right=…`。
+- 方向：旋转回调里打 `[ios] rotate to WxH`，启动时打 `[ios] orientation portrait|landscape`。
+- 明暗：`traitCollectionDidChange:` 打 `[ios] trait dark=true|false (style=…)`。
+- 前后台 / 内存警告：`[ios] lifecycle active|inactive|background|foreground` / `[ios] memory warning`。
+- CI：启动后 `xcrun simctl ui <udid> appearance dark`，再抓一段日志断言
+  `[ios] trait dark=true`，随后还原 light。
+
+## 4.3 两个 iOS 专属坑（0.9.0 实测）
 
 1. **`std.debug.print` 的 stderr 不进 unified log**：模拟器里 `log show` 只能看到 WebKit
    自己的 os_log。关键链路因此走 `NSLog`（`backend.zig::ilog`：`log.print` + `NSLog` 双写），

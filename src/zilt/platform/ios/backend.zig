@@ -82,9 +82,19 @@ fn Backend(comptime config: Config) type {
         fn registerClasses() void {
             _ = objc.defineSubclass("ZiltAppDelegate", "UIResponder", &.{"UIApplicationDelegate"}, &.{
                 .{ .name = "application:didFinishLaunchingWithOptions:", .imp = imp(&onDidFinishLaunching), .types = "c@:@@" },
+                // v0.9.2：前后台 / 内存警告
+                .{ .name = "applicationDidEnterBackground:", .imp = imp(&onEnterBackground), .types = "v@:@" },
+                .{ .name = "applicationWillEnterForeground:", .imp = imp(&onEnterForeground), .types = "v@:@" },
+                .{ .name = "applicationDidBecomeActive:", .imp = imp(&onBecomeActive), .types = "v@:@" },
+                .{ .name = "applicationWillResignActive:", .imp = imp(&onResignActive), .types = "v@:@" },
+                .{ .name = "applicationDidReceiveMemoryWarning:", .imp = imp(&onMemoryWarning), .types = "v@:@" },
             });
             _ = objc.defineSubclass("ZiltViewController", "UIViewController", &.{}, &.{
                 .{ .name = "viewDidLoad", .imp = imp(&onViewDidLoad), .types = "v@:" },
+                // v0.9.2：安全区 / 旋转 / 明暗
+                .{ .name = "viewSafeAreaInsetsDidChange", .imp = imp(&onSafeAreaChanged), .types = "v@:" },
+                .{ .name = "viewWillTransitionToSize:withTransitionCoordinator:", .imp = imp(&onTransition), .types = "v@:{CGSize=dd}@@" },
+                .{ .name = "traitCollectionDidChange:", .imp = imp(&onTraitChanged), .types = "v@:@@" },
             });
             _ = objc.defineClass("ZiltSchemeHandler", "WKURLSchemeHandler", &.{
                 .{ .name = "webView:startURLSchemeTask:", .imp = imp(&onStartTask), .types = "v@:@@" },
@@ -167,9 +177,81 @@ fn Backend(comptime config: Config) type {
             const req = msg1(Id, objc.cls("NSURLRequest"), "requestWithURL:", nsurl);
             _ = msg1(void, wv, "loadRequest:", req);
             ilog("[ios] loading {s}", .{url_str});
+            layoutWebview(self);
+            const ins = structMsg(Insets, view, "safeAreaInsets");
+            ilog("[ios] safe area top={d} bottom={d} left={d} right={d}", .{
+                @as(i64, @intFromFloat(ins.top)), @as(i64, @intFromFloat(ins.bottom)),
+                @as(i64, @intFromFloat(ins.left)), @as(i64, @intFromFloat(ins.right)),
+            });
+            ilog("[ios] orientation {s} ({d}x{d})", .{
+                if (bounds.size.width > bounds.size.height) "landscape" else "portrait",
+                @as(i64, @intFromFloat(bounds.size.width)), @as(i64, @intFromFloat(bounds.size.height)),
+            });
+            const tc = msg0(Id, self, "traitCollection");
+            const style: c_long = msg0(c_long, tc, "userInterfaceStyle");
+            ilog("[ios] trait dark={s} (style={d})", .{ boolStr(style == 2), style });
         }
 
-        fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
+        // ------------------------------------------------------------------
+        // v0.9.2：生命周期 / 安全区 / 旋转 / 明暗
+        // ------------------------------------------------------------------
+        fn onEnterBackground(_: Id, _: Sel, _: Id) callconv(.c) void {
+            ilog("[ios] lifecycle background", .{});
+        }
+        fn onEnterForeground(_: Id, _: Sel, _: Id) callconv(.c) void {
+            ilog("[ios] lifecycle foreground", .{});
+        }
+        fn onBecomeActive(_: Id, _: Sel, _: Id) callconv(.c) void {
+            ilog("[ios] lifecycle active", .{});
+        }
+        fn onResignActive(_: Id, _: Sel, _: Id) callconv(.c) void {
+            ilog("[ios] lifecycle inactive", .{});
+        }
+        fn onMemoryWarning(_: Id, _: Sel, _: Id) callconv(.c) void {
+            ilog("[ios] memory warning", .{});
+        }
+
+        fn onSafeAreaChanged(self: Id, _: Sel) callconv(.c) void {
+            layoutWebview(self);
+            const view = msg0(Id, self, "view");
+            const ins = structMsg(Insets, view, "safeAreaInsets");
+            ilog("[ios] safe area top={d} bottom={d} left={d} right={d}", .{
+                @as(i64, @intFromFloat(ins.top)), @as(i64, @intFromFloat(ins.bottom)),
+                @as(i64, @intFromFloat(ins.left)), @as(i64, @intFromFloat(ins.right)),
+            });
+        }
+
+        fn onTransition(self: Id, _: Sel, size: Size, _: Id) callconv(.c) void {
+            ilog("[ios] rotate to {d}x{d}", .{
+                @as(i64, @intFromFloat(size.width)), @as(i64, @intFromFloat(size.height)),
+            });
+            layoutWebview(self);
+        }
+
+        fn onTraitChanged(self: Id, _: Sel, prev: Id) callconv(.c) void {
+            _ = prev;
+            const tc = msg0(Id, self, "traitCollection");
+            const style: c_long = msg0(c_long, tc, "userInterfaceStyle");
+            ilog("[ios] trait dark={s} (style={d})", .{ boolStr(style == 2), style });
+        }
+
+        /// 把 WebView 铺到安全区内（刘海/Home Indicator 之外）。
+        fn layoutWebview(self: Id) void {
+            const wv = inst.webview orelse return;
+            const view = msg0(Id, self, "view");
+            const b = structMsg(Rect, view, "bounds");
+            const ins = structMsg(Insets, view, "safeAreaInsets");
+            const frame = Rect{
+                .origin = .{ .x = ins.left, .y = ins.top },
+                .size = .{
+                    .width = @max(0, b.size.width - ins.left - ins.right),
+                    .height = @max(0, b.size.height - ins.top - ins.bottom),
+                },
+            };
+            _ = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) void)(wv, objc.sel("setFrame:"), frame);
+        }
+
+fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
             inst.navigated = true;
             ilog("[ios] page loaded", .{});
             // v0.9.1：注入探针 → invoke greet → 事件回传 → 这里断言往返
@@ -377,6 +459,7 @@ const Sel = objc.Sel;
 const Point = extern struct { x: f64, y: f64 };
 const Size = extern struct { width: f64, height: f64 };
 const Rect = extern struct { origin: Point, size: Size };
+const Insets = extern struct { top: f64, left: f64, bottom: f64, right: f64 };
 
 fn msg0(comptime R: type, obj: Id, name: [*:0]const u8) R {
     return objc.msgSend(*const fn (Id, Sel) callconv(.c) R)(obj, objc.sel(name));
