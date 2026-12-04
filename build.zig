@@ -690,6 +690,9 @@ pub fn build(b: *std.Build) void {
                 },
             });
             const lib = b.addLibrary(.{ .linkage = .static, .name = "zilt", .root_module = mainm });
+            // 静态库默认**不带** compiler_rt：ld64 链接时会缺 __multf3/__netf2/roundf128
+            // 等 f128 builtins（CI 首跑实证）。显式打进去，Xcode/clang 侧就不用再管。
+            lib.bundle_compiler_rt = true;
             const install = b.addInstallArtifact(lib, .{
                 .dest_dir = .{ .override = .{ .custom = b.fmt("ios/{s}", .{v.name}) } },
                 .dest_sub_path = "libzilt.a",
