@@ -50,7 +50,12 @@ fn templatesRoot(a: std.mem.Allocator) ![]u8 {
     return a.dupe(u8, "templates/mobile/ios");
 }
 
-pub fn mainCmd(args: []const []const u8) !u8 {
+/// 父进程环境（Zig 0.17 的 spawn 在 environ_map = null 时**不继承**，必须显式传，
+/// 否则 `bash ios/build.sh` 里 `zig`/`xcrun` 都找不到——CI 实证 exit 127）。
+var g_env: ?*const std.process.Environ.Map = null;
+
+pub fn mainCmd(args: []const []const u8, env: *const std.process.Environ.Map) !u8 {
+    g_env = env;
     const sub = if (args.len > 0) args[0] else "help";
     if (std.mem.eql(u8, sub, "init")) return runInit(args[1..]);
     if (std.mem.eql(u8, sub, "doctor")) return runDoctor(args[1..]);
@@ -132,6 +137,7 @@ fn runBuild(raw_args: []const []const u8) !u8 {
         .stdin = .inherit,
         .stdout = .inherit,
         .stderr = .inherit,
+        .environ_map = g_env,
     }) catch |e| {
         print("zilt mobile build: 启动失败 {s}\n", .{@errorName(e)});
         return 1;
@@ -316,6 +322,7 @@ fn probe(argv: []const []const u8) bool {
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
+        .environ_map = g_env,
     }) catch return false;
     const term = child.wait(toolIo()) catch return false;
     return switch (term) {
