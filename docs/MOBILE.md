@@ -2,7 +2,7 @@
 
 > 状态：**v0.9.0（iOS 工具链 + 首窗口主链，2026-12-04 发布）**。设计见
 > [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)。
-> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ✅ · 0.9.3 ⏳ · 0.9.4 ⏳ · 0.10.x 未开始。
+> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ✅ · 0.9.3 ✅（部分）· 0.9.4 ⏳ · 0.10.x 未开始。
 >
 > 0.9.0 的模拟器实测（CI 断言 + 截图）：`didFinishLaunching` → `window created 402x874`
 > → `webview created` → `loading zilt://app/index.html` → `[assets] /index.html -> 200
@@ -103,7 +103,20 @@ window.webkit.messageHandlers.zilt.postMessage({ zilt:1, kind:"event",
 - CI：启动后 `xcrun simctl ui <udid> appearance dark`，再抓一段日志断言
   `[ios] trait dark=true`，随后还原 light。
 
-## 4.3 两个 iOS 专属坑（0.9.0 实测）
+## 4.3 系统集成（v0.9.3）
+
+| 能力 | 状态 | 实现 |
+|---|---|---|
+| 剪贴板读写 | ✅ | `UIPasteboard`（text），经 `clipboard_read_data_fn` / `clipboard_write_data_fn` |
+| 设备/系统信息 | ✅ | `UIDevice` + `UIScreen`（`window.zilt.system.info('os'|'monitors'|'all')`）|
+| 本地通知 | ⏳ | 0.9.4（需 UNUserNotificationCenter 授权流程）|
+| 分享面板 | ⏳ | 0.9.4（需要新增 `__zilt.share` 钩子）|
+| 文档/照片选择、深链、权限探针、触觉 | ⏳ | 0.9.4 |
+
+CI 断言：探针在页面里做一次剪贴板写读往返与 `system.info('os')`，后端打
+`[ios] clipboard=zilt-ios` 与 `[ios] sysinfo iOS <ver>`。
+
+## 4.4 两个 iOS 专属坑（0.9.0 实测）
 
 1. **`std.debug.print` 的 stderr 不进 unified log**：模拟器里 `log show` 只能看到 WebKit
    自己的 os_log。关键链路因此走 `NSLog`（`backend.zig::ilog`：`log.print` + `NSLog` 双写），

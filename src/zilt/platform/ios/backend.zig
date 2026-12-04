@@ -20,6 +20,8 @@ const ipc = @import("../../ipc.zig");
 const asset_routes = @import("../../asset_routes.zig");
 const inflate = @import("../../inflate.zig");
 const builtin_cmds = @import("../../builtin.zig");
+const clipboard = @import("../../clipboard.zig");
+const system_api = @import("../../system_api.zig");
 const Config = @import("../../config.zig").Config;
 const objc = @import("../macos/objc.zig");
 
@@ -35,13 +37,21 @@ extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, 
 /// 与 macOS 的 `__zilt.macosProbe` 同构（只是 event 名和 greet 参数换成 ios）。
 const probe_js =
     \\(async () => {
-    \\  let greet = null, err = null;
+    \\  let greet = null, err = null, clip = null, info = null;
     \\  try { greet = await window.zilt.invoke("greet", { name: "ios" }); }
     \\  catch (e) { err = String(e); }
+    \\  try {
+    \\    await window.zilt.invoke("__zilt.clipboard", { action: "write", format: "text", text: "zilt-ios" });
+    \\    const r = await window.zilt.invoke("__zilt.clipboard", { action: "read", format: "text" });
+    \\    clip = r === null ? "null" : (r && (r.text || r.value)) || "empty";
+    \\  } catch (e) { clip = "ERR:" + String(e); }
+    \\  try { info = await window.zilt.invoke("__zilt.system", { action: "info", kind: "os" }); }
+    \\  catch (e) { info = null; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
-    \\             err: err, title: document.title, href: location.href}});
+    \\             err: err, title: document.title, href: location.href, clip: clip,
+    \\             osName: info && info.name || null, osVersion: info && info.version || null}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -400,6 +410,11 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
                             jsonField(ev.payload_json, "title"),
                             jsonField(ev.payload_json, "href"),
                         });
+                        ilog("[ios] clipboard={s}", .{jsonField(ev.payload_json, "clip")});
+                        ilog("[ios] sysinfo {s} {s}", .{
+                            jsonField(ev.payload_json, "osName"),
+                            jsonField(ev.payload_json, "osVersion"),
+                        });
                         ilog("[ios] probe payload {s}", .{ev.payload_json});
                         return;
                     }
@@ -419,6 +434,10 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
                 .window_id = 1,
                 .emit_fn = emitEntry,
                 .quit_fn = quitEntry,
+                // v0.9.3：剪贴板（UIPasteboard）与设备信息
+                .clipboard_read_data_fn = clipReadData,
+                .clipboard_write_data_fn = clipWriteData,
+                .system_fn = systemEntry,
             };
         }
 
@@ -429,6 +448,62 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
         fn quitEntry(_: *anyopaque, code: u8) void {
             ilog("[ios] quit requested code={d}", .{code});
             std.process.exit(code);
+        }
+
+        // ------------------------------------------------------------------
+        // v0.9.3：系统集成（剪贴板 / 设备信息）
+        // ------------------------------------------------------------------
+        fn clipReadData(_: *anyopaque, _: u32, alloc: std.mem.Allocator, format: clipboard.Format) anyerror!?clipboard.Data {
+            if (format != .text) return null;
+            const pb = msg0(Id, objc.cls("UIPasteboard"), "generalPasteboard");
+            const s = msg0(?Id, pb, "string") orelse return null;
+            const text = try nsToUtf8(alloc, s);
+            return clipboard.Data{ .text = text };
+        }
+
+        fn clipWriteData(_: *anyopaque, _: u32, data: clipboard.Data) anyerror!void {
+            switch (data) {
+                .text => |t| {
+                    const pb = msg0(Id, objc.cls("UIPasteboard"), "generalPasteboard");
+                    _ = msg1(void, pb, "setString:", objc.nsString(t.ptr, t.len));
+                },
+                else => return error.ClipboardWriteFailed,
+            }
+        }
+
+        fn systemEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
+            switch (req) {
+                .info => |kind| return system_api.Result{ .json = try infoJson(alloc, kind) },
+                else => return error.SystemNotAvailable,
+            }
+        }
+
+        /// 设备/系统信息（`window.zilt.system.info('os'|'monitors'|'all')`）。
+        fn infoJson(alloc: std.mem.Allocator, kind: system_api.InfoKind) ![]u8 {
+            const dev = msg0(Id, objc.cls("UIDevice"), "currentDevice");
+            const name_ptr = try nsToUtf8(alloc, msg0(Id, dev, "systemName"));
+            defer alloc.free(name_ptr);
+            const ver_ptr = try nsToUtf8(alloc, msg0(Id, dev, "systemVersion"));
+            defer alloc.free(ver_ptr);
+            const model_ptr = try nsToUtf8(alloc, msg0(Id, dev, "model"));
+            defer alloc.free(model_ptr);
+            const screen = msg0(Id, objc.cls("UIScreen"), "mainScreen");
+            const bounds = structMsg(Rect, screen, "bounds");
+            const w: u32 = @intFromFloat(bounds.size.width);
+            const h: u32 = @intFromFloat(bounds.size.height);
+            const os_json = try std.fmt.allocPrint(alloc,
+                "{{\"name\":\"{s}\",\"version\":\"{s}\",\"arch\":\"arm64\",\"device\":\"{s}\",\"mobile\":true}}",
+                .{ name_ptr, ver_ptr, model_ptr });
+            defer alloc.free(os_json);
+            const monitors_json = try std.fmt.allocPrint(alloc,
+                "[{{\"index\":0,\"primary\":true,\"width\":{d},\"height\":{d},\"scale\":1}}]", .{ w, h });
+            defer alloc.free(monitors_json);
+            return switch (kind) {
+                .os => alloc.dupe(u8, os_json),
+                .monitors => alloc.dupe(u8, monitors_json),
+                .gpu => alloc.dupe(u8, "[]"),
+                .all => std.fmt.allocPrint(alloc, "{{\"os\":{s},\"monitors\":{s}}}", .{ os_json, monitors_json }),
+            };
         }
 
         fn reject(id: u64, name: []const u8) void {
@@ -494,6 +569,12 @@ fn ilog(comptime fmt: []const u8, args: anytype) void {
     const msg = std.fmt.bufPrint(&buf, fmt ++ "\n", args) catch return;
     std.debug.print("{s}", .{msg});
     NSLog(objc.nsString(msg.ptr, msg.len));
+}
+
+/// NSString → allocator 持有的 UTF-8 切片。
+fn nsToUtf8(alloc: std.mem.Allocator, s: Id) ![]u8 {
+    const cstr = objc.msgSend(*const fn (Id, Sel) callconv(.c) [*:0]const u8)(s, objc.sel("UTF8String"));
+    return alloc.dupe(u8, std.mem.span(cstr));
 }
 
 /// 从扁平 JSON 文本里取字符串字段（仅用于日志；不处理嵌套/转义以外的语法）。

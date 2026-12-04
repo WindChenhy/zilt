@@ -160,7 +160,10 @@ jobs:
           grep -qE "\[ios\] orientation (portrait|landscape)" ios-run.log
           grep -qE "\[ios\] trait dark=(true|false)" ios-run.log
           grep -qF "[ios] trait dark=true" ios-dark.log
-          echo "iOS 启动链 + IPC 往返 + 生命周期/安全区/明暗断言通过"
+          # v0.9.3：剪贴板往返 + 设备信息
+          grep -qF "[ios] clipboard=zilt-ios" ios-run.log
+          grep -qE "\[ios\] sysinfo iOS [0-9]" ios-run.log
+          echo "iOS 启动链 + IPC + UI + 系统集成断言通过"
 
       - name: Screenshot
         if: always()
