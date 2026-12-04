@@ -1,8 +1,13 @@
 # 移动端（iOS / Android）
 
-> 状态：**v0.9.0（iOS 工具链 + 首窗口主链）**。设计见
+> 状态：**v0.9.0（iOS 工具链 + 首窗口主链，2026-12-04 发布）**。设计见
 > [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)。
 > 切片进度：0.9.0 ✅ · 0.9.1 ⏳ · 0.9.2 ⏳ · 0.9.3 ⏳ · 0.9.4 ⏳ · 0.10.x 未开始。
+>
+> 0.9.0 的模拟器实测（CI 断言 + 截图）：`didFinishLaunching` → `window created 402x874`
+> → `webview created` → `loading zilt://app/index.html` → `[assets] /index.html -> 200
+> (text/html; charset=utf-8)` → `[assets] /styles.css`、`/app.js` 200 → `ipc invoke greet/add`
+> → `page loaded`；截图里 demo 前端的自检表格已渲染（桌面专属项按设计 FAIL/NotSupported）。
 
 ## 1. 首版边界（先看这里）
 
@@ -73,6 +78,15 @@ main.m → zilt_ios_start() → UIApplicationMain
 4. 截图与运行日志作为 artifact
 
 真机/TestFlight 需签名证书，由人工验收（CI 只做模拟器）。
+
+## 4.1 两个 iOS 专属坑（0.9.0 实测）
+
+1. **`std.debug.print` 的 stderr 不进 unified log**：模拟器里 `log show` 只能看到 WebKit
+   自己的 os_log。关键链路因此走 `NSLog`（`backend.zig::ilog`：`log.print` + `NSLog` 双写），
+   CI 的 `--predicate 'processImagePath CONTAINS "ZiltApp"'` 才捞得到 `[ios] …`。
+2. **只给 `NSURLResponse` 的 MIME 在 iOS 上不生效**：截图里页面被当成纯文本渲染（显示
+   HTML 源码）。改用 `NSHTTPURLResponse initWithURL:statusCode:HTTPVersion:headerFields:`
+   并显式带 `Content-Type` / `Content-Length` 后正常。
 
 ## 5. 已知差异与注意
 
