@@ -99,7 +99,7 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "applicationWillResignActive:", .imp = imp(&onResignActive), .types = "v@:@" },
                 .{ .name = "applicationDidReceiveMemoryWarning:", .imp = imp(&onMemoryWarning), .types = "v@:@" },
                 // v0.9.4：深链（Info.plist 里 CFBundleURLTypes 注册 zilt）
-                .{ .name = "application:openURL:options:", .imp = imp(&onOpenUrl), .types = "c@:@@@" },
+                .{ .name = "application:openURL:options:", .imp = imp(&onOpenUrl), .types = "c@:@@" },
             });
             _ = objc.defineSubclass("ZiltViewController", "UIViewController", &.{}, &.{
                 .{ .name = "viewDidLoad", .imp = imp(&onViewDidLoad), .types = "v@:" },
