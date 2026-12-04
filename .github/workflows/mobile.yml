@@ -72,30 +72,53 @@ jobs:
           chmod +x ios/build.sh
           bash ios/build.sh simulator arm64
 
-      - name: Boot simulator + install + launch
-        id: run
+      - name: Pick simulator
+        id: pick
         run: |
           set -euo pipefail
-          # 取第一个可用 iPhone 模拟器的 UDID（"    iPhone 16 (UDID) (Shutdown)" 形态）
+          xcrun simctl list devices available | head -40
           UDID=$(xcrun simctl list devices available \
             | grep -m1 -E "^ +iPhone .*\(" \
             | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
           if [ -z "$UDID" ] || [ ${#UDID} -lt 32 ]; then
-            echo "::error::没有可用的 iPhone 模拟器（xcrun simctl list devices available）"
-            xcrun simctl list devices available | head -30
+            echo "::error::没有可用的 iPhone 模拟器"
             exit 1
           fi
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          echo "device=$UDID"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
+          echo "pick udid=$UDID"
+
+      - name: Boot simulator
+        timeout-minutes: 8
+        run: |
+          set -uo pipefail
+          UDID="${{ steps.pick.outputs.udid }}"
+          # 已启动时 boot 会报 "current state: Booted"，不算错误
+          xcrun simctl boot "$UDID" 2>&1 || true
+          # bootstatus -b 在没有虚拟化的 runner 上会一直等——必须自己限时
+          for i in $(seq 1 24); do
+            state=$(xcrun simctl list devices | grep "$UDID" | sed -E 's/.*\((Booted|Shutdown|Booting)\).*/\1/')
+            echo "[$i] state=$state"
+            [ "$state" = "Booted" ] && exit 0
+            sleep 5
+          done
+          echo "::error::模拟器 120s 内未进入 Booted"
+          exit 1
+
+      - name: Install + launch
+        timeout-minutes: 5
+        run: |
+          set -uo pipefail
+          UDID="${{ steps.pick.outputs.udid }}"
           APP="build/ios-simulator-arm64/ZiltApp.app"
+          # arm64 模拟器要求至少有 ad-hoc 签名
+          codesign --force --sign - --timestamp=none "$APP" || echo "codesign 失败（继续尝试安装）"
+          codesign -dv "$APP" 2>&1 | head -5 || true
           xcrun simctl install "$UDID" "$APP"
           BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
           echo "bundle=$BID"
-          # --console-pty 把应用 stdout/stderr 接到这里；15s 足够走完启动链
           set +e
-          timeout 25 xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BID" > ios-run.log 2>&1
+          # --console-pty 把应用 stdout/stderr 接到这里；20s 足够走完启动链
+          timeout 20 xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BID" > ios-run.log 2>&1
           code=$?
           set -e
           echo "launch exit=$code（124=超时终止，符合预期）"
@@ -116,7 +139,7 @@ jobs:
         if: always()
         continue-on-error: true
         run: |
-          UDID="${{ steps.run.outputs.udid }}"
+          UDID="${{ steps.pick.outputs.udid }}"
           [ -n "$UDID" ] || exit 0
           xcrun simctl io "$UDID" screenshot shot.png || true
           ls -la shot.png 2>/dev/null || true
