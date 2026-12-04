@@ -110,9 +110,9 @@ jobs:
           set -uo pipefail
           UDID="${{ steps.pick.outputs.udid }}"
           APP="build/ios-simulator-arm64/ZiltApp.app"
-          # arm64 模拟器要求至少有 ad-hoc 签名
-          codesign --force --sign - --timestamp=none "$APP" || echo "codesign 失败（继续尝试安装）"
+          # 签名与 Info.plist 固化都在 build.sh 里完成（ad-hoc）；这里只取证
           codesign -dv "$APP" 2>&1 | head -5 || true
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist"
           xcrun simctl install "$UDID" "$APP"
           BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
           echo "bundle=$BID"

@@ -53,7 +53,17 @@ clang -isysroot "$SDK_PATH" -target "$CLANG_TARGET" -fobjc-arc -O2 \
 echo "==> 组装 .app"
 cp "$ROOT/ios/Info.plist" "$OUT/$APP_NAME.app/Info.plist"
 printf 'APPL????' > "$OUT/$APP_NAME.app/PkgInfo"
-if [ "$MODE" = "device" ]; then
+# Info.plist 模板里的 $(EXECUTABLE_NAME)/$(PRODUCT_NAME) 是 Xcode 变量；
+# 不走 Xcode 时必须落成字面量，否则 simctl 会报 "missing its bundle executable"（CI 实证）
+/usr/libexec/PlistBuddy -c "Set :CFBundleExecutable ${APP_NAME}" "$OUT/$APP_NAME.app/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleName ${APP_NAME}" "$OUT/$APP_NAME.app/Info.plist"
+/usr/libexec/PlistBuddy -c "Delete :CFBundleDevelopmentRegion" "$OUT/$APP_NAME.app/Info.plist" 2>/dev/null || true
+
+if [ "$MODE" = "simulator" ]; then
+  # arm64 模拟器要求至少有 ad-hoc 签名（Xcode 也是这么做的）
+  codesign --force --sign - --timestamp=none "$OUT/$APP_NAME.app"
+  codesign -dv "$OUT/$APP_NAME.app" 2>&1 | head -4 || true
+else
   echo "   真机产物未签名：codesign -f -s '<identity>' $OUT/$APP_NAME.app"
 fi
 
