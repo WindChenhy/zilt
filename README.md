@@ -6,7 +6,7 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.8.5（2026-12-03 发布，tag `v0.8.5`）** —— 插件平台 v2：manifest
+**当前状态：v0.8.5（2026-12-04 发布，tag `v0.8.5` → `7023ee9`）** —— 插件平台 v2：manifest
 `contributes.menus/settings` + 三平台原生菜单、设置存储与反向 `zilt/settings`、
 registry v1/v2 兼容与离线 `plugin publish`、递归发现与四个官方 Node 插件
 （`github` / `llm` / `rss` / `backup`）、生成式 [PLUGIN_API.md](docs/PLUGIN_API.md)

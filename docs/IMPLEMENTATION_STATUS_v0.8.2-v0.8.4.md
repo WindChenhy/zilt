@@ -2,7 +2,7 @@
 
 > 状态日期：2026-12-03
 > 起点版本：v0.8.1（基线提交 `357f870da483b2c01299c66b869034ccd5e8e52d`）
-> 发布版本：v0.8.5（tag `v0.8.5`；v0.8.4 → `a038eaa` 的补丁）
+> 发布版本：v0.8.5（tag `v0.8.5` → `7023ee9`；v0.8.4 → `a038eaa` 的补丁）
 > 发布边界：**已提交、已 push、已打 tag、Release 由 tag CI 的 `Sign & Release` job 发布**。
 
 ## 1. 结论摘要
@@ -113,6 +113,13 @@ v0.8.4 发布后，一次 docs-only 提交的 GTK3 job 又抓到一个**真实�
 （`project.zig` / `build.zig.zon` / `create-zilt-app` 三处同步，绑定与
 `PLUGIN_API.md` 重新生成）。
 
+同一轮 tag CI 又抓到第二个抖动：GTK3 上 `demo.settingsSet` **间歇性 CallTimeout
+（正好 10s）**。`settings_lock` 的临界区覆盖 `settings.json` 的文件读写，而它是纯自旋锁
+——在 1–2 vCPU 的 runner 上会把持锁线程饿死（活锁）。Zig 0.17 已移除
+`std.Thread.Mutex`（只剩需要 `Io` 的 `std.Io.Mutex`），因此就地实现 `yieldLock`：
+短自旋 64 次后 `sched_yield` 让出。`settings_lock` 与每插件 `write_lock`
+（临界区同样是管道 I/O）一并换掉；纯内存临界区仍用 `spinLock`。
+
 ## 4. 验证状态
 
 ### 4.1 本地已验证（Windows，2026-12-03）
@@ -152,8 +159,16 @@ git diff --check                                exit 0
   Linux arm64 QEMU、Windows ARM64 交叉与原生、打包）**全绿**；
 - macOS 运行 `47145764614`（arm64 + x86_64：单测、插件 v2 检查、原生菜单/托盘冒烟、
   打包）**全绿**；
-- tag 运行 `47149966929` 复用同一提交，**全绿**并发布 Release **v0.8.4**（Latest）：
+- tag 运行 `47149966929` 复用同一提交，**全绿**并发布 Release **v0.8.4**：
   `Zilt-0.8.4-x64-setup.exe` + `Zilt-0.8.4-x64.zip`。
+
+v0.8.5 补丁（见 §3.5）的复核：
+
+- push CI `47339905542`（Windows / Linux GTK4 / GTK3 / arm64 QEMU / ARM64 交叉+原生 /
+  打包）与 macOS `47339905672` **全绿**；
+- tag `v0.8.5` 重推到 `7023ee9`（原 `3910fc9` 的 tag 运行在 GTK3 上红、未发 Release，
+  先取消再重打），tag CI `47343289891` **全绿**并发布 Release **v0.8.5**（Latest）：
+  `Zilt-0.8.5-x64-setup.exe` + `Zilt-0.8.5-x64.zip`。
 
 ### 4.3 约束与已知边界
 
