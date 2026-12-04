@@ -121,7 +121,7 @@ jobs:
           timeout 20 xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BID" > ios-run.log 2>&1
           code=$?
           set -e
-          echo "launch exit=$code（124=超时终止，符合预期）"
+          echo "launch exit=${code}（124=超时终止，符合预期）"
           cat ios-run.log || true
 
       - name: Assert logs

@@ -13,7 +13,7 @@ TARGET="${ZILT_MACOS_TARGET:-aarch64-macos}"
 BUILD_ONLY=0
 [ "${1:-}" = "--build-only" ] && BUILD_ONLY=1
 
-echo "== 交叉编译目标 $TARGET（宿主无法执行 Mach-O；运行/截图交给 CI）"
+echo "== 交叉编译目标 ${TARGET}（宿主无法执行 Mach-O；运行/截图交给 CI）"
 
 # 1) 应用与工具（可执行产物）——独立前缀，避免覆盖宿主的 zig-out
 OUT="${ZILT_MACOS_OUT:-.zilt-out/macos}"

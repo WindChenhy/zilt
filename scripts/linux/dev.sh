@@ -61,7 +61,7 @@ fi
 if [ -n "$DEV_URL" ] && [ "$DEV_URL" != "-" ]; then
   if [ "$PROXY_FLAG" = "1" ]; then
     export ZILT_DEV_PROXY="$DEV_URL"
-    log "ZILT_DEV_PROXY=$DEV_URL（反代模式：应用保持自身 origin）"
+    log "ZILT_DEV_PROXY=${DEV_URL}（反代模式：应用保持自身 origin）"
   else
     export ZILT_DEV_URL="$DEV_URL"
     log "ZILT_DEV_URL=$DEV_URL"

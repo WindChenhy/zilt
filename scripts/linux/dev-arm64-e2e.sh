@@ -26,7 +26,7 @@ run_body() {
   APP="$OUT/app.zilt.desktop"
   APPIMAGE=$(ls "$OUT"/*.AppImage 2>/dev/null | head -1)
 
-  [ -d "$APP" ] || { echo "MISSING_APPDIR=$APP（先跑 scripts/linux/build-arm64.sh）"; echo "ARM64_E2E=SKIP reason=no-appdir"; return 3; }
+  [ -d "$APP" ] || { echo "MISSING_APPDIR=${APP}（先跑 scripts/linux/build-arm64.sh）"; echo "ARM64_E2E=SKIP reason=no-appdir"; return 3; }
   if [ -n "$APPIMAGE" ]; then
     rm -rf "$OUT/squashfs-root"
     ( cd "$OUT" && "./$(basename "$APPIMAGE")" --appimage-extract >/dev/null 2>&1 ) || true

@@ -246,9 +246,9 @@ if [ -n "${APP_DATA:-}" ] && [ -f "$APP_DATA/plugins/state.json" ]; then
   # 上一段的 state.json 就是 auto 档产物（Config.plugin_sandbox 默认 auto）
   actual=$(sed -n 's/.*"sandboxMode":"\([^"]*\)".*/\1/p' "$APP_DATA/plugins/state.json" | head -1)
   if [ "$actual" = "$expect_mode" ] || { [ "$expect_mode" = "cooperative" ] && [ "$actual" = "cooperative" ]; }; then
-    ok "sandboxMode=$actual（期望 $expect_mode）"
+    ok "sandboxMode=${actual}（期望 ${expect_mode}）"
   else
-    bad "sandboxMode=$actual（期望 $expect_mode）"
+    bad "sandboxMode=${actual}（期望 ${expect_mode}）"
   fi
 else
   echo "  SKIP 无状态快照"
@@ -283,16 +283,16 @@ else
     ipc2() { curl -s -m 10 -X POST "http://127.0.0.1:$P2/zilt/ipc" -d "$1"; }
     # 首次调用启动插件，且 fs 写被策略拒绝
     r1=$(ipc2 '{"method":"demo.hostFs","args":{"op":"write","scope":"appData","path":"perm/a.txt","data_b64":"YWJj"}}')
-    echo "$r1" | grep -q 'ScopeDenied' && ok "policy=deny 拒绝未授权 fs" || bad "deny 未拒绝（$r1）"
+    echo "$r1" | grep -q 'ScopeDenied' && ok "policy=deny 拒绝未授权 fs" || bad "deny 未拒绝（${r1}）"
     # grant 后不再 ScopeDenied
     ipc2 '{"method":"__zilt.plugins","args":{"action":"permissions.grant","plugin":"demo","kind":"fs","pattern":"appData/**"}}' >/dev/null
     r2=$(ipc2 '{"method":"demo.hostFs","args":{"op":"write","scope":"appData","path":"perm/b.txt","data_b64":"YWJj"}}')
-    echo "$r2" | grep -q 'ScopeDenied' && bad "grant 后仍拒绝（$r2）" || ok "grant 后授权通过"
+    echo "$r2" | grep -q 'ScopeDenied' && bad "grant 后仍拒绝（${r2}）" || ok "grant 后授权通过"
     [ -f "$AD2/plugin-acl.json" ] && ok "plugin-acl.json 已落盘" || bad "ACL 文件缺失"
     # revoke 后再次拒绝
     ipc2 '{"method":"__zilt.plugins","args":{"action":"permissions.revoke","plugin":"demo","kind":"fs","pattern":"appData/**"}}' >/dev/null
     r3=$(ipc2 '{"method":"demo.hostFs","args":{"op":"write","scope":"appData","path":"perm/c.txt","data_b64":"YWJj"}}')
-    echo "$r3" | grep -q 'ScopeDenied' && ok "revoke 后重新拒绝" || bad "revoke 未生效（$r3）"
+    echo "$r3" | grep -q 'ScopeDenied' && ok "revoke 后重新拒绝" || bad "revoke 未生效（${r3}）"
     kill "$APP_PID" 2>/dev/null
     wait "$APP_PID" 2>/dev/null
     APP_PID=""
@@ -328,24 +328,24 @@ else
     ipc3() { curl -s -m 10 -X POST "http://127.0.0.1:$P3/zilt/ipc" -d "$1"; }
     # 默认值：schema + values（含多种类型）；读取不落盘
     r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"settings","name":"demo"}}')
-    echo "$r" | grep -q '"greeting": "hello"' && ok "settings 返回 schema 默认值" || bad "settings 默认值（$r）"
+    echo "$r" | grep -q '"greeting": "hello"' && ok "settings 返回 schema 默认值" || bad "settings 默认值（${r}）"
     echo "$r" | grep -q '"tags"' && echo "$r" | grep -q '"mode": "safe"' && ok "settings 覆盖 array/enum" || bad "settings 类型面"
     [ -f "$AD3/plugins/demo/settings.json" ] && bad "只读默认值不应落盘" || ok "默认值不落盘"
     # setSetting 持久化（前端约定 value 为 JSON 文本）
     r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"setSetting","name":"demo","key":"count","value":"7"}}')
-    echo "$r" | grep -q '^7$' && ok "setSetting 返回写入值" || bad "setSetting 返回（$r）"
+    echo "$r" | grep -q '^7$' && ok "setSetting 返回写入值" || bad "setSetting 返回（${r}）"
     [ -f "$AD3/plugins/demo/settings.json" ] && ok "settings.json 已落盘" || bad "settings.json 缺失"
     grep -q '"count": 7' "$AD3/plugins/demo/settings.json" && ok "settings.json 记录 count=7" || bad "settings.json 内容"
     # 未知键 / 类型错误
     r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"setSetting","name":"demo","key":"nope","value":"1"}}')
-    echo "$r" | grep -q 'UnknownSettingKey' && ok "未知键拒绝" || bad "未知键未拒绝（$r）"
+    echo "$r" | grep -q 'UnknownSettingKey' && ok "未知键拒绝" || bad "未知键未拒绝（${r}）"
     r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"setSetting","name":"demo","key":"count","value":"\"bad\""}}')
-    echo "$r" | grep -q 'InvalidSettingValue' && ok "类型错误拒绝" || bad "类型错误未拒绝（$r）"
+    echo "$r" | grep -q 'InvalidSettingValue' && ok "类型错误拒绝" || bad "类型错误未拒绝（${r}）"
     # 插件内反向 zilt/settings 回环
     r=$(ipc3 '{"method":"demo.settingsAll","args":{}}')
-    echo "$r" | grep -q '"settings"' && echo "$r" | grep -q '"count"' && ok "插件内 settingsAll 回环" || bad "settingsAll 回环（$r）"
+    echo "$r" | grep -q '"settings"' && echo "$r" | grep -q '"count"' && ok "插件内 settingsAll 回环" || bad "settingsAll 回环（${r}）"
     r=$(ipc3 '{"method":"demo.settingsSet","args":{"key":"count","value":9}}')
-    echo "$r" | grep -q '"value":9' && ok "插件内 settingsSet 回环" || bad "settingsSet 回环（$r）"
+    echo "$r" | grep -q '"value":9' && ok "插件内 settingsSet 回环" || bad "settingsSet 回环（${r}）"
     # 重启后持久化仍生效
     kill "$APP_PID" 2>/dev/null
     wait "$APP_PID" 2>/dev/null
@@ -361,7 +361,7 @@ else
       bad "设置段重启失败"
     else
       r=$(ipc3 '{"method":"__zilt.plugins","args":{"action":"settings","name":"demo"}}')
-      echo "$r" | grep -q '"count": 9' && ok "重启后读取持久值" || bad "重启后持久化（$r）"
+      echo "$r" | grep -q '"count": 9' && ok "重启后读取持久值" || bad "重启后持久化（${r}）"
       kill "$APP_PID" 2>/dev/null
       wait "$APP_PID" 2>/dev/null
       APP_PID=""
