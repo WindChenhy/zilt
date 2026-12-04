@@ -28,6 +28,24 @@ fn spinLock(cell: *std.atomic.Value(bool)) void {
 fn spinUnlock(cell: *std.atomic.Value(bool)) void {
     cell.store(false, .release);
 }
+
+/// 临界区里有文件/管道 I/O 时用的互斥：先短自旋，再 `sched_yield` 让出。
+/// 纯自旋在少核机器上会把持锁线程饿死（持锁者没机会跑完 = 活锁）。
+/// Zig 0.17 没有 std.Thread.Mutex（只剩需要 Io 的 std.Io.Mutex），故就地实现。
+fn yieldLock(cell: *std.atomic.Value(bool)) void {
+    var spins: u32 = 0;
+    while (cell.swap(true, .acq_rel)) {
+        spins += 1;
+        if (spins < 64) {
+            std.atomic.spinLoopHint();
+        } else {
+            std.Thread.yield() catch {};
+        }
+    }
+}
+fn yieldUnlock(cell: *std.atomic.Value(bool)) void {
+    cell.store(false, .release);
+}
 const plugin_manifest = @import("plugin_manifest.zig");
 const plugin_settings = @import("plugin_settings.zig");
 const fs_api = @import("fs_api.zig");
@@ -606,7 +624,10 @@ pub const Host = struct {
     acl_lock: std.atomic.Value(bool) = .init(false),
     pending_ids: std.atomic.Value(u32) = .init(1000),
     pending: [PENDING_MAX]PendingGrant = @splat(.{}),
-    /// v0.8.2：所有设置读/写（含反向 RPC worker）共用，避免读写丢失
+    /// v0.8.2：所有设置读/写（含反向 RPC worker）共用，避免读写丢失。
+    /// v0.8.5：必须是**会让出 CPU** 的锁——临界区里有 settings.json 的读写文件 I/O，
+    /// 纯自旋在 1–2 vCPU 的 CI runner 上会把持锁线程饿死（GTK3 上
+    /// `demo.settingsSet` 间歇性 CallTimeout，正好 10s）。
     settings_lock: std.atomic.Value(bool) = .init(false),
 
     /// 装载全部来源（只做 manifest 读取 + 校验 + deny，不 spawn）。
@@ -836,8 +857,8 @@ pub const Host = struct {
     /// v0.8.2：`window.zilt.plugins.settings(name)` —— schema + 合并默认值/持久值。
     pub fn settingsJson(self: *Host, alloc: std.mem.Allocator, name: []const u8) ![]u8 {
         const inst = try self.settingsInstance(name);
-        spinLock(&self.settings_lock);
-        defer spinUnlock(&self.settings_lock);
+        yieldLock(&self.settings_lock);
+        defer yieldUnlock(&self.settings_lock);
         const schema = inst.manifest.contributes.settings_schema orelse EMPTY_SETTINGS_SCHEMA;
         return plugin_settings.readSettings(alloc, self.opts.app_data_root, inst.manifest.name, schema, self.opts.settings_limits);
     }
@@ -845,8 +866,8 @@ pub const Host = struct {
     /// v0.8.2：`window.zilt.plugins.setSetting(name, key, value)`。
     pub fn setSettingJson(self: *Host, alloc: std.mem.Allocator, name: []const u8, key: []const u8, value_json: []const u8) ![]u8 {
         const inst = try self.settingsInstance(name);
-        spinLock(&self.settings_lock);
-        defer spinUnlock(&self.settings_lock);
+        yieldLock(&self.settings_lock);
+        defer yieldUnlock(&self.settings_lock);
         const schema = inst.manifest.contributes.settings_schema orelse EMPTY_SETTINGS_SCHEMA;
         return plugin_settings.setValue(alloc, self.opts.app_data_root, inst.manifest.name, schema, key, value_json, self.opts.settings_limits);
     }
@@ -1296,8 +1317,9 @@ pub const Host = struct {
     fn writeLine(self: *Host, inst: *Instance, line: []const u8) !void {
         _ = self;
         // 串行化：invoke 线程（tools/call）与 reader 线程（zilt/fs 回包）可能并发。
-        spinLock(&inst.write_lock);
-        defer spinUnlock(&inst.write_lock);
+        // 写管道是 I/O，临界区可能被调度出去——用会让出的锁，别把同插件其它线程拖成自旋
+        yieldLock(&inst.write_lock);
+        defer yieldUnlock(&inst.write_lock);
         // 每次写入独立 Threaded：GUI UI 线程上创建的共享实例写管道实测不落地
         // （headless 正常）；writeLine 频率低（握手 2 次 + 每命令 1 次），开销可接受
         var threaded: Io.Threaded = .init(std.heap.page_allocator, .{});
@@ -1671,8 +1693,8 @@ pub const Host = struct {
         }
         // v0.8.2：设置操作必须从读/校验/持久化到回包 stdin 写入全程串行。
         // 其它反向代理不获取该锁，避免无关 fs/http 请求互相阻塞。
-        if (kind == .settings) spinLock(&host.settings_lock);
-        defer if (kind == .settings) spinUnlock(&host.settings_lock);
+        if (kind == .settings) yieldLock(&host.settings_lock);
+        defer if (kind == .settings) yieldUnlock(&host.settings_lock);
         const resp = buildProxyResponseCtx(std.heap.page_allocator, .{
             .fs_scopes = inst.manifest.fs_scopes,
             .http_scopes = inst.manifest.http_scopes,

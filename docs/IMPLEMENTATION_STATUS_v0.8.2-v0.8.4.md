@@ -2,7 +2,7 @@
 
 > 状态日期：2026-12-03
 > 起点版本：v0.8.1（基线提交 `357f870da483b2c01299c66b869034ccd5e8e52d`）
-> 发布版本：v0.8.4（tag `v0.8.4` → `a038eaa`）
+> 发布版本：v0.8.5（tag `v0.8.5`；v0.8.4 → `a038eaa` 的补丁）
 > 发布边界：**已提交、已 push、已打 tag、Release 由 tag CI 的 `Sign & Release` job 发布**。
 
 ## 1. 结论摘要
@@ -100,6 +100,18 @@
 
 顺带修掉的发版一致性问题：`create-zilt-app` 的 package 版本仍停在 0.8.1，
 `check-templates` 门禁直接拦下（两处必须一起发版）。
+
+### 3.5 v0.8.5 补丁（2026-12-03）
+
+v0.8.4 发布后，一次 docs-only 提交的 GTK3 job 又抓到一个**真实崩溃**：插件菜单探针
+在插件刚好退出时调用 `host.invoke` → `writeLine` 对 `inst.child.?.stdin.?` 空解包 →
+主进程 `Abort (core dumped)`（exit 134）。也就是说：**任何插件在菜单命令执行期间挂掉，
+都会把整个应用带走**。
+
+修复：`writeLine` / `readerMain` / `stderrMain` 改为显式判空，返回
+`error.PluginNotRunning`；菜单 worker 只记录一条命令失败日志。版本升到 0.8.5
+（`project.zig` / `build.zig.zon` / `create-zilt-app` 三处同步，绑定与
+`PLUGIN_API.md` 重新生成）。
 
 ## 4. 验证状态
 
