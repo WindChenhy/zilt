@@ -634,6 +634,70 @@ pub fn build(b: *std.Build) void {
         _ = windowsOnlyStep(b, "e2e", "WebDriver E2E", target_os);
     }
 
+    // ---- v0.9.0：iOS 静态库（`libzilt.a`，device + 两种模拟器）----
+    // 关键点：**静态归档允许未解析符号**，所以不需要 Apple SDK 也能构建——
+    // Windows/Linux 上就能做「编译 + 归档」检查，真实链接/运行由 macOS CI（Xcode）承担。
+    // 每个 ABI 都要一套独立的模块图（Zig 的模块绑定 target，不能跨目标复用）。
+    {
+        const ios_step = b.step("mobile-ios-lib", "构建 iOS 静态库（device + simulator，无需 Xcode）");
+        const variants = [_]struct { name: []const u8, abi: []const u8 }{
+            .{ .name = "ios-arm64", .abi = "aarch64-ios" },
+            .{ .name = "ios-sim-arm64", .abi = "aarch64-ios-simulator" },
+            .{ .name = "ios-sim-x64", .abi = "x86_64-ios-simulator" },
+        };
+        const assets_rel = codegen.fsJoinRel(b.allocator, payload_dir, "assets.zig") catch unreachable;
+        for (variants) |v| {
+            const q = std.Target.Query.parse(.{ .arch_os_abi = v.abi }) catch @panic("bad ios target");
+            const ios_target = b.resolveTargetQuery(q);
+            const zm = b.addModule(b.fmt("zilt-{s}", .{v.name}), .{
+                .root_source_file = b.path("src/zilt/root.zig"),
+                .target = ios_target,
+                .optimize = optimize,
+                .imports = &.{std.Build.Module.Import{ .name = "app_meta_opts", .module = meta_opts }},
+            });
+            const fm = flavor_build.addFlavorModule(b, zm, resolved.merged, ios_target, optimize);
+            const am = b.createModule(.{
+                .root_source_file = b.path(assets_rel),
+                .target = ios_target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "zilt", .module = zm }},
+            });
+            const cfgm = b.createModule(.{
+                .root_source_file = b.path("src/app_config.zig"),
+                .target = ios_target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "zilt", .module = zm },
+                    .{ .name = "zilt_assets", .module = am },
+                    .{ .name = "flavor_gen", .module = fm },
+                },
+            });
+            const metam = b.createModule(.{
+                .root_source_file = b.path("src/app_meta.zig"),
+                .target = ios_target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "app_meta_opts", .module = meta_opts }},
+            });
+            const mainm = b.createModule(.{
+                .root_source_file = b.path("src/mobile_ios_main.zig"),
+                .target = ios_target,
+                .optimize = optimize,
+                .link_libc = true,
+                .imports = &.{
+                    .{ .name = "zilt", .module = zm },
+                    .{ .name = "app_config", .module = cfgm },
+                    .{ .name = "app_meta", .module = metam },
+                },
+            });
+            const lib = b.addLibrary(.{ .linkage = .static, .name = "zilt", .root_module = mainm });
+            const install = b.addInstallArtifact(lib, .{
+                .dest_dir = .{ .override = .{ .custom = b.fmt("ios/{s}", .{v.name}) } },
+                .dest_sub_path = "libzilt.a",
+            });
+            ios_step.dependOn(&install.step);
+        }
+    }
+
     // ---- v0.7.0：demo 插件（进程外插件回环冒烟用）----
     // 安装布局 zig-out/plugins/demo/{zilt-plugin.json, bin/demo-plugin(.exe)}——
     // 应用 Config.plugins 以 "zig-out/plugins/demo" 为来源装载。

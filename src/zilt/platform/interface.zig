@@ -96,6 +96,11 @@ pub const Capability = enum {
     tray_attach_window,
     // v0.3.6：二进制 IPC（WebView2 SharedBuffer；WebKitGTK 无对等 API）
     binary_ipc,
+    // v0.9.0：移动端标记（iOS/Android 共用；桌面清单不登记）。
+    // 其余移动能力标签（share/haptics/biometrics/safe_area/orientation/
+    // mobile_lifecycle）随对应切片实装时再加入——L8 契约要求枚举成员必须
+    // 出现在某个平台清单里，先加空标签会把它变成「声明了但没实现」。
+    mobile,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
@@ -152,6 +157,18 @@ pub const linux_target_capabilities = [_]Capability{
     // v0.3.2 平台差异：background_throttling / profile_settings（autofill/password）
     // v0.3.3 平台差异：tray_attach_window 已随 L6 实装（见上）
     // v0.3.6 平台差异：binary_ipc（WebView2 SharedBuffer 独占；Linux 走 base64 分块）
+};
+
+/// iOS 目标能力（v0.9.0 起：单窗口 + WKWebView 资产 + IPC 往返；系统集成逐切片补）。
+/// 只登记**已实装**项——与 macOS/Linux 清单同一条纪律（见 v0.4.0 L8 测试）。
+pub const ios_capabilities = [_]Capability{
+    .window,
+    .ipc_events,
+    // 资产经 WKURLSchemeHandler 的 zilt://app 服务（无本地端口）
+    .asset_server,
+    .capability_acl,
+    // 移动端标记：首版只支持首窗口，无插件/无 MCP/无 headless
+    .mobile,
 };
 
 /// macOS 目标能力（v0.4.4：窗口 + WKWebView 资产 + IPC 往返；其余分阶段补）。
@@ -243,6 +260,7 @@ test "v0.2.0: 能力矩阵自身合法（无重复、覆盖核心项）" {
     try check.unique(&windows_capabilities);
     try check.unique(&linux_target_capabilities);
     try check.unique(&macos_target_capabilities);
+    try check.unique(&ios_capabilities);
 
     // 核心项：两平台都必须有（Linux 目标集缺任一即说明规划漏项）
     const core = [_]Capability{ .window, .ipc_events, .asset_server, .capability_acl, .sql, .http, .single_instance };
@@ -274,7 +292,8 @@ test "v0.4.0 L8: 能力清单覆盖全部枚举成员（防漂移契约）" {
         const cap: Capability = @field(Capability, name);
         const in_win = check.contains(&windows_capabilities, cap);
         const in_linux = check.contains(&linux_target_capabilities, cap);
-        if (!in_win and !in_linux) {
+        const in_ios = check.contains(&ios_capabilities, cap);
+        if (!in_win and !in_linux and !in_ios) {
             std.debug.print("L8 drift: capability '{s}' implemented (enum member) but in NO platform list\n", .{name});
             return error.CapabilityListDrift;
         }

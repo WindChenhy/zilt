@@ -1,0 +1,132 @@
+# v0.9.0：iOS 模拟器冒烟（独立 workflow——不拖慢桌面三平台矩阵）
+#
+# 验收链（DESIGN_v0.9-v0.10_mobile.md §7）：
+#   zig build mobile-ios-lib → clang 链接 → .app 束 → 模拟器安装/启动 →
+#   日志断言（didFinishLaunching / webview / page loaded / 资产 200）+ 截图
+#
+# 与桌面 CI 分离：只有移动相关路径变更或打 tag 时触发。
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "src/zilt/platform/ios/**"
+      - "src/mobile_ios_main.zig"
+      - "src/zilt/platform/mod.zig"
+      - "src/zilt/platform/interface.zig"
+      - "src/zilt/root.zig"
+      - "src/zilt/asset_routes.zig"
+      - "src/zilt/ipc.zig"
+      - "src/app_config.zig"
+      - "src/commands.zig"
+      - "templates/mobile/**"
+      - "frontend/**"
+      - "build.zig"
+      - "build.zig.zon"
+      - ".github/workflows/mobile.yml"
+  pull_request:
+    paths:
+      - "src/zilt/platform/ios/**"
+      - "src/mobile_ios_main.zig"
+      - "templates/mobile/**"
+      - "build.zig"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-simulator:
+    name: Build / Run (iOS simulator)
+    runs-on: macos-15
+    timeout-minutes: 35
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          cache-key: ios-zig
+
+      - name: Show Xcode / SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+
+      - name: Build ios static lib (3 ABIs)
+        run: zig build mobile-ios-lib --summary all
+
+      - name: Build .app (simulator arm64)
+        run: |
+          set -euo pipefail
+          # CLI（zilt mobile init 需要 zig-out/bin/zilt）
+          zig build
+          rm -rf ios
+          ./zig-out/bin/zilt mobile init --platform ios -d . -n "Zilt Demo"
+          chmod +x ios/build.sh
+          bash ios/build.sh simulator arm64
+
+      - name: Boot simulator + install + launch
+        id: run
+        run: |
+          set -euo pipefail
+          # 取第一个可用 iPhone 模拟器的 UDID（"    iPhone 16 (UDID) (Shutdown)" 形态）
+          UDID=$(xcrun simctl list devices available \
+            | grep -m1 -E "^ +iPhone .*\(" \
+            | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
+          if [ -z "$UDID" ] || [ ${#UDID} -lt 32 ]; then
+            echo "::error::没有可用的 iPhone 模拟器（xcrun simctl list devices available）"
+            xcrun simctl list devices available | head -30
+            exit 1
+          fi
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "device=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          APP="build/ios-simulator-arm64/ZiltApp.app"
+          xcrun simctl install "$UDID" "$APP"
+          BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          echo "bundle=$BID"
+          # --console-pty 把应用 stdout/stderr 接到这里；15s 足够走完启动链
+          set +e
+          timeout 25 xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BID" > ios-run.log 2>&1
+          code=$?
+          set -e
+          echo "launch exit=$code（124=超时终止，符合预期）"
+          cat ios-run.log || true
+
+      - name: Assert logs
+        run: |
+          set -euo pipefail
+          grep -qF "[ios] didFinishLaunching" ios-run.log
+          grep -qF "[ios] window created" ios-run.log
+          grep -qF "[ios] webview created" ios-run.log
+          grep -qF "[ios] loading zilt://app/index.html" ios-run.log
+          grep -qF "[ios] page loaded" ios-run.log
+          grep -qE "\[assets\] /index.html -> 200" ios-run.log
+          echo "iOS 启动链断言通过"
+
+      - name: Screenshot
+        if: always()
+        continue-on-error: true
+        run: |
+          UDID="${{ steps.run.outputs.udid }}"
+          [ -n "$UDID" ] || exit 0
+          xcrun simctl io "$UDID" screenshot shot.png || true
+          ls -la shot.png 2>/dev/null || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-evidence
+          path: |
+            ios-run.log
+            shot.png
+          if-no-files-found: warn

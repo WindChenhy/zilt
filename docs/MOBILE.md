@@ -1,0 +1,83 @@
+# 移动端（iOS / Android）
+
+> 状态：**v0.9.0（iOS 工具链 + 首窗口主链）**。设计见
+> [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)。
+> 切片进度：0.9.0 ✅ · 0.9.1 ⏳ · 0.9.2 ⏳ · 0.9.3 ⏳ · 0.9.4 ⏳ · 0.10.x 未开始。
+
+## 1. 首版边界（先看这里）
+
+| 能力 | iOS | 说明 |
+|---|---|---|
+| 单窗口 + WKWebView | ✅ | `UIApplicationMain` + `UIViewController` |
+| 资产服务 `zilt://app/*` | ✅ | `WKURLSchemeHandler`，无本地端口 |
+| IPC / 事件 / capability ACL | ✅ | 与桌面同一份 `ipc.runtime_js` |
+| 多窗口 / 托盘 / 菜单 / 全局快捷键 | ❌ | `NotSupported`（移动端无此概念） |
+| 插件 / headless / MCP / server | ❌ | 无子进程/Node；WASM 插件候选 v0.11+ |
+| 应用内更新器 | ❌ | 走 App Store |
+| 分享 / 触觉 / 通知 / Keychain / 安全区 | ⏳ | 0.9.2–0.9.3 逐切片补 |
+
+## 2. 目录与构建
+
+```text
+src/zilt/platform/ios/backend.zig   iOS 后端（UIKit + WKWebView，单窗口）
+src/mobile_ios_main.zig             导出 zilt_ios_start()（持有应用 Config）
+templates/mobile/ios/               zilt mobile init 产出的壳工程模板
+  Info.plist · main.m · build.sh · project.yml
+```
+
+构建静态库（**不需要 Xcode**：静态归档允许未解析符号，Windows/Linux 也能做编译检查）：
+
+```bash
+zig build mobile-ios-lib
+# → zig-out/ios/ios-arm64/libzilt.a          （真机）
+#   zig-out/ios/ios-sim-arm64/libzilt.a      （Apple Silicon 模拟器）
+#   zig-out/ios/ios-sim-x64/libzilt.a        （Intel 模拟器）
+```
+
+生成壳工程 + 打包（**需要 macOS + Xcode**）：
+
+```bash
+./zig-out/bin/zilt mobile init --platform ios -d . -n "My App"
+./zig-out/bin/zilt mobile doctor            # 检查 xcodebuild/xcrun/simctl
+bash ios/build.sh simulator arm64           # → build/ios-simulator-arm64/ZiltApp.app
+xcrun simctl install booted build/ios-simulator-arm64/ZiltApp.app
+xcrun simctl launch --console-pty booted app.myapp
+```
+
+`ios/build.sh` 直接 `clang` 链接 `libzilt.a`，不依赖 `.xcodeproj`；需要 Xcode 调试器时
+用可选的 `ios/project.yml`（xcodegen）生成工程。
+
+## 3. 运行链路
+
+```text
+main.m → zilt_ios_start() → UIApplicationMain
+        → ZiltAppDelegate（运行时建类）
+        → UIWindow + ZiltViewController.viewDidLoad
+        → WKWebView(config: userContentController + URLSchemeHandler "zilt")
+        → load zilt://app/index.html
+        → 页面 window.webkit.messageHandlers.zilt.postMessage({...})  上行
+        → Zig 分发（builtin → 应用命令）
+        → evaluateJavaScript("window.__ziltDeliver({...})")            下行
+```
+
+日志前缀 `[ios]` / `[assets]` 是 CI 的断言来源（见 `.github/workflows/mobile.yml`）。
+
+## 4. CI
+
+独立 workflow `iOS`（macos-15），只在移动相关路径或 tag 时触发：
+
+1. `zig build mobile-ios-lib`（三 ABI）
+2. `zilt mobile init` → `ios/build.sh`
+3. 模拟器 install/launch，断言 `didFinishLaunching` / `webview created` /
+   `page loaded` / `[assets] /index.html -> 200`
+4. 截图与运行日志作为 artifact
+
+真机/TestFlight 需签名证书，由人工验收（CI 只做模拟器）。
+
+## 5. 已知差异与注意
+
+- **不是桌面全能力**：移动端 `Config` 里的菜单/热键/插件/更新器字段会被忽略，
+  相关 `window.zilt.*` 调用返回 `NotSupported`。
+- 资产 origin 是 `zilt://app`（CSP 按此生成）；Android 将是 `https://zilt.app`。
+- 首版只支持首窗口：iPad 多场景（UIScene）与 Android 多 Activity 留待后续。
+- 模拟器 ≠ 真机：安全区/键盘/旋转的实测清单在 0.9.2 补。

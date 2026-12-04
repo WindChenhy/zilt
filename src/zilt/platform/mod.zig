@@ -17,6 +17,8 @@ pub const Backend = switch (builtin.os.tag) {
     .linux => @import("linux/backend.zig"),
     // v0.4.4：macOS 骨架（NSApplication + NSWindow）；WebView/IPC 分阶段补
     .macos => @import("macos/backend.zig"),
+    // v0.9.0：iOS（UIKit + WKWebView，单窗口）
+    .ios => @import("ios/backend.zig"),
     else => @import("unsupported.zig"),
 };
 

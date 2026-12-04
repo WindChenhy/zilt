@@ -1,0 +1,362 @@
+//! v0.9.0：iOS 后端（UIKit + WKWebView，单窗口首版）。
+//!
+//! 与 macOS 共用传输约定（`DESIGN_v0.9-v0.10_mobile.md` §2.2）：
+//!   - 上行：`window.webkit.messageHandlers.zilt.postMessage({...})`
+//!   - 下行：`window.__ziltDeliver({...})`（`ipc.runtime_js` 原样注入，不改 runtime）
+//!   - 资产：`zilt://app/*`（WKURLSchemeHandler，无本地端口）
+//!
+//! 首版边界（能力矩阵见 `interface.zig::ios_capabilities`）：只支持首窗口；
+//! 多窗口/托盘/菜单/全局快捷键/任务栏 → NotSupported / no-op；插件、headless/MCP/
+//! server、更新器不在 iOS 上启用。WebKit 回调都在主线程到达，不需要跨线程队列。
+//!
+//! 入口：Xcode 侧 `main.swift` 调用本库导出的 `zilt_ios_start()`（见
+//! `src/mobile_ios_main.zig`，那里持有应用 `Config`）。
+
+const std = @import("std");
+const builtin = @import("builtin");
+
+const log = @import("../../log.zig");
+const ipc = @import("../../ipc.zig");
+const asset_routes = @import("../../asset_routes.zig");
+const inflate = @import("../../inflate.zig");
+const builtin_cmds = @import("../../builtin.zig");
+const Config = @import("../../config.zig").Config;
+const objc = @import("../macos/objc.zig");
+
+pub const platform_name = "ios";
+
+const scheme = "zilt";
+const scheme_host = "app";
+const entry_path = "/index.html";
+
+extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, delegate: ?Id) c_int;
+
+pub fn run(comptime config: Config) !void {
+    const App = Backend(config);
+    return App.main();
+}
+
+fn Backend(comptime config: Config) type {
+    return struct {
+        const Self = @This();
+
+        var inst: Self = .{};
+
+        alloc: std.mem.Allocator = std.heap.page_allocator,
+        window: ?Id = null,
+        webview: ?Id = null,
+        navigated: bool = false,
+        ipc_ok: bool = false,
+        assets: std.StringHashMapUnmanaged([]u8) = .empty,
+
+        fn main() !void {
+            inst = .{ .alloc = std.heap.page_allocator };
+            registerClasses();
+            log.print("[ios] starting (app_id={s}, assets={d})", .{ config.app_id, config.assets.len });
+            var argv: [2]?[*:0]u8 = .{ @constCast("zilt"), null };
+            _ = UIApplicationMain(1, @ptrCast(&argv), null, objc.nsStringZ("ZiltAppDelegate"));
+            return error.IosRunLoopExited;
+        }
+
+        // ------------------------------------------------------------------
+        // 运行时类（ObjC 运行时建类：不引入 ObjC 源文件/xcodeproj）
+        // ------------------------------------------------------------------
+        fn registerClasses() void {
+            _ = objc.defineSubclass("ZiltAppDelegate", "UIResponder", &.{"UIApplicationDelegate"}, &.{
+                .{ .name = "application:didFinishLaunchingWithOptions:", .imp = imp(&onDidFinishLaunching), .types = "c@:@@" },
+            });
+            _ = objc.defineSubclass("ZiltViewController", "UIViewController", &.{}, &.{
+                .{ .name = "viewDidLoad", .imp = imp(&onViewDidLoad), .types = "v@:" },
+            });
+            _ = objc.defineClass("ZiltSchemeHandler", "WKURLSchemeHandler", &.{
+                .{ .name = "webView:startURLSchemeTask:", .imp = imp(&onStartTask), .types = "v@:@@" },
+                .{ .name = "webView:stopURLSchemeTask:", .imp = imp(&onStopTask), .types = "v@:@@" },
+            });
+            _ = objc.defineClass("ZiltMessageHandler", "WKScriptMessageHandler", &.{
+                .{ .name = "userContentController:didReceiveScriptMessage:", .imp = imp(&onScriptMessage), .types = "v@:@@" },
+            });
+            _ = objc.defineClass("ZiltNavigationDelegate", "WKNavigationDelegate", &.{
+                .{ .name = "webView:didFinishNavigation:", .imp = imp(&onNavigateFinish), .types = "v@:@@" },
+            });
+        }
+
+        fn onDidFinishLaunching(_: Id, _: Sel, _: Id, _: ?Id) callconv(.c) bool {
+            log.print("[ios] didFinishLaunching", .{});
+            const screen = msg0(Id, objc.cls("UIScreen"), "mainScreen");
+            const bounds = structMsg(Rect, screen, "bounds");
+            const window = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) Id)(
+                msg0(Id, objc.cls("UIWindow"), "alloc"),
+                objc.sel("initWithFrame:"),
+                bounds,
+            );
+            const vc = msg0(Id, msg0(Id, objc.cls("ZiltViewController"), "alloc"), "init");
+            _ = msg1(void, window, "setRootViewController:", vc);
+            _ = msg0(void, window, "makeKeyAndVisible");
+            inst.window = window;
+            log.print("[ios] window created {d}x{d}", .{
+                @as(u32, @intFromFloat(bounds.size.width)),
+                @as(u32, @intFromFloat(bounds.size.height)),
+            });
+            return true;
+        }
+
+        fn onViewDidLoad(self: Id, _: Sel) callconv(.c) void {
+            const view = msg0(Id, self, "view");
+            const bounds = structMsg(Rect, view, "bounds");
+
+            const cfg = msg0(Id, msg0(Id, objc.cls("WKWebViewConfiguration"), "alloc"), "init");
+            const ucc = objc.allocInit(objc.cls("WKUserContentController"));
+
+            // runtime.js：与桌面完全同一份（transport 判定靠 window.webkit，iOS 天然满足）
+            const us = objc.msgSend(*const fn (Id, Sel, Id, c_long, bool) callconv(.c) Id)(
+                msg0(Id, objc.cls("WKUserScript"), "alloc"),
+                objc.sel("initWithSource:injectionTime:forMainFrameOnly:"),
+                objc.nsString(ipc.runtime_js.ptr, ipc.runtime_js.len),
+                0, // WKUserScriptInjectionTimeAtDocumentStart
+                false,
+            );
+            _ = msg1(void, ucc, "addUserScript:", us);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                ucc,
+                objc.sel("addScriptMessageHandler:name:"),
+                objc.allocInit(objc.cls("ZiltMessageHandler")),
+                objc.nsStringZ("zilt"),
+            );
+            _ = msg1(void, cfg, "setUserContentController:", ucc);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                cfg,
+                objc.sel("setURLSchemeHandler:forURLScheme:"),
+                objc.allocInit(objc.cls("ZiltSchemeHandler")),
+                objc.nsStringZ(scheme),
+            );
+
+            const wv = objc.msgSend(*const fn (Id, Sel, Rect, Id) callconv(.c) Id)(
+                msg0(Id, objc.cls("WKWebView"), "alloc"),
+                objc.sel("initWithFrame:configuration:"),
+                bounds,
+                cfg,
+            );
+            _ = msg1(void, wv, "setNavigationDelegate:", objc.allocInit(objc.cls("ZiltNavigationDelegate")));
+            // UIViewAutoresizingFlexibleWidth(2) | FlexibleHeight(16)
+            _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(wv, objc.sel("setAutoresizingMask:"), 18);
+            _ = msg1(void, view, "addSubview:", wv);
+            inst.webview = wv;
+            log.print("[ios] webview created", .{});
+
+            const url_str = std.fmt.allocPrint(inst.alloc, "{s}://{s}{s}", .{ scheme, scheme_host, entry_path }) catch return;
+            defer inst.alloc.free(url_str);
+            const nsurl = msg1(Id, objc.cls("NSURL"), "URLWithString:", objc.nsString(url_str.ptr, url_str.len));
+            const req = msg1(Id, objc.cls("NSURLRequest"), "requestWithURL:", nsurl);
+            _ = msg1(void, wv, "loadRequest:", req);
+            log.print("[ios] loading {s}", .{url_str});
+        }
+
+        fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
+            inst.navigated = true;
+            log.print("[ios] page loaded", .{});
+        }
+
+        // ------------------------------------------------------------------
+        // 资产（WKURLSchemeHandler）
+        // ------------------------------------------------------------------
+        fn onStartTask(_: Id, _: Sel, _: Id, task: Id) callconv(.c) void {
+            const req = msg0(Id, task, "request");
+            const url = msg0(Id, req, "URL");
+            const cstr = objc.msgSend(*const fn (Id, Sel) callconv(.c) [*:0]const u8)(
+                msg0(Id, url, "absoluteString"),
+                objc.sel("UTF8String"),
+            );
+            const raw_url = std.mem.span(cstr);
+            const raw_path = asset_routes.pathFromCustomScheme(raw_url, scheme) orelse entry_path;
+            const path = asset_routes.decodePath(inst.alloc, raw_path) catch {
+                respond(task, url, "text/plain; charset=utf-8", "bad request path");
+                return;
+            };
+            defer inst.alloc.free(path);
+
+            if (findAsset(path)) |body| {
+                log.print("[assets] {s} -> 200 ({s}) {d} bytes", .{ path, asset_routes.contentTypeOf(path), body.len });
+                respond(task, url, asset_routes.contentTypeOf(path), body);
+            } else {
+                log.print("[assets] {s} -> 404", .{path});
+                respond(task, url, "text/plain; charset=utf-8", "not found");
+            }
+        }
+
+        fn onStopTask(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {}
+
+        fn findAsset(path: []const u8) ?[]const u8 {
+            var cands = asset_routes.Candidates.init(inst.alloc, path, true) catch return null;
+            defer cands.deinit();
+            for (cands.paths) |maybe| {
+                const route = maybe orelse continue;
+                for (config.assets) |asset| {
+                    if (!std.mem.eql(u8, asset.path, route)) continue;
+                    return switch (asset.encoding) {
+                        .identity => asset.content,
+                        .gzip => decompress(route, asset.content) orelse continue,
+                    };
+                }
+            }
+            return null;
+        }
+
+        fn decompress(path: []const u8, gz: []const u8) ?[]const u8 {
+            if (inst.assets.get(path)) |raw| return raw;
+            const raw = inflate.gunzip(inst.alloc, gz) catch return null;
+            const key = inst.alloc.dupe(u8, path) catch {
+                inst.alloc.free(raw);
+                return null;
+            };
+            inst.assets.put(inst.alloc, key, raw) catch {
+                inst.alloc.free(key);
+                inst.alloc.free(raw);
+                return null;
+            };
+            return raw;
+        }
+
+        fn respond(task: Id, url: Id, mime: []const u8, body: []const u8) void {
+            const resp = objc.msgSend(*const fn (Id, Sel, Id, Id, c_long, ?Id) callconv(.c) Id)(
+                objc.allocInit(objc.cls("NSURLResponse")),
+                objc.sel("initWithURL:MIMEType:expectedContentLength:textEncodingName:"),
+                url,
+                objc.nsString(mime.ptr, mime.len),
+                @intCast(body.len),
+                @as(?Id, null),
+            );
+            _ = msg1(void, task, "didReceiveResponse:", resp);
+            _ = msg1(void, task, "didReceiveData:", objc.nsData(body.ptr, body.len));
+            _ = msg0(void, task, "didFinish");
+        }
+
+        // ------------------------------------------------------------------
+        // IPC
+        // ------------------------------------------------------------------
+        fn onScriptMessage(_: Id, _: Sel, _: Id, message: Id) callconv(.c) void {
+            const body = msg0(Id, message, "body");
+            const json = objc.jsonFromId(inst.alloc, body) orelse return;
+            defer inst.alloc.free(json);
+            handleRaw(json);
+        }
+
+        fn handleRaw(raw: []const u8) void {
+            var decoded = ipc.decode(inst.alloc, raw) catch return;
+            defer decoded.deinit();
+            switch (decoded.msg) {
+                .invoke => |inv| {
+                    log.print("[ios] ipc invoke {s} id={d}", .{ inv.method, inv.id });
+                    var arena = std.heap.ArenaAllocator.init(inst.alloc);
+                    defer arena.deinit();
+                    const ctx = context(arena.allocator());
+                    const result: []const u8 = blk: {
+                        if (builtin_cmds.dispatch(ctx, inv.method, inv.args_json)) |maybe| {
+                            if (maybe) |json| break :blk json;
+                        } else |err| {
+                            log.print("[ios] builtin {s} failed: {s}", .{ inv.method, @errorName(err) });
+                            reject(inv.id, @errorName(err));
+                            return;
+                        }
+                        break :blk ipc.dispatch(config.commands, ctx, inv.method, inv.args_json) catch |err| {
+                            log.print("[ios] invoke {s} failed: {s}", .{ inv.method, @errorName(err) });
+                            reject(inv.id, @errorName(err));
+                            return;
+                        };
+                    };
+                    const resp = ipc.encodeResolve(inst.alloc, inv.id, result) catch return;
+                    defer inst.alloc.free(resp);
+                    deliver(resp);
+                },
+                .event => |ev| {
+                    if (std.mem.eql(u8, ev.name, "__zilt.iosProbe")) {
+                        inst.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, ios!") != null;
+                        log.print("[ios] ipc roundtrip greet={s} {s}", .{ boolStr(inst.ipc_ok), ev.payload_json });
+                        return;
+                    }
+                    var arena = std.heap.ArenaAllocator.init(inst.alloc);
+                    defer arena.deinit();
+                    _ = ipc.dispatchEvent(config.events, context(arena.allocator()), ev.name, ev.payload_json);
+                },
+                .ignore => {},
+            }
+        }
+
+        fn context(alloc: std.mem.Allocator) ipc.Context {
+            return .{
+                .allocator = alloc,
+                .msg_allocator = inst.alloc,
+                .backend = @ptrCast(&inst),
+                .window_id = 1,
+                .emit_fn = emitEntry,
+                .quit_fn = quitEntry,
+            };
+        }
+
+        fn emitEntry(_: *anyopaque, _: u32, message_json: []const u8) void {
+            deliver(message_json);
+        }
+
+        fn quitEntry(_: *anyopaque, code: u8) void {
+            log.print("[ios] quit requested code={d}", .{code});
+            std.process.exit(code);
+        }
+
+        fn reject(id: u64, name: []const u8) void {
+            const resp = ipc.encodeReject(inst.alloc, id, name) catch return;
+            defer inst.alloc.free(resp);
+            deliver(resp);
+        }
+
+        fn deliver(json: []const u8) void {
+            const wv = inst.webview orelse return;
+            const script = std.fmt.allocPrint(inst.alloc, "window.__ziltDeliver({s})", .{json}) catch return;
+            defer inst.alloc.free(script);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                wv,
+                objc.sel("evaluateJavaScript:completionHandler:"),
+                objc.nsString(script.ptr, script.len),
+                @as(?Id, null),
+            );
+        }
+    };
+}
+
+// ---------------------------------------------------------------------------
+// ObjC 消息糖（按参数类型选签名）
+// ---------------------------------------------------------------------------
+const Id = objc.Id;
+const Sel = objc.Sel;
+const Point = extern struct { x: f64, y: f64 };
+const Size = extern struct { width: f64, height: f64 };
+const Rect = extern struct { origin: Point, size: Size };
+
+fn msg0(comptime R: type, obj: Id, name: [*:0]const u8) R {
+    return objc.msgSend(*const fn (Id, Sel) callconv(.c) R)(obj, objc.sel(name));
+}
+
+fn msg1(comptime R: type, obj: Id, name: [*:0]const u8, arg: anytype) R {
+    return switch (@TypeOf(arg)) {
+        Id, ?Id => objc.msgSend(*const fn (Id, Sel, @TypeOf(arg)) callconv(.c) R)(obj, objc.sel(name), arg),
+        bool => objc.msgSend(*const fn (Id, Sel, bool) callconv(.c) R)(obj, objc.sel(name), arg),
+        c_ulong => objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) R)(obj, objc.sel(name), arg),
+        c_long => objc.msgSend(*const fn (Id, Sel, c_long) callconv(.c) R)(obj, objc.sel(name), arg),
+        else => @compileError("msg1: unsupported arg type " ++ @typeName(@TypeOf(arg))),
+    };
+}
+
+fn structMsg(comptime T: type, obj: Id, name: [*:0]const u8) T {
+    if (builtin.cpu.arch == .x86_64) {
+        var out: T = undefined;
+        objc.msgSendStret(*const fn (*T, Id, Sel) callconv(.c) void)(&out, obj, objc.sel(name));
+        return out;
+    }
+    return objc.msgSend(*const fn (Id, Sel) callconv(.c) T)(obj, objc.sel(name));
+}
+
+fn imp(comptime f: anytype) *const anyopaque {
+    return @ptrCast(f);
+}
+
+fn boolStr(v: bool) []const u8 {
+    return if (v) "true" else "false";
+}

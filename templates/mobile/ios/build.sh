@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Zilt iOS 打包脚本（v0.9.0）——不依赖 Xcode 工程，CI 与本地都能跑。
+#
+#   ./ios/build.sh                # 模拟器（当前机器架构），产物 build/ZiltApp.app
+#   ./ios/build.sh simulator x86_64
+#   ./ios/build.sh device         # 真机（未签名，需自行 codesign）
+#
+# 依赖：Zig（仓库内）、macOS + Xcode Command Line Tools（clang / xcrun / simctl）。
+set -euo pipefail
+
+MODE="${1:-simulator}"
+ARCH="${2:-$(uname -m)}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_NAME="ZiltApp"
+OUT="$ROOT/build/ios-$MODE-$ARCH"
+
+case "$MODE" in
+  simulator)
+    SDK="iphonesimulator"
+    ZIG_ABI="$([ "$ARCH" = "x86_64" ] && echo x86_64-ios-simulator || echo aarch64-ios-simulator)"
+    ZIG_DIR="$ROOT/zig-out/ios/ios-sim-$([ "$ARCH" = "x86_64" ] && echo x64 || echo arm64)"
+    CLANG_TARGET="$ARCH-apple-ios15.0-simulator"
+    ;;
+  device)
+    SDK="iphoneos"
+    ZIG_ABI="aarch64-ios"
+    ZIG_DIR="$ROOT/zig-out/ios/ios-arm64"
+    CLANG_TARGET="arm64-apple-ios15.0"
+    ;;
+  *)
+    echo "用法: $0 [simulator|device] [arm64|x86_64]" >&2
+    exit 2
+    ;;
+esac
+
+command -v xcrun >/dev/null 2>&1 || { echo "需要 macOS + Xcode（xcrun 未找到）" >&2; exit 3; }
+SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
+
+echo "==> zig build mobile-ios-lib（$ZIG_ABI）"
+( cd "$ROOT" && zig build mobile-ios-lib )
+[ -f "$ZIG_DIR/libzilt.a" ] || { echo "缺少 $ZIG_DIR/libzilt.a" >&2; exit 1; }
+
+echo "==> 编译 launcher（$CLANG_TARGET）"
+rm -rf "$OUT"
+mkdir -p "$OUT/$APP_NAME.app"
+clang -isysroot "$SDK_PATH" -target "$CLANG_TARGET" -fobjc-arc -O2 \
+  -o "$OUT/$APP_NAME.app/$APP_NAME" \
+  "$ROOT/ios/main.m" \
+  "$ZIG_DIR/libzilt.a" \
+  -framework UIKit -framework WebKit -framework Foundation \
+  -framework CoreGraphics -framework Security -framework QuartzCore
+
+echo "==> 组装 .app"
+cp "$ROOT/ios/Info.plist" "$OUT/$APP_NAME.app/Info.plist"
+printf 'APPL????' > "$OUT/$APP_NAME.app/PkgInfo"
+if [ "$MODE" = "device" ]; then
+  echo "   真机产物未签名：codesign -f -s '<identity>' $OUT/$APP_NAME.app"
+fi
+
+echo "==> 完成: $OUT/$APP_NAME.app"

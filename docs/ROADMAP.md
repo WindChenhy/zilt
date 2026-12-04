@@ -2,8 +2,11 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.8.5**（v0.8.4 补丁——插件死亡时菜单命令不再空解包、设置/管道锁改为
-> 让出式（不再活锁）；2026-12-04，tag `v0.8.5` → `7023ee9`，tag CI run **47343289891**）。
+> 当前：**v0.9.0**（iOS 工具链 + 首窗口主链：`platform/ios` 后端、`mobile-ios-lib` 三 ABI、
+> `zilt mobile init/doctor`、iOS 模拟器 CI；见 [MOBILE.md](MOBILE.md) 与
+> [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)）。
+> 上一版：**v0.8.5**（v0.8.4 补丁——插件死亡时菜单命令不再空解包、设置/管道锁改为
+> 让出式（不再活锁）；tag `v0.8.5` → `7023ee9`，tag CI run **47343289891**）。
 > 上一版：**v0.8.4**（插件平台 2.0 收口——`contributes.menus/settings` + 三平台原生菜单、
 > registry v2 + 离线 `plugin publish`、四个官方插件、`PLUGIN_API.md` 生成器与三平台 CI；
 > tag `v0.8.4` → `a038eaa`，push CI run **47145764707** 与 macOS run **47145764614** 全绿；
