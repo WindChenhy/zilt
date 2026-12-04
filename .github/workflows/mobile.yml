@@ -14,6 +14,7 @@ on:
     paths:
       - "src/zilt/platform/ios/**"
       - "src/mobile_ios_main.zig"
+      - "src/tools/mobile_cli.zig"
       - "src/zilt/platform/mod.zig"
       - "src/zilt/platform/interface.zig"
       - "src/zilt/root.zig"
