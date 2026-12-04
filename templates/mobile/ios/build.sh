@@ -36,11 +36,11 @@ esac
 command -v xcrun >/dev/null 2>&1 || { echo "需要 macOS + Xcode（xcrun 未找到）" >&2; exit 3; }
 SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
 
-echo "==> zig build mobile-ios-lib（$ZIG_ABI）"
+echo "==> zig build mobile-ios-lib (${ZIG_ABI})"
 ( cd "$ROOT" && zig build mobile-ios-lib )
 [ -f "$ZIG_DIR/libzilt.a" ] || { echo "缺少 $ZIG_DIR/libzilt.a" >&2; exit 1; }
 
-echo "==> 编译 launcher（$CLANG_TARGET）"
+echo "==> 编译 launcher (${CLANG_TARGET})"
 rm -rf "$OUT"
 mkdir -p "$OUT/$APP_NAME.app"
 clang -isysroot "$SDK_PATH" -target "$CLANG_TARGET" -fobjc-arc -O2 \
