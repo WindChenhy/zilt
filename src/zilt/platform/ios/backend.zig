@@ -43,7 +43,7 @@ const probe_js =
     \\  try {
     \\    await window.zilt.invoke("__zilt.clipboard", { action: "write", format: "text", text: "zilt-ios" });
     \\    const r = await window.zilt.invoke("__zilt.clipboard", { action: "read", format: "text" });
-    \\    clip = r === null ? "null" : (r && (r.text || r.value)) || "empty";
+    \\    clip = r === null ? "null" : (typeof r === "string" ? r : (r && (r.text || r.value)) || "empty");
     \\  } catch (e) { clip = "ERR:" + String(e); }
     \\  try { info = await window.zilt.invoke("__zilt.system", { action: "info", kind: "os" }); }
     \\  catch (e) { info = null; }
