@@ -2,7 +2,7 @@
 
 > 状态：**v0.9.0（iOS 工具链 + 首窗口主链，2026-12-04 发布）**。设计见
 > [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)。
-> 切片进度：0.9.0 ✅ · 0.9.1 ⏳ · 0.9.2 ⏳ · 0.9.3 ⏳ · 0.9.4 ⏳ · 0.10.x 未开始。
+> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ⏳ · 0.9.3 ⏳ · 0.9.4 ⏳ · 0.10.x 未开始。
 >
 > 0.9.0 的模拟器实测（CI 断言 + 截图）：`didFinishLaunching` → `window created 402x874`
 > → `webview created` → `loading zilt://app/index.html` → `[assets] /index.html -> 200
@@ -79,7 +79,21 @@ main.m → zilt_ios_start() → UIApplicationMain
 
 真机/TestFlight 需签名证书，由人工验收（CI 只做模拟器）。
 
-## 4.1 两个 iOS 专属坑（0.9.0 实测）
+## 4.1 IPC 往返断言（v0.9.1）
+
+页面加载完成后注入探针（与 macOS 的 `__zilt.macosProbe` 同构）：
+
+```js
+greet = await window.zilt.invoke("greet", { name: "ios" });
+window.webkit.messageHandlers.zilt.postMessage({ zilt:1, kind:"event",
+  name:"__zilt.iosProbe", payload:{ greet: greet.message, title: document.title, href: location.href }});
+```
+
+后端收到事件后打 `[ios] ipc roundtrip greet=true` 与 `[ios] dom title=…`，CI 断言这两行——
+证明「runtime.js 注入成功 → invoke 到 Zig → Zig 回包 → JS Promise 拿到结果 → 事件再回 Zig」
+整条链是通的，不只是单向调用。
+
+## 4.2 两个 iOS 专属坑（0.9.0 实测）
 
 1. **`std.debug.print` 的 stderr 不进 unified log**：模拟器里 `log show` 只能看到 WebKit
    自己的 os_log。关键链路因此走 `NSLog`（`backend.zig::ilog`：`log.print` + `NSLog` 双写），

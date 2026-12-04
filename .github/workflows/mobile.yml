@@ -144,7 +144,10 @@ jobs:
           grep -qF "[ios] loading zilt://app/index.html" ios-run.log
           grep -qF "[ios] page loaded" ios-run.log
           grep -qE "\[assets\] /index.html -> 200" ios-run.log
-          echo "iOS 启动链断言通过"
+          # v0.9.1：runtime 注入 + JS→Zig→JS 往返 + DOM 标题
+          grep -qF "[ios] ipc roundtrip greet=true" ios-run.log
+          grep -qE "\[ios\] dom title=.+" ios-run.log
+          echo "iOS 启动链 + IPC 往返断言通过"
 
       - name: Screenshot
         if: always()

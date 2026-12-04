@@ -30,6 +30,20 @@ const scheme_host = "app";
 const entry_path = "/index.html";
 
 extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, delegate: ?Id) c_int;
+
+/// v0.9.1 冒烟探针：页面加载完成后注入，验证「runtime 注入 + JS→Zig→JS 往返」。
+/// 与 macOS 的 `__zilt.macosProbe` 同构（只是 event 名和 greet 参数换成 ios）。
+const probe_js =
+    \\(async () => {
+    \\  let greet = null, err = null;
+    \\  try { greet = await window.zilt.invoke("greet", { name: "ios" }); }
+    \\  catch (e) { err = String(e); }
+    \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
+    \\    name:"__zilt.iosProbe",
+    \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
+    \\             err: err, title: document.title, href: location.href}});
+    \\})();
+;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
 /// `std.debug.print` 的 stderr 在模拟器上不进 unified log（CI 实证：只有 WebKit 的
 /// os_log 行），所以关键链路线走 NSLog。
@@ -158,6 +172,14 @@ fn Backend(comptime config: Config) type {
         fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
             inst.navigated = true;
             ilog("[ios] page loaded", .{});
+            // v0.9.1：注入探针 → invoke greet → 事件回传 → 这里断言往返
+            const wv = inst.webview orelse return;
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                wv,
+                objc.sel("evaluateJavaScript:completionHandler:"),
+                objc.nsString(probe_js.ptr, probe_js.len),
+                @as(?Id, null),
+            );
         }
 
         // ------------------------------------------------------------------
@@ -291,7 +313,12 @@ fn Backend(comptime config: Config) type {
                 .event => |ev| {
                     if (std.mem.eql(u8, ev.name, "__zilt.iosProbe")) {
                         inst.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, ios!") != null;
-                        ilog("[ios] ipc roundtrip greet={s} {s}", .{ boolStr(inst.ipc_ok), ev.payload_json });
+                        ilog("[ios] ipc roundtrip greet={s}", .{boolStr(inst.ipc_ok)});
+                        ilog("[ios] dom title={s} href={s}", .{
+                            jsonField(ev.payload_json, "title"),
+                            jsonField(ev.payload_json, "href"),
+                        });
+                        ilog("[ios] probe payload {s}", .{ev.payload_json});
                         return;
                     }
                     var arena = std.heap.ArenaAllocator.init(inst.alloc);
@@ -384,6 +411,24 @@ fn ilog(comptime fmt: []const u8, args: anytype) void {
     const msg = std.fmt.bufPrint(&buf, fmt ++ "\n", args) catch return;
     std.debug.print("{s}", .{msg});
     NSLog(objc.nsString(msg.ptr, msg.len));
+}
+
+/// 从扁平 JSON 文本里取字符串字段（仅用于日志；不处理嵌套/转义以外的语法）。
+/// 返回值指向 `json` 内部，调用方须在 json 失效前用完。
+fn jsonField(json: []const u8, key: []const u8) []const u8 {
+    var needle_buf: [64]u8 = undefined;
+    const needle = std.fmt.bufPrint(&needle_buf, "\"{s}\":\"", .{key}) catch return "";
+    const at = std.mem.indexOf(u8, json, needle) orelse return "";
+    const start = at + needle.len;
+    var i = start;
+    while (i < json.len) : (i += 1) {
+        if (json[i] == '\\') {
+            i += 1;
+            continue;
+        }
+        if (json[i] == '"') return json[start..i];
+    }
+    return "";
 }
 
 fn boolStr(v: bool) []const u8 {
