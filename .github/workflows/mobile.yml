@@ -116,12 +116,13 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
           echo "bundle=$BID"
-          set +e
-          # --console-pty 把应用 stdout/stderr 接到这里；20s 足够走完启动链
-          timeout 20 xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BID" > ios-run.log 2>&1
-          code=$?
-          set -e
-          echo "launch exit=${code}（124=超时终止，符合预期）"
+          # macOS 没有 GNU timeout：后台附着 20s 后自己收掉（--console-pty 会一直挂着）
+          xcrun simctl launch --console-pty --terminate-running-process "$UDID" "$BID" > ios-run.log 2>&1 &
+          launch_pid=$!
+          sleep 20
+          kill "$launch_pid" 2>/dev/null || true
+          wait "$launch_pid" 2>/dev/null || true
+          echo "---- ios-run.log ----"
           cat ios-run.log || true
 
       - name: Assert logs
