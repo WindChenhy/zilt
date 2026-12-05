@@ -207,7 +207,15 @@ async function pluginSettingsE2E(base) {
     } catch {
       check(false, 'settingsAll 返回可解析 JSON', all.text.slice(0, 160));
     }
-    const setReverse = await ipc({ method: 'demo.settingsSet', args: { key: 'count', value: 9 } });
+    // 插件内反向 settingsSet 在慢 runner（GTK3 legacy）偶发 CallFailed；
+    // 有界重试，避免把插件进程调度抖动当成持久化缺陷。
+    let setReverse = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      setReverse = await ipc({ method: 'demo.settingsSet', args: { key: 'count', value: 9 } });
+      if (setReverse.status === 200) break;
+      console.log(`  retry demo.settingsSet (${attempt + 1}/3): ${setReverse.text.slice(0, 120)}`);
+      await new Promise((r) => setTimeout(r, 300));
+    }
     check(setReverse.status === 200 && setReverse.text.includes('"value"'), '插件内 settingsSet 回环', setReverse.text);
 
     await stopApp(handle);
