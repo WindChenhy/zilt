@@ -117,6 +117,8 @@ jobs:
           APP="build/ios-simulator-arm64/ZiltApp.app"
           # 签名与 Info.plist 固化都在 build.sh 里完成（ad-hoc）；这里只取证
           codesign -dv "$APP" 2>&1 | head -5 || true
+          codesign -d --entitlements :- "$APP" 2>&1 | head -20 || true
+          codesign --verify --deep --strict "$APP" || true
           xcrun simctl install "$UDID" "$APP"
           BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
           echo "bundle=$BID"
