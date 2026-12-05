@@ -216,6 +216,8 @@ pub fn dispatch(ctx: ipc.Context, method: []const u8, args_json: []const u8) !?[
     if (std.mem.eql(u8, method, "__zilt.clipboard")) return try clipboardCmd(ctx, a);
     if (std.mem.eql(u8, method, "__zilt.notification")) return try notificationCmd(ctx, a);
     if (std.mem.eql(u8, method, "__zilt.drag")) return try dragCmd(ctx, a);
+    // v0.9.3：移动端动作（share / haptic；桌面端 → MobileNotAvailable）
+    if (std.mem.eql(u8, method, "__zilt.mobile")) return try mobileCmd(ctx, a);
     if (std.mem.eql(u8, method, "__zilt.path")) return try pathCmd(ctx, a);
     // v0.3.6：SharedBuffer 二进制通道（Zig→JS；请求即分配发送，结果经
     // 'sharedbufferreceived' 事件回 JS）
@@ -687,6 +689,20 @@ fn clipboardCmd(ctx: ipc.Context, a: Args) ![]u8 {
         return ok(ctx);
     }
     return error.UnknownClipboardAction;
+}
+
+/// v0.9.3：`window.zilt.mobile.*` —— 把 action 与已知字段重新序列化后交给后端，
+/// 后端再按自己的平台语义解析（iOS 用 UIActivityViewController / UIImpactFeedbackGenerator）。
+fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
+    const args = try std.fmt.allocPrint(ctx.allocator, "{{\"action\":{f},\"text\":{f},\"url\":{f},\"title\":{f},\"kind\":{f}}}", .{
+        std.json.fmt(a.action, .{}),
+        std.json.fmt(a.text orelse "", .{}),
+        std.json.fmt(a.url orelse "", .{}),
+        std.json.fmt(a.title orelse "", .{}),
+        std.json.fmt(a.kind orelse "", .{}),
+    });
+    defer ctx.allocator.free(args);
+    return ctx.mobileAction(a.action, args);
 }
 
 fn dragCmd(ctx: ipc.Context, a: Args) ![]u8 {

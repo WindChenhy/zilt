@@ -2,7 +2,7 @@
 
 > 状态：**v0.9.0（iOS 工具链 + 首窗口主链，2026-12-04 发布）**。设计见
 > [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)。
-> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ✅ · 0.9.3 ✅（部分）· 0.9.4 ✅（分发 + 深链）· 0.10.x 未开始。
+> 切片进度：0.9.0 ✅ · 0.9.1 ✅ · 0.9.2 ✅ · **0.9.3 ✅（系统集成补齐）** · 0.9.4 ⏳（分发已落地，深链待排查）· 0.10.x 未开始。
 >
 > 0.9.0 的模拟器实测（CI 断言 + 截图）：`didFinishLaunching` → `window created 402x874`
 > → `webview created` → `loading zilt://app/index.html` → `[assets] /index.html -> 200
@@ -108,14 +108,18 @@ window.webkit.messageHandlers.zilt.postMessage({ zilt:1, kind:"event",
 | 能力 | 状态 | 实现 |
 |---|---|---|
 | 剪贴板读写 | ✅ | `UIPasteboard`（text），经 `clipboard_read_data_fn` / `clipboard_write_data_fn` |
-| 设备/系统信息 | ✅ | `UIDevice` + `UIScreen`（`window.zilt.system.info('os'|'monitors'|'all')`）|
-| 深链 | ✅ | `application:openURL:options:` → 日志 + `deepLink` 事件（`simctl openurl` 可断言）|
-| 本地通知 | ⏳ | 0.10（UNUserNotificationCenter 授权是 block API，与 Android 通知一起做）|
-| 分享面板 | ⏳ | 0.10（需要新增 `__zilt.share` 钩子，两端一起定义）|
-| 文档/照片选择、权限探针、触觉 | ⏳ | 0.10（与 Android 对等）|
+| 设备/系统信息 | ✅ | `UIDevice` + `UIScreen`；另带电池（level/state）与相机/麦克风授权状态 |
+| 分享面板 | ✅ | `__zilt.mobile` `{action:"share", text/url/title}` → `UIActivityViewController`（iPad 带 popover 锚点）|
+| 触觉 | ✅ | `__zilt.mobile` `{action:"haptic", kind:"light|medium|heavy"}` → `UIImpactFeedbackGenerator` |
+| 本地通知 | ✅ | `__zilt.notification show` → `UNUserNotificationCenter`（授权 + `addNotificationRequest`）|
+| 权限探针 | ✅ | `AVCaptureDevice authorizationStatusForMediaType:` 同步查询（vide / soun），随 `system.info` 返回 |
+| 深链 | ⏳ | 代码已落地（`openURL:options:` + `deepLink` 事件），但 `simctl openurl` 未触达——0.9.4 排查 |
+| 文档/照片选择 | ⏳ | 需要 picker delegate（异步）；与 Android SAF 一起在 0.10 定义统一 API |
+| Keychain 加密 store | ⏳ | 与 Android Keystore 一起做（0.10），先保持 store 的平台语义一致 |
 
-CI 断言：探针在页面里做一次剪贴板写读往返与 `system.info('os')`，后端打
-`[ios] clipboard=zilt-ios` 与 `[ios] sysinfo iOS <ver>`。
+CI 断言（探针逐项跑一遍）：`[ios] clipboard=zilt-ios`、`[ios] sysinfo iOS <ver>`、
+`[ios] battery level=… state=… camera=… mic=…`、`[ios] share ok=true`、
+`[ios] haptic ok=true style=medium`、`[ios] notification requested title=Zilt iOS`。
 
 ## 4.4 两个 iOS 专属坑（0.9.0 实测）
 

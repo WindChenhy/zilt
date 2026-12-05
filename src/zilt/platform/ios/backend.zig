@@ -22,6 +22,7 @@ const inflate = @import("../../inflate.zig");
 const builtin_cmds = @import("../../builtin.zig");
 const clipboard = @import("../../clipboard.zig");
 const system_api = @import("../../system_api.zig");
+const notification = @import("../../notification.zig");
 const Config = @import("../../config.zig").Config;
 const objc = @import("../macos/objc.zig");
 
@@ -47,11 +48,24 @@ const probe_js =
     \\  } catch (e) { clip = "ERR:" + String(e); }
     \\  try { info = await window.zilt.invoke("__zilt.system", { action: "info", kind: "os" }); }
     \\  catch (e) { info = null; }
+    \\  let share = null, haptic = null, notif = null;
+    \\  try { share = await window.zilt.invoke("__zilt.mobile", { action: "share", text: "zilt share", url: "https://zilt.app", title: "Zilt" }); }
+    \\  catch (e) { share = "ERR:" + String(e); }
+    \\  try { haptic = await window.zilt.invoke("__zilt.mobile", { action: "haptic", kind: "medium" }); }
+    \\  catch (e) { haptic = "ERR:" + String(e); }
+    \\  try { notif = await window.zilt.invoke("__zilt.notification", { action: "show", title: "Zilt iOS", body: "hello" }); }
+    \\  catch (e) { notif = "ERR:" + String(e); }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
     \\             err: err, title: document.title, href: location.href, clip: clip,
-    \\             osName: info && info.name || null, osVersion: info && info.version || null}});
+    \\             osName: info && info.name || null, osVersion: info && info.version || null,
+    \\             batteryLevel: info && info.battery && info.battery.level,
+    \\             batteryState: info && info.battery && info.battery.state,
+    \\             cameraPerm: info && info.permissions && info.permissions.camera,
+    \\             micPerm: info && info.permissions && info.permissions.microphone,
+    \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
+    \\             notifOk: notif !== null && String(notif) !== "null"}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -73,6 +87,7 @@ fn Backend(comptime config: Config) type {
         alloc: std.mem.Allocator = std.heap.page_allocator,
         window: ?Id = null,
         webview: ?Id = null,
+        root_vc: ?Id = null,
         navigated: bool = false,
         ipc_ok: bool = false,
         assets: std.StringHashMapUnmanaged([]u8) = .empty,
@@ -131,6 +146,7 @@ fn Backend(comptime config: Config) type {
             );
             const vc = msg0(Id, msg0(Id, objc.cls("ZiltViewController"), "alloc"), "init");
             _ = msg1(void, window, "setRootViewController:", vc);
+            inst.root_vc = vc;
             _ = msg0(void, window, "makeKeyAndVisible");
             inst.window = window;
             ilog("[ios] window created {d}x{d}", .{
@@ -436,6 +452,16 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
                             jsonField(ev.payload_json, "osName"),
                             jsonField(ev.payload_json, "osVersion"),
                         });
+                        ilog("[ios] battery level={s} state={s} camera={s} mic={s}", .{
+                            jsonField(ev.payload_json, "batteryLevel"),
+                            jsonField(ev.payload_json, "batteryState"),
+                            jsonField(ev.payload_json, "cameraPerm"),
+                            jsonField(ev.payload_json, "micPerm"),
+                        });
+                        ilog("[ios] shareOk={s} hapticOk={s}", .{
+                            jsonField(ev.payload_json, "shareOk"),
+                            jsonField(ev.payload_json, "hapticOk"),
+                        });
                         ilog("[ios] probe payload {s}", .{ev.payload_json});
                         return;
                     }
@@ -459,6 +485,8 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
                 .clipboard_read_data_fn = clipReadData,
                 .clipboard_write_data_fn = clipWriteData,
                 .system_fn = systemEntry,
+                .mobile_fn = mobileEntry,
+                .notification_show_fn = notifShow,
             };
         }
 
@@ -492,6 +520,110 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
             }
         }
 
+        // ------------------------------------------------------------------
+        // v0.9.3：移动端动作（分享 / 触觉）与本地通知
+        // ------------------------------------------------------------------
+        const MobileArgs = struct {
+            action: []const u8 = "",
+            text: []const u8 = "",
+            url: []const u8 = "",
+            title: []const u8 = "",
+            kind: []const u8 = "",
+        };
+
+        fn mobileEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
+            const parsed = std.json.parseFromSlice(MobileArgs, alloc, args_json, .{ .ignore_unknown_fields = true }) catch
+                return error.InvalidArgs;
+            defer parsed.deinit();
+            const a = parsed.value;
+            if (std.mem.eql(u8, action, "share")) return shareSheet(alloc, a.text, a.url, a.title);
+            if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
+            return error.UnknownMobileAction;
+        }
+
+        fn shareSheet(alloc: std.mem.Allocator, text: []const u8, url: []const u8, title: []const u8) ![]u8 {
+            const items = objc.allocInit(objc.cls("NSMutableArray"));
+            var n: u32 = 0;
+            if (text.len > 0) {
+                _ = msg1(void, items, "addObject:", objc.nsString(text.ptr, text.len));
+                n += 1;
+            }
+            if (url.len > 0) {
+                const nsurl = msg1(Id, objc.cls("NSURL"), "URLWithString:", objc.nsString(url.ptr, url.len));
+                _ = msg1(void, items, "addObject:", nsurl);
+                n += 1;
+            }
+            if (n == 0) return error.EmptySharePayload;
+            const vc_raw = msg0(Id, objc.cls("UIActivityViewController"), "alloc");
+            const activity = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) Id)(
+                vc_raw,
+                objc.sel("initWithActivityItems:applicationActivities:"),
+                items,
+                @as(?Id, null),
+            );
+            const root = inst.root_vc orelse return error.NoRootViewController;
+            // iPad 需要 popover 锚点，否则 present 会崩
+            const view = msg0(Id, root, "view");
+            if (msg0(?Id, activity, "popoverPresentationController")) |pop| {
+                _ = msg1(void, pop, "setSourceView:", view);
+            }
+            _ = objc.msgSend(*const fn (Id, Sel, Id, bool, ?Id) callconv(.c) void)(
+                root,
+                objc.sel("presentViewController:animated:completion:"),
+                activity,
+                true,
+                @as(?Id, null),
+            );
+            ilog("[ios] share ok=true items={d} title={s}", .{ n, title });
+            return alloc.dupe(u8, "{\"ok\":true}");
+        }
+
+        fn haptic(alloc: std.mem.Allocator, style: []const u8) ![]u8 {
+            const s_val: c_long = if (std.mem.eql(u8, style, "light"))
+                0
+            else if (std.mem.eql(u8, style, "heavy"))
+                2
+            else
+                1; // medium
+            const gen = objc.msgSend(*const fn (Id, Sel, c_long) callconv(.c) Id)(
+                msg0(Id, objc.cls("UIImpactFeedbackGenerator"), "alloc"),
+                objc.sel("initWithStyle:"),
+                s_val,
+            );
+            _ = msg0(void, gen, "impactOccurred");
+            ilog("[ios] haptic ok=true style={s}", .{style});
+            const out = try std.fmt.allocPrint(alloc, "{{\"ok\":true,\"style\":\"{s}\"}}", .{style});
+            return out;
+        }
+
+        fn notifShow(_: *anyopaque, _: u32, options: notification.Options) anyerror!void {
+            const center = msg0(Id, objc.cls("UNUserNotificationCenter"), "currentNotificationCenter");
+            // 授权请求的完成回调是 block；nil 合法（不关心结果，状态由系统设置页体现）
+            _ = objc.msgSend(*const fn (Id, Sel, c_ulong, ?Id) callconv(.c) void)(
+                center,
+                objc.sel("requestAuthorizationWithOptions:completionHandler:"),
+                1 | 2 | 4 | 8, // badge|sound|alert|provisional
+                @as(?Id, null),
+            );
+            const content = objc.allocInit(objc.cls("UNMutableNotificationContent"));
+            _ = msg1(void, content, "setTitle:", objc.nsString(options.title.ptr, options.title.len));
+            _ = msg1(void, content, "setBody:", objc.nsString(options.body.ptr, options.body.len));
+            const req = objc.msgSend(*const fn (Id, Sel, Id, Id, ?Id) callconv(.c) Id)(
+                objc.cls("UNNotificationRequest"),
+                objc.sel("requestWithIdentifier:content:trigger:"),
+                objc.nsStringZ("zilt-local"),
+                content,
+                @as(?Id, null),
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                center,
+                objc.sel("addNotificationRequest:withCompletionHandler:"),
+                req,
+                @as(?Id, null),
+            );
+            ilog("[ios] notification requested title={s}", .{options.title});
+        }
+
         fn systemEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
             switch (req) {
                 .info => |kind| return system_api.Result{ .json = try infoJson(alloc, kind) },
@@ -512,9 +644,24 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
             const bounds = structMsg(Rect, screen, "bounds");
             const w: u32 = @intFromFloat(bounds.size.width);
             const h: u32 = @intFromFloat(bounds.size.height);
+            // v0.9.3：电池 + 相机/麦克风权限（AVCaptureDevice 是同步查询）
+            _ = msg1(void, dev, "setBatteryMonitoringEnabled:", true);
+            const level: f32 = msg0(f32, dev, "batteryLevel");
+            const bstate: c_long = msg0(c_long, dev, "batteryState");
+            const cam: c_long = objc.msgSend(*const fn (*anyopaque, Sel, Id) callconv(.c) c_long)(
+                @constCast(objc.cls("AVCaptureDevice")),
+                objc.sel("authorizationStatusForMediaType:"),
+                objc.nsStringZ("vide"),
+            );
+            const mic: c_long = objc.msgSend(*const fn (*anyopaque, Sel, Id) callconv(.c) c_long)(
+                @constCast(objc.cls("AVCaptureDevice")),
+                objc.sel("authorizationStatusForMediaType:"),
+                objc.nsStringZ("soun"),
+            );
             const os_json = try std.fmt.allocPrint(alloc,
-                "{{\"name\":\"{s}\",\"version\":\"{s}\",\"arch\":\"arm64\",\"device\":\"{s}\",\"mobile\":true}}",
-                .{ name_ptr, ver_ptr, model_ptr });
+                "{{\"name\":\"{s}\",\"version\":\"{s}\",\"arch\":\"arm64\",\"device\":\"{s}\",\"mobile\":true," ++
+                    "\"battery\":{{\"level\":{d},\"state\":{d}}},\"permissions\":{{\"camera\":{d},\"microphone\":{d}}}}}",
+                .{ name_ptr, ver_ptr, model_ptr, @as(i64, @intFromFloat(@max(level, 0) * 100)), bstate, cam, mic });
             defer alloc.free(os_json);
             const monitors_json = try std.fmt.allocPrint(alloc,
                 "[{{\"index\":0,\"primary\":true,\"width\":{d},\"height\":{d},\"scale\":1}}]", .{ w, h });
@@ -598,22 +745,29 @@ fn nsToUtf8(alloc: std.mem.Allocator, s: Id) ![]u8 {
     return alloc.dupe(u8, std.mem.span(cstr));
 }
 
-/// 从扁平 JSON 文本里取字符串字段（仅用于日志；不处理嵌套/转义以外的语法）。
-/// 返回值指向 `json` 内部，调用方须在 json 失效前用完。
+/// 从扁平 JSON 文本里取字段的原始值（字符串去引号；数字/true/false 原样）。
+/// 仅用于日志断言，不处理嵌套对象。
 fn jsonField(json: []const u8, key: []const u8) []const u8 {
     var needle_buf: [64]u8 = undefined;
-    const needle = std.fmt.bufPrint(&needle_buf, "\"{s}\":\"", .{key}) catch return "";
+    const needle = std.fmt.bufPrint(&needle_buf, "\"{s}\":", .{key}) catch return "";
     const at = std.mem.indexOf(u8, json, needle) orelse return "";
-    const start = at + needle.len;
-    var i = start;
-    while (i < json.len) : (i += 1) {
-        if (json[i] == '\\') {
-            i += 1;
-            continue;
+    var start = at + needle.len;
+    if (start >= json.len) return "";
+    if (json[start] == '"') {
+        start += 1;
+        var i = start;
+        while (i < json.len) : (i += 1) {
+            if (json[i] == '\\') {
+                i += 1;
+                continue;
+            }
+            if (json[i] == '"') return json[start..i];
         }
-        if (json[i] == '"') return json[start..i];
+        return "";
     }
-    return "";
+    var i = start;
+    while (i < json.len and json[i] != ',' and json[i] != '}' and json[i] != ' ') : (i += 1) {}
+    return json[start..i];
 }
 
 fn boolStr(v: bool) []const u8 {

@@ -372,6 +372,9 @@ pub const Context = struct {
     /// v0.7.0：进程外插件路由钩子（plugin_host.Host.invoke）。dispatch 未命中
     /// 应用命令时调用；返回 null = 非插件方法（继续 UnknownCommand 路径）。
     plugin_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 = null,
+    /// v0.9.3：移动端专属动作（`__zilt.mobile`：share / haptic）。
+    /// action + args_json 原样透传给后端；null = 平台不支持（桌面端不实现）。
+    mobile_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 = null,
     /// v0.7.7/v0.8.1：插件运行时 API（`__zilt.plugins`：status/restart/permissions.*）。
     /// args_json 为动作参数对象（可能为 null）。返回 allocator 分配的 JSON。
     plugins_key_fn: ?*const fn (backend: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 = null,
@@ -412,6 +415,11 @@ pub const Context = struct {
 
     pub fn startDrag(self: Context, files: []const []const u8) !void {
         return (self.start_drag_fn orelse return error.DragNotAvailable)(self.backend, self.window_id, files);
+    }
+
+    /// v0.9.3：移动端动作（返回 allocator 拥有的 JSON）。
+    pub fn mobileAction(self: Context, action: []const u8, args_json: []const u8) ![]u8 {
+        return (self.mobile_fn orelse return error.MobileNotAvailable)(self.backend, self.window_id, self.allocator, action, args_json);
     }
 
     pub fn notificationShow(self: Context, options: notification.Options) !void {
@@ -1577,6 +1585,11 @@ const runtime_js_head =
     \\      writeFiles: (files) => builtin('__zilt.clipboard', { action: 'write', format: 'files', files }),
     \\    },
     \\    drag: { start: (files) => builtin('__zilt.drag', { action: 'start', files }) },
+    \\    // v0.9.3：移动端动作（桌面端返回 MobileNotAvailable）
+    \\    mobile: {
+    \\      share: (opts) => builtin('__zilt.mobile', Object.assign({ action: 'share' }, opts ?? {})),
+    \\      haptic: (style) => builtin('__zilt.mobile', { action: 'haptic', kind: style ?? 'medium' }),
+    \\    },
     \\    notification: {
     \\      show: (opts) => builtin('__zilt.notification', Object.assign({ action: 'show' }, opts ?? {})),
     \\      update: (opts) => builtin('__zilt.notification', Object.assign({ action: 'update' }, opts ?? {})),
