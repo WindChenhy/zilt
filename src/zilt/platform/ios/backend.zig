@@ -88,6 +88,8 @@ fn Backend(comptime config: Config) type {
         window: ?Id = null,
         webview: ?Id = null,
         root_vc: ?Id = null,
+        /// v0.9.4：冷启动深链（didFinishLaunching options 里的 URL），页加载后补发事件
+        pending_deeplink: ?[]u8 = null,
         navigated: bool = false,
         ipc_ok: bool = false,
         assets: std.StringHashMapUnmanaged([]u8) = .empty,
@@ -135,8 +137,20 @@ fn Backend(comptime config: Config) type {
             });
         }
 
-        fn onDidFinishLaunching(_: Id, _: Sel, _: Id, _: ?Id) callconv(.c) bool {
+        fn onDidFinishLaunching(_: Id, _: Sel, _: Id, options: ?Id) callconv(.c) bool {
             ilog("[ios] didFinishLaunching", .{});
+            // v0.9.4：冷启动深链——系统用 URL 拉起应用时，URL 在 launchOptions 里
+            if (options) |opts| {
+                if (msg1(?Id, opts, "objectForKey:", objc.nsStringZ("UIApplicationLaunchOptionsURLKey"))) |u| {
+                    const cstr = objc.msgSend(*const fn (Id, Sel) callconv(.c) [*:0]const u8)(
+                        msg0(Id, u, "absoluteString"),
+                        objc.sel("UTF8String"),
+                    );
+                    const abs = std.mem.span(cstr);
+                    inst.pending_deeplink = inst.alloc.dupe(u8, abs) catch null;
+                    ilog("[ios] deeplink(cold) {s}", .{abs});
+                }
+            }
             const screen = msg0(Id, objc.cls("UIScreen"), "mainScreen");
             const bounds = structMsg(Rect, screen, "bounds");
             const window = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) Id)(
@@ -301,6 +315,19 @@ fn Backend(comptime config: Config) type {
 fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
             inst.navigated = true;
             ilog("[ios] page loaded", .{});
+            // v0.9.4：冷启动深链在页面就绪后补发，避免 JS 还没订阅就丢事件
+            if (inst.pending_deeplink) |url| {
+                defer {
+                    inst.alloc.free(url);
+                    inst.pending_deeplink = null;
+                }
+                var arena = std.heap.ArenaAllocator.init(inst.alloc);
+                defer arena.deinit();
+                const payload = std.fmt.allocPrint(arena.allocator(), "{{\"url\":\"{s}\"}}", .{url}) catch null;
+                if (payload) |p| {
+                    if (ipc.encodeEvent(arena.allocator(), "deepLink", p) catch null) |ev| deliver(ev);
+                }
+            }
             // v0.9.1：注入探针 → invoke greet → 事件回传 → 这里断言往返
             const wv = inst.webview orelse return;
             _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(

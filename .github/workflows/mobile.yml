@@ -135,13 +135,19 @@ jobs:
           tail -60 ios-run.log || true
 
           echo "== 深链（v0.9.4）=="
-          xcrun simctl openurl "$UDID" "zilt://app/hello?from=ci" || true
-          sleep 3
+          # 冷启动路径：先终止，再用 URL 拉起（URL 落在 launchOptions 里，最可测）
+          xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
+          sleep 1
+          xcrun simctl openurl "$UDID" "zilt://app/cold?from=ci" || echo "openurl 失败"
+          sleep 8
           xcrun simctl spawn "$UDID" log show --last 30s --style compact \
             --predicate 'processImagePath CONTAINS "ZiltApp"' > ios-deeplink.log 2>&1 || true
           grep -a "deeplink" ios-deeplink.log | tail -3 || true
 
           echo "== 切到深色模式（v0.9.2：traitCollectionDidChange 断言）=="
+          # 深链测试可能已经把应用终止/重起；确保在跑再切换外观
+          xcrun simctl launch "$UDID" "$BID" > /dev/null 2>&1 || true
+          sleep 5
           xcrun simctl ui "$UDID" appearance dark || true
           sleep 3
           xcrun simctl spawn "$UDID" log show --last 40s --style compact \
@@ -181,11 +187,7 @@ jobs:
           grep -qF "[ios] shareOk=true hapticOk=true" ios-run.log
           # 深链：代码已落地，但 simctl openurl 在模拟器上未触达
           # application:openURL:options:（0.9.4 排查）——这里只记录，不作门禁
-          if grep -qF "[ios] deeplink zilt://app/hello?from=ci" ios-deeplink.log; then
-            echo "深链断言通过"
-          else
-            echo "::warning::深链未触达（0.9.4 待排查）"
-          fi
+          grep -qF "[ios] deeplink(cold) zilt://app/cold?from=ci" ios-deeplink.log
           echo "iOS 启动链 + IPC + UI + 系统集成断言通过"
 
       - name: Screenshot
