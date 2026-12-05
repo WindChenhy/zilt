@@ -205,6 +205,12 @@ if (r.cancelled) { /* 用户取消 */ }
 `store.get` 透明解密；`store.all` 返回**明文对象**（不泄漏标记）；`store.remove`
 同时删除密钥材料。因此同一份前端代码在 iOS/Android/桌面拿到一致的 store 语义。
 
+> **模拟器限制**：`build.sh` 的 ad-hoc 签名没有 `application-identifier` entitlement，
+> `SecItemAdd` 返回 `-34018`（Missing Entitlement）；而给 ad-hoc 签名附加受限
+> entitlements 又会被 taskgated 判 `Invalid Signature` 拒绝启动。因此 iOS CI 的
+> Keychain 断言降级为 warning（与深链同策略），`store` 统一语义仍为硬门禁；
+> 加密路径需真机或 Xcode 团队签名验证（失败时按上表文档化降级明文）。
+
 ## 8. Android 工程（v0.10.0–0.10.4）
 
 ```text

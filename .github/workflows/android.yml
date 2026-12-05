@@ -105,6 +105,16 @@ jobs:
           ls -la android/app/build/outputs/apk/debug/
           unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -E "assets/zilt/index.html|lib/arm64-v8a/libzilt.so|lib/x86_64/libzilt.so"
 
+      # GitHub runner 的 /dev/kvm 默认只有 root 可读写，不放开会退化成
+      # `-accel off`，新版 emulator 直接拒绝（CI 47491659954 实证）。
+      - name: Enable KVM (emulator acceleration)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
       - name: Emulator smoke + logcat assertions
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -112,7 +122,8 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
           script: |
             set -euo pipefail
             adb install -r android/app/build/outputs/apk/debug/app-debug.apk
