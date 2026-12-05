@@ -6,11 +6,12 @@
 - 后端：Zig 核心（窗口、IPC、资产服务、绑定 codegen、dev 工具链）
 - WebView：系统自带引擎（Windows: WebView2 / macOS: WKWebView / Linux: WebKitGTK），不自研浏览器引擎
 
-**当前状态：v0.9.0（iOS 工具链 + 首窗口主链）** —— 新增 `src/zilt/platform/ios/`
+**当前状态：v0.9.4（iOS：工具链 → 主链 → 生命周期 → 系统集成 → 分发）** —— 新增 `src/zilt/platform/ios/`
 （UIKit + WKWebView，单窗口、`zilt://app` 资产、与桌面同一份 IPC runtime）、
 `zig build mobile-ios-lib`（device + 两种模拟器，**无需 Xcode** 也能编译检查）、
 `zilt mobile init --platform ios` / `zilt mobile doctor` 与 iOS 模拟器 CI
-（[docs/MOBILE.md](docs/MOBILE.md)）。
+（[docs/MOBILE.md](docs/MOBILE.md)）；v0.9.1–v0.9.4 依次补 IPC 往返断言、安全区/旋转/明暗、
+分享/触觉/通知/权限/电池、隐私清单与 `zilt mobile build`（[分发清单](docs/MOBILE_DISTRIBUTION.md)）。
 **上一个稳定版：v0.8.5（2026-12-04 发布，tag `v0.8.5` → `7023ee9`）** —— 插件平台 v2：manifest
 `contributes.menus/settings` + 三平台原生菜单、设置存储与反向 `zilt/settings`、
 registry v1/v2 兼容与离线 `plugin publish`、递归发现与四个官方 Node 插件

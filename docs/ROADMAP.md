@@ -2,9 +2,11 @@
 
 > 制定日期：2026-11-20。修订：2026-11-21（Linux 专项复核：L1–L8 入图，macOS 顺延）。
 > 基线：**v0.3.19**（git 31b3109，测试体系收口）。
-> 当前：**v0.9.0**（iOS 工具链 + 首窗口主链：`platform/ios` 后端、`mobile-ios-lib` 三 ABI、
-> `zilt mobile init/doctor`、iOS 模拟器 CI；见 [MOBILE.md](MOBILE.md) 与
+> 当前：**v0.9.4**（iOS 完整链路：工具链 0.9.0 → IPC 往返 0.9.1 → 生命周期/安全区 0.9.2 →
+> 系统集成 0.9.3 + 补齐（分享/触觉/通知/权限/电池）→ 分发与深链 0.9.4；
+> 见 [MOBILE.md](MOBILE.md)、[MOBILE_DISTRIBUTION.md](MOBILE_DISTRIBUTION.md) 与
 > [DESIGN_v0.9-v0.10_mobile.md](DESIGN_v0.9-v0.10_mobile.md)）。
+> 0.9 系列还剩两项与 Android 一起做（0.10）：文档/照片选择、Keychain 加密 store。
 > 上一版：**v0.8.5**（v0.8.4 补丁——插件死亡时菜单命令不再空解包、设置/管道锁改为
 > 让出式（不再活锁）；tag `v0.8.5` → `7023ee9`，tag CI run **47343289891**）。
 > 上一版：**v0.8.4**（插件平台 2.0 收口——`contributes.menus/settings` + 三平台原生菜单、
