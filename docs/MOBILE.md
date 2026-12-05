@@ -113,7 +113,7 @@ window.webkit.messageHandlers.zilt.postMessage({ zilt:1, kind:"event",
 | 触觉 | ✅ | `__zilt.mobile` `{action:"haptic", kind:"light|medium|heavy"}` → `UIImpactFeedbackGenerator` |
 | 本地通知 | ✅ | `__zilt.notification show` → `UNUserNotificationCenter`（授权 + `addNotificationRequest`）|
 | 权限探针 | ✅ | `AVCaptureDevice authorizationStatusForMediaType:` 同步查询（vide / soun），随 `system.info` 返回 |
-| 深链 | ⏳ | 代码已落地（`openURL:options:` + `deepLink` 事件），但 `simctl openurl` 未触达——0.9.4 排查 |
+| 深链 | ⚠️ | 两路都实现：运行中 `application:openURL:options:`、冷启动 `UIApplicationLaunchOptionsURLKey` → `deepLink` 事件；包内 `CFBundleURLTypes` 已确认，但 `simctl openurl` 在模拟器上不拉起应用（openurl 返回 0，launchctl 无进程）——真机/XCUITest 验证 |
 | 文档/照片选择 | ⏳ | 需要 picker delegate（异步）；与 Android SAF 一起在 0.10 定义统一 API |
 | Keychain 加密 store | ⏳ | 与 Android Keystore 一起做（0.10），先保持 store 的平台语义一致 |
 
