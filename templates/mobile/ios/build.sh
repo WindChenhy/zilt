@@ -67,29 +67,10 @@ fi
 
 if [ "$MODE" = "simulator" ]; then
   # arm64 模拟器要求至少有 ad-hoc 签名（Xcode 也是这么做的）。
-  # v0.10.4：模拟器 ad-hoc 签名默认没有 application-identifier，Keychain 会以
-  # errSecMissingEntitlement(-34018) 拒绝 SecItemAdd——这里补最小 entitlements。
-  # 模拟器 ad-hoc 签名没有团队前缀：application-identifier / keychain-access-groups
-  # 都用 bundle id（默认 Keychain 组即 application-identifier）。
-  # 必须生成 DER 授权，否则 taskgated 以 Invalid Signature 拒绝启动。
-  BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$OUT/$APP_NAME.app/Info.plist")
-  ENT="$OUT/entitlements.plist"
-  cat > "$ENT" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>application-identifier</key>
-  <string>${BID}</string>
-  <key>keychain-access-groups</key>
-  <array>
-    <string>${BID}</string>
-  </array>
-</dict>
-</plist>
-PLIST
-  codesign --force --sign - --timestamp=none --generate-entitlement-der --entitlements "$ENT" "$OUT/$APP_NAME.app"
-  rm -f "$ENT"
+  # 注意：不能给 ad-hoc 模拟器签名附加受限 entitlements（application-identifier /
+  # keychain-access-groups）——taskgated 会判 Invalid Signature 拒绝启动（CI 实证）；
+  # Keychain 在模拟器上是否可用由运行时降级语义兜底。
+  codesign --force --sign - --timestamp=none "$OUT/$APP_NAME.app"
   codesign -dv "$OUT/$APP_NAME.app" 2>&1 | head -4 || true
 else
   echo "   真机产物未签名：codesign -f -s '<identity>' $OUT/$APP_NAME.app"
