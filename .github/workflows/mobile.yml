@@ -119,6 +119,10 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
           echo "bundle=$BID"
+          echo "== 包内 URL scheme =="
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes' "$APP/Info.plist" || echo "（没有 CFBundleURLTypes）"
+          echo "== 系统登记（listapps）=="
+          xcrun simctl listapps "$UDID" 2>/dev/null | grep -A 12 "$BID" | head -16 || true
 
           # --console-pty 在部分 Xcode 上不转发 stdout（CI 实测空日志）——改用
           # 普通 launch 拿 pid，再用 unified log 抓进程输出
@@ -138,7 +142,9 @@ jobs:
           # 冷启动路径：先终止，再用 URL 拉起（URL 落在 launchOptions 里，最可测）
           xcrun simctl terminate "$UDID" "$BID" 2>/dev/null || true
           sleep 1
-          xcrun simctl openurl "$UDID" "zilt://app/cold?from=ci" || echo "openurl 失败"
+          out=$(xcrun simctl openurl "$UDID" "zilt://app/cold?from=ci" 2>&1) && echo "openurl ok: $out" || echo "openurl 失败: $out"
+          sleep 1
+          xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -i zilt || echo "（应用未在运行）"
           sleep 8
           xcrun simctl spawn "$UDID" log show --last 30s --style compact \
             --predicate 'processImagePath CONTAINS "ZiltApp"' > ios-deeplink.log 2>&1 || true
