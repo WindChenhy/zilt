@@ -204,7 +204,8 @@ jobs:
             echo "::warning::模拟器 ad-hoc 无 Keychain entitlement（-34018），加密 store 待真机验证"
           fi
           grep -qF "[ios] store ok=true" ios-run.log
-          grep -qE "\[ios\] orientation (portrait|landscape) dark=(true|false)" ios-run.log
+          # screen.orientation.type 是 portrait-primary / landscape-primary 等
+          grep -qE "\[ios\] orientation (portrait|landscape)[^ ]* dark=(true|false)" ios-run.log
           # 深链：代码已落地，但 simctl openurl 在模拟器上未触达
           # application:openURL:options:（0.9.4 排查）——这里只记录，不作门禁
           # 深链：包内 CFBundleURLTypes 已确认，但 simctl openurl 在模拟器上不拉起应用
