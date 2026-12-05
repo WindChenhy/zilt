@@ -236,7 +236,7 @@ fn Backend(comptime config: Config) type {
 
         fn secretSet(_: *anyopaque, key: []const u8, value: []const u8) anyerror!void {
             keychain.storeValue(config.app_id, key, value) catch |err| {
-                ilog("[ios] keychain store failed: {s}", .{@errorName(err)});
+                ilog("[ios] keychain store failed: {s} status={d}", .{ @errorName(err), keychain.last_status });
                 return err;
             };
             ilog("[ios] keychain store ok", .{});

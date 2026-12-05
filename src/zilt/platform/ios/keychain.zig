@@ -15,6 +15,9 @@ pub const marker = "secret:";
 pub const errSecSuccess: i32 = 0;
 pub const errSecItemNotFound: i32 = -25300;
 
+/// 最近一次 SecItemAdd 的 OSStatus（失败诊断用；-34018 = 缺 entitlement）。
+pub var last_status: i32 = errSecSuccess;
+
 const CFRef = *const anyopaque;
 const CFStringEncodingUTF8: u32 = 0x0800_0100;
 
@@ -89,7 +92,8 @@ pub fn storeValue(app_id: []const u8, key: []const u8, secret: []const u8) !void
     const add_vals = [_]?CFRef{ kSecClassGenericPassword, service, account, data };
     const attrs = dictionary(&add_keys, &add_vals) orelse return error.KeychainDictFailed;
     defer CFRelease(attrs);
-    if (SecItemAdd(attrs, null) != errSecSuccess) return error.KeychainStoreFailed;
+    last_status = SecItemAdd(attrs, null);
+    if (last_status != errSecSuccess) return error.KeychainStoreFailed;
 }
 
 pub fn lookupValue(alloc: std.mem.Allocator, app_id: []const u8, key: []const u8) ?[]u8 {

@@ -66,8 +66,32 @@ fi
 /usr/libexec/PlistBuddy -c "Delete :CFBundleDevelopmentRegion" "$OUT/$APP_NAME.app/Info.plist" 2>/dev/null || true
 
 if [ "$MODE" = "simulator" ]; then
-  # arm64 模拟器要求至少有 ad-hoc 签名（Xcode 也是这么做的）
-  codesign --force --sign - --timestamp=none "$OUT/$APP_NAME.app"
+  # arm64 模拟器要求至少有 ad-hoc 签名（Xcode 也是这么做的）。
+  # v0.10.4：模拟器 ad-hoc 签名默认没有 application-identifier，Keychain 会以
+  # errSecMissingEntitlement(-34018) 拒绝 SecItemAdd——这里补最小 entitlements。
+  # 模拟器不校验团队前缀，这里给固定假前缀满足 application-identifier 的
+  # <prefix>.<bundle_id> 形态（真机/上架仍走 Xcode 真实签名）。
+  BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$OUT/$APP_NAME.app/Info.plist")
+  TEAM="ZILTTEAM01"
+  ENT="$OUT/entitlements.plist"
+  cat > "$ENT" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>application-identifier</key>
+  <string>${TEAM}.${BID}</string>
+  <key>com.apple.developer.team-identifier</key>
+  <string>${TEAM}</string>
+  <key>keychain-access-groups</key>
+  <array>
+    <string>${TEAM}.${BID}</string>
+  </array>
+</dict>
+</plist>
+PLIST
+  codesign --force --sign - --timestamp=none --entitlements "$ENT" "$OUT/$APP_NAME.app"
+  rm -f "$ENT"
   codesign -dv "$OUT/$APP_NAME.app" 2>&1 | head -4 || true
 else
   echo "   真机产物未签名：codesign -f -s '<identity>' $OUT/$APP_NAME.app"

@@ -74,10 +74,17 @@ jobs:
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          # `yes | sdkmanager` 在安装完成后 `yes` 收 SIGPIPE；本 step 开了 pipefail，
+          # 会把成功安装误判为失败（CI 47488389716 实证）。统一吞掉并以目录为准。
+          install() { yes | "$SDKMANAGER" "$@" > /dev/null 2>&1 || true; }
           if [ ! -d "$SDK/ndk/27.0.12077973" ]; then
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" "platforms;android-35" "build-tools;35.0.0"
+            install --licenses
+            install "ndk;27.0.12077973"
           fi
+          [ -d "$SDK/platforms/android-35" ] || install "platforms;android-35"
+          [ -d "$SDK/build-tools/35.0.0" ] || install "build-tools;35.0.0"
+          test -d "$SDK/ndk/27.0.12077973"
           ls -d "$SDK/ndk/27.0.12077973"
 
       - name: Build Android shared lib (arm64 + x86_64)
