@@ -1589,6 +1589,28 @@ const runtime_js_head =
     \\    mobile: {
     \\      share: (opts) => builtin('__zilt.mobile', Object.assign({ action: 'share' }, opts ?? {})),
     \\      haptic: (style) => builtin('__zilt.mobile', { action: 'haptic', kind: style ?? 'medium' }),
+    \\      // v0.10.3：文档/照片选择。两端统一语义：异步 delegate（didPick/cancel）→
+    \\      // `mobilePick` 事件；返回 `{ok,cancelled,files:[{name,mime,size,path}]}`。
+    \\      //   kind: 'document' | 'image'；multiple 仅 document 保证多选。
+    \\      pick: (opts) => new Promise((resolve) => {
+    \\        const o = Object.assign({ kind: 'document', multiple: false }, opts ?? {});
+    \\        const requestId = 'pick-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('mobilePick', (p) => {
+    \\          if (!p || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.mobile', {
+    \\          action: 'pick', request_id: requestId, kind: o.kind, multiple: !!o.multiple,
+    \\          mime_types: Array.isArray(o.mimeTypes) ? o.mimeTypes : [],
+    \\        }).catch((e) => finish({ ok: false, cancelled: false, files: [], error: String(e) }));
+    \\      }),
     \\    },
     \\    notification: {
     \\      show: (opts) => builtin('__zilt.notification', Object.assign({ action: 'show' }, opts ?? {})),
@@ -2178,9 +2200,7 @@ test "v0.3.10 C2: decodeIsolated 密封往返 + 明文伪造区分" {
         sig_hex[i * 2] = "0123456789abcdef"[(b >> 4) & 0xF];
         sig_hex[i * 2 + 1] = "0123456789abcdef"[b & 0xF];
     }
-    const raw = try std.fmt.allocPrint(testing.allocator,
-        "{{\"zilt\":1,\"kind\":\"invoke\",\"id\":7,\"method\":\"greet\",\"args\":{{\"name\":\"iso\"}},\"sealed\":{{\"n\":\"{s}\",\"s\":\"{s}\"}}}}",
-        .{ nonce_hex, sig_hex });
+    const raw = try std.fmt.allocPrint(testing.allocator, "{{\"zilt\":1,\"kind\":\"invoke\",\"id\":7,\"method\":\"greet\",\"args\":{{\"name\":\"iso\"}},\"sealed\":{{\"n\":\"{s}\",\"s\":\"{s}\"}}}}", .{ nonce_hex, sig_hex });
     defer testing.allocator.free(raw);
     var d = try decodeIsolated(testing.allocator, raw, key);
     defer d.deinit();
@@ -2195,9 +2215,7 @@ test "v0.3.10 C2: decodeIsolated 密封往返 + 明文伪造区分" {
     try testing.expect(isolation.verifyJson(&cache, key, d.msg.invoke.seal.?.nonce_hex, d.msg.invoke.method, d.msg.invoke.args_json, d.msg.invoke.seal.?.sig_hex));
 
     // 篡改 args → 签名不符
-    const tampered_raw = try std.fmt.allocPrint(testing.allocator,
-        "{{\"zilt\":1,\"kind\":\"invoke\",\"id\":8,\"method\":\"greet\",\"args\":{{\"name\":\"hacked\"}},\"sealed\":{{\"n\":\"{s}\",\"s\":\"{s}\"}}}}",
-        .{ nonce_hex, sig_hex });
+    const tampered_raw = try std.fmt.allocPrint(testing.allocator, "{{\"zilt\":1,\"kind\":\"invoke\",\"id\":8,\"method\":\"greet\",\"args\":{{\"name\":\"hacked\"}},\"sealed\":{{\"n\":\"{s}\",\"s\":\"{s}\"}}}}", .{ nonce_hex, sig_hex });
     defer testing.allocator.free(tampered_raw);
     var d2 = try decodeIsolated(testing.allocator, tampered_raw, key);
     defer d2.deinit();

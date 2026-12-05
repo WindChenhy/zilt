@@ -14,6 +14,7 @@ on:
     paths:
       - "src/zilt/platform/ios/**"
       - "src/mobile_ios_main.zig"
+      - "src/zilt/mobile_store.zig"
       - "src/tools/mobile_cli.zig"
       - "src/zilt/platform/mod.zig"
       - "src/zilt/platform/interface.zig"
@@ -191,6 +192,10 @@ jobs:
           grep -qF "[ios] haptic ok=true style=medium" ios-run.log
           grep -qF "[ios] notification requested title=Zilt iOS" ios-run.log
           grep -qF "[ios] shareOk=true hapticOk=true" ios-run.log
+          # v0.10.3：Keychain 加密 store + 移动事件对齐
+          grep -qF "[ios] keychain store ok" ios-run.log
+          grep -qF "[ios] store ok=true" ios-run.log
+          grep -qE "\[ios\] orientation (portrait|landscape) dark=(true|false)" ios-run.log
           # 深链：代码已落地，但 simctl openurl 在模拟器上未触达
           # application:openURL:options:（0.9.4 排查）——这里只记录，不作门禁
           # 深链：包内 CFBundleURLTypes 已确认，但 simctl openurl 在模拟器上不拉起应用

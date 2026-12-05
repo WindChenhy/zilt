@@ -38,5 +38,7 @@ fn mobileConfig() zilt.Config {
         .url = "zilt://app/index.html",
         // 单窗口：不启用多窗口/持久窗口状态（iOS 由系统恢复）
         .persist_window_state = false,
+        // v0.10.3：与 Android Keystore 对等的 Keychain 加密 store
+        .store_encrypted = true,
     };
 }

@@ -195,6 +195,13 @@ pub const Args = struct {
     rid: ?i64 = null,
     /// v0.1.23：CDP 参数 JSON 文本（__zilt.webview action=cdp）
     params_json: ?[]const u8 = null,
+    /// v0.10.3：移动端异步请求 id（`__zilt.mobile` action=pick；结果经
+    /// `mobilePick` 事件以同一 id 回传，JS 侧 Promise 据此配对）。
+    request_id: ?[]const u8 = null,
+    /// v0.10.3：picker 是否多选
+    multiple: ?bool = null,
+    /// v0.10.3：picker 允许的 MIME/UTI 列表（空 = 平台默认）
+    mime_types: ?[]const []const u8 = null,
 };
 
 pub fn isBuiltin(method: []const u8) bool {
@@ -282,7 +289,6 @@ fn pluginsCmd(ctx: ipc.Context, a: Args) ![]u8 {
 /// v0.1.16：前端对话框（window.zilt.dialog）——复用 Context.dialog_fn，
 /// 在 UI 线程模态执行（IPC 在消息循环里分发，与 Tauri 行为一致）。
 /// ---------------------------------------------------------------------------
-
 /// 扁平 JSON 参数 → 对话框请求。filters 用结构数组：[{name, pattern}]。
 fn dialogCmd(ctx: ipc.Context, a: Args) ![]u8 {
     const eql = std.mem.eql;
@@ -694,13 +700,29 @@ fn clipboardCmd(ctx: ipc.Context, a: Args) ![]u8 {
 /// v0.9.3：`window.zilt.mobile.*` —— 把 action 与已知字段重新序列化后交给后端，
 /// 后端再按自己的平台语义解析（iOS 用 UIActivityViewController / UIImpactFeedbackGenerator）。
 fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
-    const args = try std.fmt.allocPrint(ctx.allocator, "{{\"action\":{f},\"text\":{f},\"url\":{f},\"title\":{f},\"kind\":{f}}}", .{
-        std.json.fmt(a.action, .{}),
-        std.json.fmt(a.text orelse "", .{}),
-        std.json.fmt(a.url orelse "", .{}),
-        std.json.fmt(a.title orelse "", .{}),
-        std.json.fmt(a.kind orelse "", .{}),
-    });
+    // v0.10.3：picker 走异步事件回传（request_id 由 JS 生成）；其余字段原样透传，
+    // 由平台后端按自己的语义解析（iOS UIDocumentPicker/Android SAF）。
+    const mimes = try std.json.Stringify.valueAlloc(
+        ctx.allocator,
+        a.mime_types orelse &[_][]const u8{},
+        .{},
+    );
+    defer ctx.allocator.free(mimes);
+    const args = try std.fmt.allocPrint(
+        ctx.allocator,
+        "{{\"action\":{f},\"text\":{f},\"url\":{f},\"title\":{f},\"kind\":{f}," ++
+            "\"request_id\":{f},\"multiple\":{s},\"mime_types\":{s}}}",
+        .{
+            std.json.fmt(a.action, .{}),
+            std.json.fmt(a.text orelse "", .{}),
+            std.json.fmt(a.url orelse "", .{}),
+            std.json.fmt(a.title orelse "", .{}),
+            std.json.fmt(a.kind orelse "", .{}),
+            std.json.fmt(a.request_id orelse "", .{}),
+            if (a.multiple orelse false) "true" else "false",
+            mimes,
+        },
+    );
     defer ctx.allocator.free(args);
     return ctx.mobileAction(a.action, args);
 }
@@ -865,7 +887,8 @@ pub fn systemRequestFromArgs(method: []const u8, a: Args) !system_api.Request {
         // v0.3.16 G18：任务栏文本徽标（空文本 = 清除；Wails SetBadge 对齐）
         if (eql(u8, a.action, "badge")) return .{ .taskbar = .{ .badge = if (a.text) |t|
             (if (t.len == 0) null else .{ .text = t, .bg_color = a.bg_color orelse 0xE81123, .text_color = a.fg_color orelse 0xFFFFFF })
-        else null } };
+        else
+            null } };
         // v0.4.0 H10：数值徽标（Tauri set_badge_count 对齐；0 = 清除）
         if (eql(u8, a.action, "badgeCount")) return .{ .taskbar = .{ .badge_count = a.badge_count orelse 0 } };
         return error.UnknownTaskbarAction;

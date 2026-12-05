@@ -63,6 +63,12 @@ pub const sys = @import("sys.zig");
 pub const platform_windows = @import("platform/windows/mod.zig");
 /// v0.2.0：平台后端选择层（platform/<os>/backend.zig）+ 契约校验
 pub const platform = @import("platform/mod.zig");
+/// v0.10.0：Android JNI 公开面（仅 .android 目标；桌面构图不分析）
+/// Zig 0.17 的 Android 目标 os.tag 仍是 `.linux`，用 abi == .android 区分。
+pub const mobile_android = if (builtin.os.tag == .linux and builtin.abi == .android)
+    @import("platform/android/api.zig")
+else
+    struct {};
 
 /// 运行应用（入口）。config 为编译期值（commands 等类型字段要求）。
 /// 平台选择与契约校验在 `platform/mod.zig`，本函数只做转发。
@@ -132,6 +138,8 @@ test {
     _ = @import("net.zig");
     _ = @import("log.zig");
     _ = @import("ipc.zig");
+    _ = @import("mobile_store.zig"); // v0.10.3：iOS/Android 共享加密 store 语义
+    _ = @import("platform/android/jni.zig"); // v0.10.0：JNI 函数表槽位布局（纯逻辑测试）
     _ = @import("bindings.zig");
     _ = @import("bundler.zig");
     _ = @import("flavor_merge.zig"); // v0.6.0a：RFC 7396 合并引擎

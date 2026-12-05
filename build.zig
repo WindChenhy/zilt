@@ -213,6 +213,94 @@ fn linkWindowsLibs(module: *std.Build.Module) void {
     }
 }
 
+/// GitHub ubuntu runner 的 Android SDK 默认位置（env 未导出时兜底）。
+fn defaultAndroidSdk(b: *std.Build) ?[]const u8 {
+    const builtin = @import("builtin");
+    if (builtin.os.tag != .linux) return null;
+    const path = "/usr/local/lib/android/sdk";
+    std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch return null;
+    return path;
+}
+
+/// v0.10.0：Android NDK 探测（CI/本地无需手动导出 NDK 路径）。
+/// 解析顺序：ANDROID_NDK_ROOT / ANDROID_NDK_HOME → SDK/ndk/<候选版本>。
+fn findAndroidNdk(b: *std.Build) ?[]const u8 {
+    const builtin = @import("builtin");
+    const host_tag = if (builtin.os.tag == .windows)
+        "windows-x86_64"
+    else if (builtin.os.tag == .macos)
+        "darwin-x86_64"
+    else
+        "linux-x86_64";
+
+    const valid = struct {
+        fn check(bld: *std.Build, root: []const u8, host: []const u8) bool {
+            const sysroot = std.fmt.allocPrint(
+                bld.allocator,
+                "{s}/toolchains/llvm/prebuilt/{s}/sysroot",
+                .{ root, host },
+            ) catch return false;
+            defer bld.allocator.free(sysroot);
+            std.Io.Dir.accessAbsolute(bld.graph.io, sysroot, .{}) catch return false;
+            return true;
+        }
+    };
+
+    if (b.graph.environ_map.get("ANDROID_NDK_ROOT")) |root| {
+        if (valid.check(b, root, host_tag)) return b.dupe(root);
+    }
+    if (b.graph.environ_map.get("ANDROID_NDK_HOME")) |root| {
+        if (valid.check(b, root, host_tag)) return b.dupe(root);
+    }
+    const sdk = b.graph.environ_map.get("ANDROID_HOME") orelse
+        b.graph.environ_map.get("ANDROID_SDK_ROOT") orelse
+        defaultAndroidSdk(b) orelse return null;
+    const versions = [_][]const u8{
+        "27.0.12077973", "28.2.13676358", "27.2.12479018", "28.0.13004108",
+        "26.3.11579264", "26.1.10909125", "25.2.9519653",  "24.0.8215888",
+    };
+    for (versions) |v| {
+        const root = std.fmt.allocPrint(b.allocator, "{s}/ndk/{s}", .{ sdk, v }) catch return null;
+        if (valid.check(b, root, host_tag)) return root;
+        b.allocator.free(root);
+    }
+    return null;
+}
+
+/// v0.10.0：Zig 交叉编译 Android 所需的 libc 路径文件（NDK sysroot）。
+fn androidLibcFile(b: *std.Build, ndk_root: []const u8, triple: []const u8, api: u32) std.Build.LazyPath {
+    const builtin = @import("builtin");
+    const host_tag = if (builtin.os.tag == .windows)
+        "windows-x86_64"
+    else if (builtin.os.tag == .macos)
+        "darwin-x86_64"
+    else
+        "linux-x86_64";
+    const sysroot = std.fmt.allocPrint(
+        b.allocator,
+        "{s}/toolchains/llvm/prebuilt/{s}/sysroot",
+        .{ ndk_root, host_tag },
+    ) catch @panic("OOM");
+    const libdir = std.fmt.allocPrint(
+        b.allocator,
+        "{s}/usr/lib/{s}/{d}",
+        .{ sysroot, triple, api },
+    ) catch @panic("OOM");
+    const text = std.fmt.allocPrint(
+        b.allocator,
+        "include_dir={s}/usr/include\n" ++
+            "sys_include_dir={s}/usr/include/{s}\n" ++
+            "cc_dir={s}\n" ++
+            "crt_dir={s}\n" ++
+            "msvc_lib_dir=\n" ++
+            "kernel32_lib_dir=\n" ++
+            "darwin_sdk_dir=\n",
+        .{ sysroot, sysroot, triple, libdir, libdir },
+    ) catch @panic("OOM");
+    const wf = b.addWriteFiles();
+    return wf.add(b.fmt("android-libc-{s}.txt", .{triple}), text);
+}
+
 pub fn build(b: *std.Build) void {
     // 默认 windows-gnu：Zig 自带 MinGW 导入库，无 MSVC 的机器也能开箱构建。
     // 仅在 Windows 宿主生效——`.gnu` ABI 对 macOS 非法（native macos-gnu 无法
@@ -701,6 +789,96 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // ---- v0.10.0：Android 共享库（`libzilt.so`，NDK 双 ABI）----
+    // Gradle 侧从 zig-out/android/jniLibs/<abi>/libzilt.so 打包；
+    // 需要 Android SDK + NDK（ANDROID_NDK_ROOT 或 ANDROID_HOME/ndk/<r27>）。
+    {
+        const android_step = b.step("mobile-android-lib", "构建 Android 共享库（arm64-v8a + x86_64，需 NDK）");
+        if (findAndroidNdk(b)) |ndk| {
+            const android_api: u32 = 26;
+            const builtin = @import("builtin");
+            const host_tag = if (builtin.os.tag == .windows)
+                "windows-x86_64"
+            else if (builtin.os.tag == .macos)
+                "darwin-x86_64"
+            else
+                "linux-x86_64";
+            const variants = [_]struct {
+                name: []const u8,
+                abi: []const u8,
+                triple: []const u8,
+                jnilib: []const u8,
+            }{
+                .{ .name = "android-arm64", .abi = "aarch64-linux-android", .triple = "aarch64-linux-android", .jnilib = "arm64-v8a" },
+                .{ .name = "android-x64", .abi = "x86_64-linux-android", .triple = "x86_64-linux-android", .jnilib = "x86_64" },
+            };
+            const assets_rel = codegen.fsJoinRel(b.allocator, payload_dir, "assets.zig") catch unreachable;
+            for (variants) |v| {
+                var q = std.Target.Query.parse(.{ .arch_os_abi = v.abi }) catch @panic("bad android target");
+                // Zig 0.17 的 Android API level 走独立字段（不是 os_version_min）
+                q.android_api_level = @intCast(android_api);
+                const android_target = b.resolveTargetQuery(q);
+                const zm = b.addModule(b.fmt("zilt-{s}", .{v.name}), .{
+                    .root_source_file = b.path("src/zilt/root.zig"),
+                    .target = android_target,
+                    .optimize = optimize,
+                    .imports = &.{std.Build.Module.Import{ .name = "app_meta_opts", .module = meta_opts }},
+                });
+                const fm = flavor_build.addFlavorModule(b, zm, resolved.merged, android_target, optimize);
+                const am = b.createModule(.{
+                    .root_source_file = b.path(assets_rel),
+                    .target = android_target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "zilt", .module = zm }},
+                });
+                const cfgm = b.createModule(.{
+                    .root_source_file = b.path("src/app_config.zig"),
+                    .target = android_target,
+                    .optimize = optimize,
+                    .imports = &.{
+                        .{ .name = "zilt", .module = zm },
+                        .{ .name = "zilt_assets", .module = am },
+                        .{ .name = "flavor_gen", .module = fm },
+                    },
+                });
+                const metam = b.createModule(.{
+                    .root_source_file = b.path("src/app_meta.zig"),
+                    .target = android_target,
+                    .optimize = optimize,
+                    .imports = &.{.{ .name = "app_meta_opts", .module = meta_opts }},
+                });
+                const mainm = b.createModule(.{
+                    .root_source_file = b.path("src/mobile_android_main.zig"),
+                    .target = android_target,
+                    .optimize = optimize,
+                    .link_libc = true,
+                    .imports = &.{
+                        .{ .name = "zilt", .module = zm },
+                        .{ .name = "app_config", .module = cfgm },
+                        .{ .name = "app_meta", .module = metam },
+                    },
+                });
+                const sysroot = b.fmt("{s}/toolchains/llvm/prebuilt/{s}/sysroot", .{ ndk, host_tag });
+                mainm.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib/{s}/{d}", .{ sysroot, v.triple, android_api }) });
+                mainm.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/usr/lib/{s}", .{ sysroot, v.triple }) });
+                mainm.linkSystemLibrary("log", .{});
+                const lib = b.addLibrary(.{ .linkage = .dynamic, .name = "zilt", .root_module = mainm });
+                lib.setLibCFile(androidLibcFile(b, ndk, v.triple, android_api));
+                lib.bundle_compiler_rt = true;
+                const install = b.addInstallArtifact(lib, .{
+                    .dest_dir = .{ .override = .{ .custom = b.fmt("android/jniLibs/{s}", .{v.jnilib}) } },
+                    .dest_sub_path = "libzilt.so",
+                });
+                android_step.dependOn(&install.step);
+            }
+        } else {
+            android_step.dependOn(&b.addFail(
+                "`mobile-android-lib` 需要 Android NDK：设置 ANDROID_NDK_ROOT，或把 NDK 装在 " ++
+                    "$ANDROID_HOME/ndk/<版本>（推荐 r27 = 27.0.12077973）。",
+            ).step);
+        }
+    }
+
     // ---- v0.7.0：demo 插件（进程外插件回环冒烟用）----
     // 安装布局 zig-out/plugins/demo/{zilt-plugin.json, bin/demo-plugin(.exe)}——
     // 应用 Config.plugins 以 "zig-out/plugins/demo" 为来源装载。
@@ -845,6 +1023,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "app_meta", .module = app_meta_mod },
         },
     });
+    // mobile_cli 的 getEnv 走 std.c.getenv（非 Windows）——显式链 libc，
+    // 避免 Linux 上 std.c.getenv 在链接期缺符号。
+    if (!is_windows) cli_mod.link_libc = true;
     const cli_exe = b.addExecutable(.{ .name = "zilt", .root_module = cli_mod });
     if (is_windows) {
         cli_mod.linkSystemLibrary("user32", .{});

@@ -97,55 +97,54 @@ pub const Capability = enum {
     // v0.3.6：二进制 IPC（WebView2 SharedBuffer；WebKitGTK 无对等 API）
     binary_ipc,
     // v0.9.0：移动端标记（iOS/Android 共用；桌面清单不登记）。
-    // 其余移动能力标签（share/haptics/biometrics/safe_area/orientation/
-    // mobile_lifecycle）随对应切片实装时再加入——L8 契约要求枚举成员必须
-    // 出现在某个平台清单里，先加空标签会把它变成「声明了但没实现」。
     mobile,
+    // v0.10.3：移动端系统集成（iOS/Android 对等实装后才登记到清单）。
+    // biometrics 仍留待后续切片——L8 契约要求枚举成员必须出现在某个平台清单里。
+    share,
+    haptics,
+    safe_area,
+    orientation,
+    mobile_lifecycle,
+    /// 文档/照片选择（v0.10.3 统一 API：异步 `mobilePick` 事件回传）
+    picker,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
 pub const windows_capabilities = [_]Capability{
-    .window,                .multi_window,   .window_state,      .window_transparency,
-    .titlebar_overlay,      .per_window_proxy, .per_window_user_agent,
-    .webview_eval,          .devtools,       .downloads,         .data_partition,
-    .child_webview,         .screenshot,     .cdp,               .find_in_page,
-    .asset_server,          .custom_protocol, .csp,
-    .ipc_events,            .ipc_stream,
-    .capability_acl,        .fs_scopes,      .fs_watch,          .sql,
-    .store,                 .http,           .websocket,
-    .tray,                  .menu,           .notification,      .clipboard,
-    .drag_drop,             .dialog,         .autostart,         .deep_link,
-    .single_instance,       .global_hotkey,  .shell,             .sysinfo,
-    .theme,
-    .updater,               .headless,       .mcp,               .webdriver,
-    .packaging,
-    .taskbar,               .window_material, .pe_resources,     .authenticode,
-    .msix,
-    .real_scheme,           .incognito,      .background_throttling, .profile_settings,
-    .monitor_current,       .power_events,
-    .window_mask,           .hide_on_focus_lost, .window_key_bindings, .resize_dragging,
-    .prevent_overflow,      .tray_attach_window,   .binary_ipc,
+    .window,                .multi_window,       .window_state,          .window_transparency,
+    .titlebar_overlay,      .per_window_proxy,   .per_window_user_agent, .webview_eval,
+    .devtools,              .downloads,          .data_partition,        .child_webview,
+    .screenshot,            .cdp,                .find_in_page,          .asset_server,
+    .custom_protocol,       .csp,                .ipc_events,            .ipc_stream,
+    .capability_acl,        .fs_scopes,          .fs_watch,              .sql,
+    .store,                 .http,               .websocket,             .tray,
+    .menu,                  .notification,       .clipboard,             .drag_drop,
+    .dialog,                .autostart,          .deep_link,             .single_instance,
+    .global_hotkey,         .shell,              .sysinfo,               .theme,
+    .updater,               .headless,           .mcp,                   .webdriver,
+    .packaging,             .taskbar,            .window_material,       .pe_resources,
+    .authenticode,          .msix,               .real_scheme,           .incognito,
+    .background_throttling, .profile_settings,   .monitor_current,       .power_events,
+    .window_mask,           .hide_on_focus_lost, .window_key_bindings,   .resize_dragging,
+    .prevent_overflow,      .tray_attach_window, .binary_ipc,
 };
 
 /// Linux 目标能力（v0.2.0–v0.2.9 的验收清单）。
 /// 平台独占项（taskbar / mica / PE 资源 / Authenticode / MSIX）刻意不在列表内。
 pub const linux_target_capabilities = [_]Capability{
-    .window,                .multi_window,   .window_state,      .window_transparency,
-    .titlebar_overlay,      .per_window_user_agent, .per_window_proxy,
-    .webview_eval,          .devtools,       .downloads,         .data_partition,
-    .child_webview,         .screenshot,     .find_in_page,
-    .asset_server,          .custom_protocol, .csp,
-    .ipc_events,            .ipc_stream,
-    .capability_acl,        .fs_scopes,      .fs_watch,          .sql,
-    .store,                 .http,           .websocket,
-    .tray,                  .menu,           .notification,      .clipboard,
-    .drag_drop,             .dialog,         .autostart,         .deep_link,
-    .single_instance,       .global_hotkey,  .shell,             .sysinfo,
-    .theme,
-    .updater,               .headless,       .mcp,               .webdriver,
-    .packaging,
-    .real_scheme,           .incognito,      .monitor_current,   .power_events,
-    .window_mask,           .hide_on_focus_lost, .resize_dragging, .prevent_overflow,
+    .window,             .multi_window,          .window_state,     .window_transparency,
+    .titlebar_overlay,   .per_window_user_agent, .per_window_proxy, .webview_eval,
+    .devtools,           .downloads,             .data_partition,   .child_webview,
+    .screenshot,         .find_in_page,          .asset_server,     .custom_protocol,
+    .csp,                .ipc_events,            .ipc_stream,       .capability_acl,
+    .fs_scopes,          .fs_watch,              .sql,              .store,
+    .http,               .websocket,             .tray,             .menu,
+    .notification,       .clipboard,             .drag_drop,        .dialog,
+    .autostart,          .deep_link,             .single_instance,  .global_hotkey,
+    .shell,              .sysinfo,               .theme,            .updater,
+    .headless,           .mcp,                   .webdriver,        .packaging,
+    .real_scheme,        .incognito,             .monitor_current,  .power_events,
+    .window_mask,        .hide_on_focus_lost,    .resize_dragging,  .prevent_overflow,
     // v0.4.3 L6：tray_attach_window 实装（XEmbed 托盘：自建 GtkStatusIcon 左键
     // toggle + gtk_status_icon_get_geometry 定位；SNI：secondary activate 目标项
     // + 指针锚点；FFM 桌面禁用 hideOnFocusLost。GTK4（v0.6.1）：自实现 D-Bus SNI，
@@ -167,7 +166,41 @@ pub const ios_capabilities = [_]Capability{
     // 资产经 WKURLSchemeHandler 的 zilt://app 服务（无本地端口）
     .asset_server,
     .capability_acl,
+    // v0.10.3：与 Android 对齐的系统集成
+    .store,
+    .notification,
+    .clipboard,
+    .deep_link,
+    .sysinfo,
+    .share,
+    .haptics,
+    .picker,
+    .safe_area,
+    .orientation,
+    .mobile_lifecycle,
     // 移动端标记：首版只支持首窗口，无插件/无 MCP/无 headless
+    .mobile,
+};
+
+/// Android 目标能力（v0.10.0 起：JNI + WebViewAssetLoader + IPC；
+/// 系统集成在 0.10.2/0.10.3 补齐——与 iOS 清单逐项对齐）。
+pub const android_capabilities = [_]Capability{
+    .window,
+    .ipc_events,
+    // 资产经 WebViewAssetLoader 的 https://zilt.app 服务（无本地端口）
+    .asset_server,
+    .capability_acl,
+    .store,
+    .notification,
+    .clipboard,
+    .deep_link,
+    .sysinfo,
+    .share,
+    .haptics,
+    .picker,
+    .safe_area,
+    .orientation,
+    .mobile_lifecycle,
     .mobile,
 };
 
@@ -261,6 +294,21 @@ test "v0.2.0: 能力矩阵自身合法（无重复、覆盖核心项）" {
     try check.unique(&linux_target_capabilities);
     try check.unique(&macos_target_capabilities);
     try check.unique(&ios_capabilities);
+    try check.unique(&android_capabilities);
+
+    // v0.10.4：两端移动能力矩阵必须对齐（除平台独占项外）
+    for (ios_capabilities) |cap| {
+        if (!check.contains(&android_capabilities, cap)) {
+            std.debug.print("v0.10.4 能力矩阵漂移: iOS 有 {s}，Android 缺失\n", .{@tagName(cap)});
+            return error.MobileCapabilityDrift;
+        }
+    }
+    for (android_capabilities) |cap| {
+        if (!check.contains(&ios_capabilities, cap)) {
+            std.debug.print("v0.10.4 能力矩阵漂移: Android 有 {s}，iOS 缺失\n", .{@tagName(cap)});
+            return error.MobileCapabilityDrift;
+        }
+    }
 
     // 核心项：两平台都必须有（Linux 目标集缺任一即说明规划漏项）
     const core = [_]Capability{ .window, .ipc_events, .asset_server, .capability_acl, .sql, .http, .single_instance };
@@ -293,7 +341,8 @@ test "v0.4.0 L8: 能力清单覆盖全部枚举成员（防漂移契约）" {
         const in_win = check.contains(&windows_capabilities, cap);
         const in_linux = check.contains(&linux_target_capabilities, cap);
         const in_ios = check.contains(&ios_capabilities, cap);
-        if (!in_win and !in_linux and !in_ios) {
+        const in_android = check.contains(&android_capabilities, cap);
+        if (!in_win and !in_linux and !in_ios and !in_android) {
             std.debug.print("L8 drift: capability '{s}' implemented (enum member) but in NO platform list\n", .{name});
             return error.CapabilityListDrift;
         }

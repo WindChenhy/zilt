@@ -45,6 +45,15 @@
 	<!-- 首版最低 iOS 15.0（DESIGN_v0.9-v0.10_mobile.md D-0.9-3） -->
 	<key>MinimumOSVersion</key>
 	<string>15.0</string>
+	<!-- v0.10.3：文档/照片选择与相机/麦克风权限文案（权限探针会读取授权状态） -->
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>__APP_NAME__ 需要访问照片以选择图片。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>__APP_NAME__ 需要使用相机。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>__APP_NAME__ 需要使用麦克风。</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>__APP_NAME__ 需要访问文稿以导入文件。</string>
 	<!-- v0.9.4：深链 scheme（`xcrun simctl openurl booted "zilt://app/…"`） -->
 	<key>CFBundleURLTypes</key>
 	<array>

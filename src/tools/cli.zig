@@ -59,7 +59,25 @@ pub fn main(init: std.process.Init) !u8 {
         printVersion();
         return 0;
     }
-    if (eql(u8, cmd, "doctor")) return runDoctor(alloc, args.items[1..]);
+    if (eql(u8, cmd, "doctor")) {
+        // v0.10.0：`zilt doctor --mobile` 转移动端工具链检查（DESIGN §6.1）
+        for (args.items[1..]) |arg| {
+            if (eql(u8, arg, "--mobile")) {
+                print("zilt doctor --mobile → mobile doctor\n", .{});
+                var mob: [16][]const u8 = undefined;
+                var n: usize = 0;
+                mob[n] = "doctor";
+                n += 1;
+                for (args.items[1..]) |a| {
+                    if (eql(u8, a, "--mobile") or n >= mob.len) continue;
+                    mob[n] = a;
+                    n += 1;
+                }
+                return @import("mobile_cli.zig").mainCmd(mob[0..n], init.environ_map);
+            }
+        }
+        return runDoctor(alloc, args.items[1..]);
+    }
     if (eql(u8, cmd, "info")) return runInfo();
     // v0.6.0a：flavor 语法糖——翻译成 zig build -Dflavor/-Dconfig
     if (eql(u8, cmd, "build")) return runBuild(init, alloc, args.items[1..]);
@@ -233,9 +251,10 @@ fn runDoctor(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             return 2;
         } else if (eqlStr(arg, "--help") or eqlStr(arg, "-h")) {
             print(
-                \\用法: zilt doctor [--json] [--gtk=gtk4|gtk3]
+                \\用法: zilt doctor [--json] [--gtk=gtk4|gtk3] [--mobile]
                 \\  --json          机器可读输出（CI/脚本按 name+status 断言）
                 \\  --gtk=gtk3      Linux 按 GTK3 legacy 检查包名（默认 gtk4）
+                \\  --mobile        移动端工具链（Xcode / Android SDK+NDK+JDK）
                 \\  退出码：0 全过；1 有核心依赖缺失（counts 检查）。
                 \\
             , .{});
@@ -984,7 +1003,10 @@ fn runSelfUpdate(alloc: std.mem.Allocator, rest: []const []const u8) !u8 {
     while (i < rest.len) : (i += 1) {
         const a = rest[i];
         const val = if (i + 1 < rest.len) rest[i + 1] else null;
-        if (eql(u8, a, "--manifest") and val != null) { manifest_url = val; i += 1; } else if (eql(u8, a, "--pubkey") and val != null) {
+        if (eql(u8, a, "--manifest") and val != null) {
+            manifest_url = val;
+            i += 1;
+        } else if (eql(u8, a, "--pubkey") and val != null) {
             pubkey_hex = val;
             i += 1;
         } else if (eql(u8, a, "--github") and val != null) {

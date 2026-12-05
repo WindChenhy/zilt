@@ -14,7 +14,12 @@ const interface = @import("interface.zig");
 
 pub const Backend = switch (builtin.os.tag) {
     .windows => @import("windows/backend.zig"),
-    .linux => @import("linux/backend.zig"),
+    // Zig 0.17 的 Android 目标 os.tag = .linux + abi = .android（没有 .android tag），
+    // 必须先按 abi 分流，否则会误选 GTK 后端。
+    .linux => if (builtin.abi == .android)
+        @import("android/backend.zig")
+    else
+        @import("linux/backend.zig"),
     // v0.4.4：macOS 骨架（NSApplication + NSWindow）；WebView/IPC 分阶段补
     .macos => @import("macos/backend.zig"),
     // v0.9.0：iOS（UIKit + WKWebView，单窗口）
@@ -36,4 +41,3 @@ test "v0.2.0: 当前平台后端满足契约" {
     assertBackend(Backend);
     try @import("std").testing.expect(name.len > 0);
 }
-

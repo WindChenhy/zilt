@@ -5,7 +5,9 @@
 > 用户拍板（2026-12-01）：**v0.9 iOS-first，v0.10 Android + 移动端对等**；移动端之后再做 1.0 治理。
 > 对标：**Wails v3 移动端**（iOS WKWebView + UIKit / Android WebView + `WebViewAssetLoader`，
 > Go 编译为 `libwails.so`）；**Tauri 2.13**（iOS/Android stable、Android Activity、移动端多窗口、iOS 徽标）。
-> 状态：规划稿，未实施；切片实施前允许按实测微调。
+> 状态：**已实施（v0.10.4，2026-12-05）**；0.9.0–0.9.4 为 iOS 链路，0.10.0–0.10.4 为 Android
+> 与移动端对等（含两端统一 picker 异步 API 与 Keychain/Keystore 加密 store）。
+> 实施记录见 [MOBILE.md](MOBILE.md) 与 [MOBILE_DISTRIBUTION.md](MOBILE_DISTRIBUTION.md)。
 
 ---
 
@@ -81,8 +83,10 @@ Wails 的移动边界可直接借鉴：首版只支持首窗口；窗口几何/�
 - `interface.zig` 增加 `ios_capabilities` / `android_capabilities`，并新增能力枚举（按 L8 契约，
   每个枚举成员至少出现在一个平台清单里）：
   `mobile`、`share`、`haptics`、`biometrics`、`safe_area`、`orientation`、`mobile_lifecycle`。
-- 注意 Zig 的目标 OS 语义：iOS 是 `.ios`（不是 `.macos`），Android 是 `.android`（不是 `.linux`）。
-  平台判定需显式分支；`std` 中按 `.linux`/`.macos` 的假设不能直接套用。
+- 注意 Zig 的目标 OS 语义：iOS 是 `.ios`（不是 `.macos`）；**Zig 0.17 的 Android 目标
+  `os.tag` 仍是 `.linux`、`abi == .android`（枚举里没有 `.android` tag）**。
+  平台判定必须 `os.tag == .linux and abi == .android` 显式分流，否则会误选 GTK 后端
+  （0.10.0 实测踩坑，已在 `platform/mod.zig` 与 `root.zig` 修正）。
 - `build.zig` 增加 `is_ios` / `is_android`；桌面专用 step（bundle/dev/pack 等）在移动目标上
   给出明确原因或排除，不静默产出错误产物。
 
@@ -264,8 +268,7 @@ android/
   build.gradle.kts
   app/build.gradle.kts
   app/src/main/AndroidManifest.xml
-  app/src/main/java/.../MainActivity.kt
-  app/src/main/cpp/CMakeLists.txt
+  app/src/main/java/zilt/mobile/{MainActivity,Bridge,StoreCrypto}.kt
   app/src/main/assets/zilt/   # Gradle 构建期从 frontend/dist 复制
 ```
 

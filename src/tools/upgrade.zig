@@ -20,7 +20,12 @@ const alloc = std.heap.page_allocator;
 
 /// vendored 集合（目录 + 单文件）——升级时整体替换的唯一范围。
 pub const vendored_dirs = [_][]const u8{ "src/zilt", "src/tools" };
-pub const vendored_files = [_][]const u8{"src/pack_linux.zig"};
+pub const vendored_files = [_][]const u8{
+    "src/pack_linux.zig",
+    // v0.10.0：移动端入口（模板 build.zig 的 mobile-*-lib 步骤引用）
+    "src/mobile_ios_main.zig",
+    "src/mobile_android_main.zig",
+};
 
 var g_threaded: Io.Threaded = undefined;
 var g_threaded_ready = false;

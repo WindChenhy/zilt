@@ -23,6 +23,7 @@ targets:
       - framework: UIKit.framework
       - framework: WebKit.framework
       - framework: Foundation.framework
+      - framework: CoreFoundation.framework
       - framework: CoreGraphics.framework
       - framework: Security.framework
     # libzilt.a 由 `zig build mobile-ios-lib` 产出，链接时按目标 ABI 选择：

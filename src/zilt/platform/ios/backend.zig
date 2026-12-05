@@ -23,8 +23,11 @@ const builtin_cmds = @import("../../builtin.zig");
 const clipboard = @import("../../clipboard.zig");
 const system_api = @import("../../system_api.zig");
 const notification = @import("../../notification.zig");
+const mobile_store = @import("../../mobile_store.zig");
+const store_mod = @import("../../store.zig");
 const Config = @import("../../config.zig").Config;
 const objc = @import("../macos/objc.zig");
+const keychain = @import("keychain.zig");
 
 pub const platform_name = "ios";
 
@@ -38,7 +41,7 @@ extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, 
 /// 与 macOS 的 `__zilt.macosProbe` 同构（只是 event 名和 greet 参数换成 ios）。
 const probe_js =
     \\(async () => {
-    \\  let greet = null, err = null, clip = null, info = null;
+    \\  let greet = null, err = null, clip = null, info = null, storeOk = false;
     \\  try { greet = await window.zilt.invoke("greet", { name: "ios" }); }
     \\  catch (e) { err = String(e); }
     \\  try {
@@ -46,6 +49,11 @@ const probe_js =
     \\    const r = await window.zilt.invoke("__zilt.clipboard", { action: "read", format: "text" });
     \\    clip = r === null ? "null" : (typeof r === "string" ? r : (r && (r.text || r.value)) || "empty");
     \\  } catch (e) { clip = "ERR:" + String(e); }
+    \\  try {
+    \\    await window.zilt.store.set("zilt-smoke", "ios-store");
+    \\    storeOk = (await window.zilt.store.get("zilt-smoke")) === "ios-store";
+    \\    await window.zilt.store.remove("zilt-smoke");
+    \\  } catch (e) { storeOk = false; }
     \\  try { info = await window.zilt.invoke("__zilt.system", { action: "info", kind: "os" }); }
     \\  catch (e) { info = null; }
     \\  let share = null, haptic = null, notif = null;
@@ -58,12 +66,16 @@ const probe_js =
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
-    \\             err: err, title: document.title, href: location.href, clip: clip,
+    \\             err: err, title: document.title, href: location.href, clip: clip, storeOk: storeOk,
     \\             osName: info && info.name || null, osVersion: info && info.version || null,
     \\             batteryLevel: info && info.battery && info.battery.level,
     \\             batteryState: info && info.battery && info.battery.state,
     \\             cameraPerm: info && info.permissions && info.permissions.camera,
     \\             micPerm: info && info.permissions && info.permissions.microphone,
+    \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
+    \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches),
+    \\             safeTop: (window.__ziltSafeArea || {}).top,
+    \\             safeBottom: (window.__ziltSafeArea || {}).bottom,
     \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
     \\             notifOk: notif !== null && String(notif) !== "null"}});
     \\})();
@@ -72,6 +84,8 @@ const probe_js =
 /// `std.debug.print` 的 stderr 在模拟器上不进 unified log（CI 实证：只有 WebKit 的
 /// os_log 行），所以关键链路线走 NSLog。
 extern "c" fn NSLog(format: Id, ...) void;
+extern "c" fn NSHomeDirectory() Id;
+extern "c" fn UIImageJPEGRepresentation(image: Id, quality: f32) ?Id;
 
 pub fn run(comptime config: Config) !void {
     const App = Backend(config);
@@ -93,10 +107,18 @@ fn Backend(comptime config: Config) type {
         navigated: bool = false,
         ipc_ok: bool = false,
         assets: std.StringHashMapUnmanaged([]u8) = .empty,
+        // v0.10.3：Keychain 加密 store（与 Android Keystore 同一语义）
+        store: ?mobile_store.Session = null,
+        // v0.10.3：文档/照片选择（异步 delegate）
+        doc_picker_delegate: ?Id = null,
+        image_picker_delegate: ?Id = null,
+        pending_pick_id: ?[]u8 = null,
+        pick_seq: u32 = 0,
 
         fn main() !void {
             inst = .{ .alloc = std.heap.page_allocator };
             registerClasses();
+            initStorage();
             ilog("[ios] starting (app_id={s}, assets={d})", .{ config.app_id, config.assets.len });
             var argv: [2]?[*:0]u8 = .{ @constCast("zilt"), null };
             _ = UIApplicationMain(1, @ptrCast(&argv), null, objc.nsStringZ("ZiltAppDelegate"));
@@ -135,6 +157,93 @@ fn Backend(comptime config: Config) type {
             _ = objc.defineClass("ZiltNavigationDelegate", "WKNavigationDelegate", &.{
                 .{ .name = "webView:didFinishNavigation:", .imp = imp(&onNavigateFinish), .types = "v@:@@" },
             });
+            // v0.10.3：文档 / 照片选择（异步 delegate：didPick / cancel）
+            _ = objc.defineSubclass("ZiltDocumentPickerDelegate", "NSObject", &.{"UIDocumentPickerDelegate"}, &.{
+                .{ .name = "documentPicker:didPickDocumentsAtURLs:", .imp = imp(&onDocumentsPicked), .types = "v@:@@" },
+                .{ .name = "documentPickerWasCancelled:", .imp = imp(&onDocumentPickerCancelled), .types = "v@:@" },
+            });
+            _ = objc.defineSubclass("ZiltImagePickerDelegate", "NSObject", &.{ "UIImagePickerControllerDelegate", "UINavigationControllerDelegate" }, &.{
+                .{ .name = "imagePickerController:didFinishPickingMediaWithInfo:", .imp = imp(&onImagePicked), .types = "v@:@@" },
+                .{ .name = "imagePickerControllerDidCancel:", .imp = imp(&onImagePickerCancelled), .types = "v@:@" },
+            });
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.3：Keychain 加密 store（与 Android Keystore 对等）
+        // ------------------------------------------------------------------
+        fn initStorage() void {
+            const home_ns = NSHomeDirectory();
+            const home = nsToUtf8(inst.alloc, home_ns) catch return;
+            defer inst.alloc.free(home);
+            const root = std.fmt.allocPrint(inst.alloc, "{s}/Documents/{s}", .{ home, config.app_id }) catch return;
+            defer inst.alloc.free(root);
+            const secret_ops: ?mobile_store.SecretOps = if (config.store_encrypted) .{
+                .ctx = @ptrCast(&inst),
+                .get_fn = secretGet,
+                .set_fn = secretSet,
+                .delete_fn = secretDelete,
+            } else null;
+            inst.store = mobile_store.Session.init(inst.alloc, root, fileOps(), secret_ops) catch |err| blk: {
+                ilog("[ios] store init failed: {s}", .{@errorName(err)});
+                break :blk null;
+            };
+            if (inst.store != null) {
+                ilog("[ios] store ready (encrypted={s})", .{boolStr(secret_ops != null)});
+            }
+        }
+
+        fn fileOps() mobile_store.FileOps {
+            return .{ .ctx = @ptrCast(&inst), .read_fn = readFile, .write_fn = writeFile, .mkdir_fn = mkdirPath };
+        }
+
+        fn readFile(_: *anyopaque, alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
+            const ns = objc.msgSend(*const fn (Id, Sel, Id, c_ulong, ?*?Id) callconv(.c) ?Id)(
+                objc.cls("NSString"),
+                objc.sel("stringWithContentsOfFile:encoding:error:"),
+                objc.nsString(path.ptr, path.len),
+                4,
+                null,
+            ) orelse return null;
+            return nsToUtf8(alloc, ns) catch null;
+        }
+
+        fn writeFile(_: *anyopaque, path: []const u8, data: []const u8) bool {
+            return objc.msgSend(*const fn (Id, Sel, Id, bool, c_ulong, ?*?Id) callconv(.c) bool)(
+                objc.nsString(data.ptr, data.len),
+                objc.sel("writeToFile:atomically:encoding:error:"),
+                objc.nsString(path.ptr, path.len),
+                true,
+                4,
+                null,
+            );
+        }
+
+        fn mkdirPath(_: *anyopaque, path: []const u8) void {
+            const fm = msg0(Id, objc.cls("NSFileManager"), "defaultManager");
+            _ = objc.msgSend(*const fn (Id, Sel, Id, bool, ?Id, ?*?Id) callconv(.c) bool)(
+                fm,
+                objc.sel("createDirectoryAtPath:withIntermediateDirectories:attributes:error:"),
+                objc.nsString(path.ptr, path.len),
+                true,
+                null,
+                null,
+            );
+        }
+
+        fn secretGet(_: *anyopaque, alloc: std.mem.Allocator, key: []const u8) ?[]u8 {
+            return keychain.lookupValue(alloc, config.app_id, key);
+        }
+
+        fn secretSet(_: *anyopaque, key: []const u8, value: []const u8) anyerror!void {
+            keychain.storeValue(config.app_id, key, value) catch |err| {
+                ilog("[ios] keychain store failed: {s}", .{@errorName(err)});
+                return err;
+            };
+            ilog("[ios] keychain store ok", .{});
+        }
+
+        fn secretDelete(_: *anyopaque, key: []const u8) bool {
+            return keychain.deleteValue(config.app_id, key);
         }
 
         fn onDidFinishLaunching(_: Id, _: Sel, _: Id, options: ?Id) callconv(.c) bool {
@@ -222,12 +331,13 @@ fn Backend(comptime config: Config) type {
             layoutWebview(self);
             const ins = structMsg(Insets, view, "safeAreaInsets");
             ilog("[ios] safe area top={d} bottom={d} left={d} right={d}", .{
-                @as(i64, @intFromFloat(ins.top)), @as(i64, @intFromFloat(ins.bottom)),
+                @as(i64, @intFromFloat(ins.top)),  @as(i64, @intFromFloat(ins.bottom)),
                 @as(i64, @intFromFloat(ins.left)), @as(i64, @intFromFloat(ins.right)),
             });
             ilog("[ios] orientation {s} ({d}x{d})", .{
                 if (bounds.size.width > bounds.size.height) "landscape" else "portrait",
-                @as(i64, @intFromFloat(bounds.size.width)), @as(i64, @intFromFloat(bounds.size.height)),
+                @as(i64, @intFromFloat(bounds.size.width)),
+                @as(i64, @intFromFloat(bounds.size.height)),
             });
             const tc = msg0(Id, self, "traitCollection");
             const style: c_long = msg0(c_long, tc, "userInterfaceStyle");
@@ -258,15 +368,19 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         fn onEnterBackground(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle background", .{});
+            emitEvent("mobileLifecycle", "{\"state\":\"background\"}");
         }
         fn onEnterForeground(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle foreground", .{});
+            emitEvent("mobileLifecycle", "{\"state\":\"foreground\"}");
         }
         fn onBecomeActive(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle active", .{});
+            emitEvent("mobileLifecycle", "{\"state\":\"active\"}");
         }
         fn onResignActive(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle inactive", .{});
+            emitEvent("mobileLifecycle", "{\"state\":\"inactive\"}");
         }
         fn onMemoryWarning(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] memory warning", .{});
@@ -277,9 +391,16 @@ fn Backend(comptime config: Config) type {
             const view = msg0(Id, self, "view");
             const ins = structMsg(Insets, view, "safeAreaInsets");
             ilog("[ios] safe area top={d} bottom={d} left={d} right={d}", .{
-                @as(i64, @intFromFloat(ins.top)), @as(i64, @intFromFloat(ins.bottom)),
+                @as(i64, @intFromFloat(ins.top)),  @as(i64, @intFromFloat(ins.bottom)),
                 @as(i64, @intFromFloat(ins.left)), @as(i64, @intFromFloat(ins.right)),
             });
+            const payload = std.fmt.allocPrint(inst.alloc, "{{\"top\":{d},\"right\":{d},\"bottom\":{d},\"left\":{d}}}", .{
+                @as(i64, @intFromFloat(ins.top)),    @as(i64, @intFromFloat(ins.right)),
+                @as(i64, @intFromFloat(ins.bottom)), @as(i64, @intFromFloat(ins.left)),
+            }) catch return;
+            defer inst.alloc.free(payload);
+            emitEvent("safeAreaChanged", payload);
+            applySafeAreaJs();
         }
 
         fn onTransition(self: Id, _: Sel, size: Size, _: Id) callconv(.c) void {
@@ -287,6 +408,10 @@ fn Backend(comptime config: Config) type {
                 @as(i64, @intFromFloat(size.width)), @as(i64, @intFromFloat(size.height)),
             });
             layoutWebview(self);
+            emitEvent(
+                "orientationChanged",
+                if (size.width > size.height) "{\"orientation\":\"landscape\"}" else "{\"orientation\":\"portrait\"}",
+            );
         }
 
         fn onTraitChanged(self: Id, _: Sel, prev: Id) callconv(.c) void {
@@ -294,6 +419,33 @@ fn Backend(comptime config: Config) type {
             const tc = msg0(Id, self, "traitCollection");
             const style: c_long = msg0(c_long, tc, "userInterfaceStyle");
             ilog("[ios] trait dark={s} (style={d})", .{ boolStr(style == 2), style });
+            emitEvent(
+                "themeChanged",
+                if (style == 2) "{\"appearance\":\"dark\"}" else "{\"appearance\":\"light\"}",
+            );
+        }
+
+        /// v0.10.3：把当前安全区写入 `window.__ziltSafeArea`（与 Android 同名）。
+        fn applySafeAreaJs() void {
+            const wv = inst.webview orelse return;
+            const root = inst.root_vc orelse return;
+            const view = msg0(Id, root, "view");
+            const ins = structMsg(Insets, view, "safeAreaInsets");
+            const js = std.fmt.allocPrint(
+                inst.alloc,
+                "window.__ziltSafeArea={{\"top\":{d},\"right\":{d},\"bottom\":{d},\"left\":{d}}}",
+                .{
+                    @as(i64, @intFromFloat(ins.top)),    @as(i64, @intFromFloat(ins.right)),
+                    @as(i64, @intFromFloat(ins.bottom)), @as(i64, @intFromFloat(ins.left)),
+                },
+            ) catch return;
+            defer inst.alloc.free(js);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                wv,
+                objc.sel("evaluateJavaScript:completionHandler:"),
+                objc.nsString(js.ptr, js.len),
+                @as(?Id, null),
+            );
         }
 
         /// 把 WebView 铺到安全区内（刘海/Home Indicator 之外）。
@@ -312,7 +464,7 @@ fn Backend(comptime config: Config) type {
             _ = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) void)(wv, objc.sel("setFrame:"), frame);
         }
 
-fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
+        fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
             inst.navigated = true;
             ilog("[ios] page loaded", .{});
             // v0.9.4：冷启动深链在页面就绪后补发，避免 JS 还没订阅就丢事件
@@ -328,8 +480,10 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
                     if (ipc.encodeEvent(arena.allocator(), "deepLink", p) catch null) |ev| deliver(ev);
                 }
             }
-            // v0.9.1：注入探针 → invoke greet → 事件回传 → 这里断言往返
+            // v0.10.3：初始安全区写入 window.__ziltSafeArea（与 Android 同名）
             const wv = inst.webview orelse return;
+            applySafeAreaJs();
+            // v0.9.1：注入探针 → invoke greet → 事件回传 → 这里断言往返
             _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
                 wv,
                 objc.sel("evaluateJavaScript:completionHandler:"),
@@ -485,6 +639,15 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
                             jsonField(ev.payload_json, "cameraPerm"),
                             jsonField(ev.payload_json, "micPerm"),
                         });
+                        ilog("[ios] store ok={s}", .{jsonField(ev.payload_json, "storeOk")});
+                        ilog("[ios] orientation {s} dark={s}", .{
+                            jsonField(ev.payload_json, "orientation"),
+                            jsonField(ev.payload_json, "dark"),
+                        });
+                        ilog("[ios] safe area probe top={s} bottom={s}", .{
+                            jsonField(ev.payload_json, "safeTop"),
+                            jsonField(ev.payload_json, "safeBottom"),
+                        });
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
                             jsonField(ev.payload_json, "shareOk"),
                             jsonField(ev.payload_json, "hapticOk"),
@@ -556,6 +719,9 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
             url: []const u8 = "",
             title: []const u8 = "",
             kind: []const u8 = "",
+            request_id: []const u8 = "",
+            multiple: bool = false,
+            mime_types: []const []const u8 = &.{},
         };
 
         fn mobileEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
@@ -565,7 +731,230 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
             const a = parsed.value;
             if (std.mem.eql(u8, action, "share")) return shareSheet(alloc, a.text, a.url, a.title);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
+            if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a);
             return error.UnknownMobileAction;
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.3：文档/照片选择（UIDocumentPicker / UIImagePicker）
+        // ------------------------------------------------------------------
+        fn presentPicker(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.pending_pick_id != null) return error.PickInProgress;
+            inst.pending_pick_id = try inst.alloc.dupe(u8, a.request_id);
+            errdefer {
+                inst.alloc.free(inst.pending_pick_id.?);
+                inst.pending_pick_id = null;
+            }
+
+            const root = inst.root_vc orelse return error.NoRootViewController;
+            if (std.mem.eql(u8, a.kind, "image")) {
+                const picker = objc.allocInit(objc.cls("UIImagePickerController"));
+                _ = msg1(void, picker, "setSourceType:", @as(c_long, 0)); // photoLibrary
+                const types = objc.allocInit(objc.cls("NSMutableArray"));
+                _ = msg1(void, types, "addObject:", objc.nsStringZ("public.image"));
+                _ = msg1(void, picker, "setMediaTypes:", types);
+                if (inst.image_picker_delegate == null) {
+                    inst.image_picker_delegate = objc.allocInit(objc.cls("ZiltImagePickerDelegate"));
+                }
+                _ = msg1(void, picker, "setDelegate:", inst.image_picker_delegate.?);
+                _ = objc.msgSend(*const fn (Id, Sel, Id, bool, ?Id) callconv(.c) void)(
+                    root,
+                    objc.sel("presentViewController:animated:completion:"),
+                    picker,
+                    true,
+                    @as(?Id, null),
+                );
+            } else {
+                const types = objc.allocInit(objc.cls("NSMutableArray"));
+                _ = msg1(void, types, "addObject:", objc.nsStringZ("public.item"));
+                const picker = objc.msgSend(*const fn (Id, Sel, Id, c_long) callconv(.c) Id)(
+                    msg0(Id, objc.cls("UIDocumentPickerViewController"), "alloc"),
+                    objc.sel("initWithDocumentTypes:inMode:"),
+                    types,
+                    0, // UIDocumentPickerModeImport（系统复制到沙盒）
+                );
+                _ = msg1(void, picker, "setAllowsMultipleSelection:", a.multiple);
+                if (inst.doc_picker_delegate == null) {
+                    inst.doc_picker_delegate = objc.allocInit(objc.cls("ZiltDocumentPickerDelegate"));
+                }
+                _ = msg1(void, picker, "setDelegate:", inst.doc_picker_delegate.?);
+                _ = objc.msgSend(*const fn (Id, Sel, Id, bool, ?Id) callconv(.c) void)(
+                    root,
+                    objc.sel("presentViewController:animated:completion:"),
+                    picker,
+                    true,
+                    @as(?Id, null),
+                );
+            }
+            ilog("[ios] pick presented kind={s} multiple={s} id={s}", .{
+                a.kind, boolStr(a.multiple), a.request_id,
+            });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn onDocumentsPicked(_: Id, _: Sel, _: Id, urls: Id) callconv(.c) void {
+            const count: c_ulong = msg0(c_ulong, urls, "count");
+            var files: std.ArrayListUnmanaged([]u8) = .empty;
+            defer {
+                for (files.items) |item| inst.alloc.free(item);
+                files.deinit(inst.alloc);
+            }
+            var i: u32 = 0;
+            while (i < count) : (i += 1) {
+                const url = msg1(Id, urls, "objectAtIndex:", @as(c_ulong, i));
+                if (copyPickedUrl(url)) |record| files.append(inst.alloc, record) catch inst.alloc.free(record);
+            }
+            finishPick(files.items, false);
+        }
+
+        fn onDocumentPickerCancelled(_: Id, _: Sel, _: Id) callconv(.c) void {
+            finishPick(&.{}, true);
+        }
+
+        fn onImagePicked(_: Id, _: Sel, _: Id, info: Id) callconv(.c) void {
+            var files: std.ArrayListUnmanaged([]u8) = .empty;
+            defer {
+                for (files.items) |item| inst.alloc.free(item);
+                files.deinit(inst.alloc);
+            }
+            const key = objc.nsStringZ("UIImagePickerControllerOriginalImage");
+            if (msg1(?Id, info, "objectForKey:", key)) |image| {
+                if (UIImageJPEGRepresentation(image, 0.92)) |data| {
+                    if (writePickedData("jpg", "image/jpeg", data)) |record| {
+                        files.append(inst.alloc, record) catch inst.alloc.free(record);
+                    }
+                }
+            }
+            finishPick(files.items, false);
+        }
+
+        fn onImagePickerCancelled(_: Id, _: Sel, _: Id) callconv(.c) void {
+            finishPick(&.{}, true);
+        }
+
+        fn finishPick(files: []const []const u8, cancelled: bool) void {
+            const request_id = inst.pending_pick_id orelse return;
+            defer {
+                inst.alloc.free(request_id);
+                inst.pending_pick_id = null;
+            }
+            var out: std.ArrayListUnmanaged(u8) = .empty;
+            defer out.deinit(inst.alloc);
+            out.appendSlice(inst.alloc, "{\"requestId\":") catch return;
+            const rid = std.json.Stringify.valueAlloc(inst.alloc, request_id, .{}) catch return;
+            defer inst.alloc.free(rid);
+            out.appendSlice(inst.alloc, rid) catch return;
+            out.appendSlice(inst.alloc, ",\"ok\":true,\"cancelled\":") catch return;
+            out.appendSlice(inst.alloc, boolStr(cancelled)) catch return;
+            out.appendSlice(inst.alloc, ",\"files\":[") catch return;
+            for (files, 0..) |file, idx| {
+                if (idx != 0) out.append(inst.alloc, ',') catch return;
+                out.appendSlice(inst.alloc, file) catch return;
+            }
+            out.appendSlice(inst.alloc, "]}") catch return;
+            ilog("[ios] pick done cancelled={s} files={d}", .{ boolStr(cancelled), files.len });
+            emitEvent("mobilePick", out.items);
+        }
+
+        fn pickedDir(alloc: std.mem.Allocator) ?[]u8 {
+            const home_ns = NSHomeDirectory();
+            const home = nsToUtf8(alloc, home_ns) catch return null;
+            defer alloc.free(home);
+            return std.fmt.allocPrint(alloc, "{s}/Documents/{s}/picked", .{ home, config.app_id }) catch null;
+        }
+
+        fn copyPickedUrl(url: Id) ?[]u8 {
+            const path_ns = msg0(?Id, url, "path") orelse return null;
+            const src = nsToUtf8(inst.alloc, path_ns) catch return null;
+            defer inst.alloc.free(src);
+            const name_ns = msg0(?Id, url, "lastPathComponent") orelse return null;
+            const name = nsToUtf8(inst.alloc, name_ns) catch return null;
+            defer inst.alloc.free(name);
+
+            const dir = pickedDir(inst.alloc) orelse return null;
+            defer inst.alloc.free(dir);
+            mkdirPath(@ptrCast(&inst), dir);
+            inst.pick_seq += 1;
+            const dst = std.fmt.allocPrint(inst.alloc, "{s}/{d}-{s}", .{ dir, inst.pick_seq, name }) catch return null;
+            defer inst.alloc.free(dst);
+
+            const fm = msg0(Id, objc.cls("NSFileManager"), "defaultManager");
+            const ok = objc.msgSend(*const fn (Id, Sel, Id, Id, ?*?Id) callconv(.c) bool)(
+                fm,
+                objc.sel("copyItemAtPath:toPath:error:"),
+                objc.nsString(src.ptr, src.len),
+                objc.nsString(dst.ptr, dst.len),
+                null,
+            );
+            if (!ok) {
+                ilog("[ios] pick copy failed: {s}", .{src});
+                return null;
+            }
+            return fileRecord(inst.alloc, name, mimeForName(name), dst, fileSize(dst));
+        }
+
+        fn writePickedData(ext: []const u8, mime: []const u8, data: Id) ?[]u8 {
+            const dir = pickedDir(inst.alloc) orelse return null;
+            defer inst.alloc.free(dir);
+            mkdirPath(@ptrCast(&inst), dir);
+            inst.pick_seq += 1;
+            const name = std.fmt.allocPrint(inst.alloc, "photo-{d}.{s}", .{ inst.pick_seq, ext }) catch return null;
+            defer inst.alloc.free(name);
+            const dst = std.fmt.allocPrint(inst.alloc, "{s}/{s}", .{ dir, name }) catch return null;
+            defer inst.alloc.free(dst);
+            const ok = objc.msgSend(*const fn (Id, Sel, Id, bool) callconv(.c) bool)(
+                data,
+                objc.sel("writeToFile:atomically:"),
+                objc.nsString(dst.ptr, dst.len),
+                true,
+            );
+            if (!ok) return null;
+            const len: c_ulong = msg0(c_ulong, data, "length");
+            return fileRecord(inst.alloc, name, mime, dst, @intCast(len));
+        }
+
+        fn fileRecord(alloc: std.mem.Allocator, name: []const u8, mime: []const u8, path: []const u8, size: u64) ?[]u8 {
+            const n = std.json.Stringify.valueAlloc(alloc, name, .{}) catch return null;
+            defer alloc.free(n);
+            const m = std.json.Stringify.valueAlloc(alloc, mime, .{}) catch return null;
+            defer alloc.free(m);
+            const p = std.json.Stringify.valueAlloc(alloc, path, .{}) catch return null;
+            defer alloc.free(p);
+            return std.fmt.allocPrint(alloc, "{{\"name\":{s},\"mime\":{s},\"size\":{d},\"path\":{s}}}", .{
+                n, m, size, p,
+            }) catch null;
+        }
+
+        fn fileSize(path: []const u8) u64 {
+            const fm = msg0(Id, objc.cls("NSFileManager"), "defaultManager");
+            const attrs = objc.msgSend(*const fn (Id, Sel, Id, ?*?Id) callconv(.c) ?Id)(
+                fm,
+                objc.sel("attributesOfItemAtPath:error:"),
+                objc.nsString(path.ptr, path.len),
+                null,
+            ) orelse return 0;
+            const key = objc.nsStringZ("NSFileSize");
+            const num = msg1(?Id, attrs, "objectForKey:", key) orelse return 0;
+            return msg0(u64, num, "unsignedLongLongValue");
+        }
+
+        fn mimeForName(name: []const u8) []const u8 {
+            const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return "application/octet-stream";
+            const ext = name[dot + 1 ..];
+            if (std.ascii.eqlIgnoreCase(ext, "png")) return "image/png";
+            if (std.ascii.eqlIgnoreCase(ext, "jpg") or std.ascii.eqlIgnoreCase(ext, "jpeg")) return "image/jpeg";
+            if (std.ascii.eqlIgnoreCase(ext, "gif")) return "image/gif";
+            if (std.ascii.eqlIgnoreCase(ext, "webp")) return "image/webp";
+            if (std.ascii.eqlIgnoreCase(ext, "pdf")) return "application/pdf";
+            if (std.ascii.eqlIgnoreCase(ext, "json")) return "application/json";
+            if (std.ascii.eqlIgnoreCase(ext, "txt")) return "text/plain";
+            if (std.ascii.eqlIgnoreCase(ext, "html")) return "text/html";
+            if (std.ascii.eqlIgnoreCase(ext, "js")) return "application/javascript";
+            if (std.ascii.eqlIgnoreCase(ext, "css")) return "text/css";
+            return "application/octet-stream";
         }
 
         fn shareSheet(alloc: std.mem.Allocator, text: []const u8, url: []const u8, title: []const u8) ![]u8 {
@@ -654,6 +1043,10 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
         fn systemEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
             switch (req) {
                 .info => |kind| return system_api.Result{ .json = try infoJson(alloc, kind) },
+                .store => |op| {
+                    const session = if (inst.store) |*s| s else return error.StoreNotAvailable;
+                    return session.handle(op, alloc);
+                },
                 else => return error.SystemNotAvailable,
             }
         }
@@ -685,13 +1078,10 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
                 objc.sel("authorizationStatusForMediaType:"),
                 objc.nsStringZ("soun"),
             );
-            const os_json = try std.fmt.allocPrint(alloc,
-                "{{\"name\":\"{s}\",\"version\":\"{s}\",\"arch\":\"arm64\",\"device\":\"{s}\",\"mobile\":true," ++
-                    "\"battery\":{{\"level\":{d},\"state\":{d}}},\"permissions\":{{\"camera\":{d},\"microphone\":{d}}}}}",
-                .{ name_ptr, ver_ptr, model_ptr, @as(i64, @intFromFloat(@max(level, 0) * 100)), bstate, cam, mic });
+            const os_json = try std.fmt.allocPrint(alloc, "{{\"name\":\"{s}\",\"version\":\"{s}\",\"arch\":\"arm64\",\"device\":\"{s}\",\"mobile\":true," ++
+                "\"battery\":{{\"level\":{d},\"state\":{d}}},\"permissions\":{{\"camera\":{d},\"microphone\":{d}}}}}", .{ name_ptr, ver_ptr, model_ptr, @as(i64, @intFromFloat(@max(level, 0) * 100)), bstate, cam, mic });
             defer alloc.free(os_json);
-            const monitors_json = try std.fmt.allocPrint(alloc,
-                "[{{\"index\":0,\"primary\":true,\"width\":{d},\"height\":{d},\"scale\":1}}]", .{ w, h });
+            const monitors_json = try std.fmt.allocPrint(alloc, "[{{\"index\":0,\"primary\":true,\"width\":{d},\"height\":{d},\"scale\":1}}]", .{ w, h });
             defer alloc.free(monitors_json);
             return switch (kind) {
                 .os => alloc.dupe(u8, os_json),
@@ -717,6 +1107,12 @@ fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
                 objc.nsString(script.ptr, script.len),
                 @as(?Id, null),
             );
+        }
+
+        fn emitEvent(name: []const u8, payload: []const u8) void {
+            const ev = ipc.encodeEvent(inst.alloc, name, payload) catch return;
+            defer inst.alloc.free(ev);
+            deliver(ev);
         }
     };
 }

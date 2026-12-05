@@ -48,7 +48,7 @@ clang -isysroot "$SDK_PATH" -target "$CLANG_TARGET" -fobjc-arc -O2 \
   "$ROOT/ios/main.m" \
   "$ZIG_DIR/libzilt.a" \
   -framework UIKit -framework WebKit -framework Foundation \
-  -framework CoreGraphics -framework Security -framework QuartzCore
+  -framework CoreFoundation -framework CoreGraphics -framework Security -framework QuartzCore
 
 echo "==> 组装 .app"
 cp "$ROOT/ios/Info.plist" "$OUT/$APP_NAME.app/Info.plist"

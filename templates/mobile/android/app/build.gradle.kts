@@ -1,0 +1,97 @@
+// v0.10.0：Zilt Android 应用模块。
+//
+// 原生库由仓库根的 `zig build mobile-android-lib` 产出到
+// `zig-out/android/jniLibs/<abi>/libzilt.so`，本模块只负责打包（无 CMake）。
+import java.io.File
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "zilt.mobile"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "__APP_ID__"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "__APP_VERSION__"
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    buildTypes {
+        debug {
+            isMinifyEnabled = false
+        }
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    // Zig 产物目录（android/ 的上一级 = 项目根）
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("../zig-out/android/jniLibs"))
+
+    buildFeatures {
+        buildConfig = true
+    }
+}
+
+dependencies {
+    implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.webkit:webkit:1.12.1")
+}
+
+// 构建前先跑 Zig（渠道：release 变体用 ReleaseSmall，debug 用 Debug）
+val zigOptimize: String = if (gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) })
+    "ReleaseSmall"
+else
+    "Debug"
+
+val buildZiltNative = tasks.register<Exec>("buildZiltNative") {
+    workingDir = rootProject.projectDir.parentFile
+    commandLine("zig", "build", "mobile-android-lib", "-Doptimize=$zigOptimize")
+    doFirst {
+        logger.lifecycle("zilt: zig build mobile-android-lib -Doptimize=$zigOptimize")
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(buildZiltNative)
+}
+
+// 资产：把前端 dist 复制到 assets/zilt（Gradle 构建期同步）
+val syncWebAssets = tasks.register<Sync>("syncWebAssets") {
+    val candidates = listOf(
+        rootProject.file("../frontend/dist"),
+        rootProject.file("../frontend"),
+    )
+    val source = candidates.firstOrNull { File(it, "index.html").exists() } ?: candidates.last()
+    from(source)
+    into(layout.projectDirectory.dir("src/main/assets/zilt"))
+    exclude("**/node_modules/**")
+    doFirst {
+        logger.lifecycle("zilt: sync web assets from ${source.absolutePath}")
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(syncWebAssets)
+}

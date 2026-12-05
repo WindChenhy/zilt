@@ -96,6 +96,16 @@ pub fn scaffold(template: []const u8, name: []const u8, dest: ?[]const u8) !void
     // 1) vendored 框架源码与工具（项目完全自包含）
     try copyTree("src/zilt", try join3(dest_dir, "src", "zilt"), false);
     try copyTree("src/tools", try join3(dest_dir, "src", "tools"), false);
+    // v0.10.0：移动端入口（模板 build.zig 的 mobile-*-lib 步骤引用）
+    for ([_][]const u8{ "mobile_ios_main.zig", "mobile_android_main.zig" }) |mobile_main| {
+        const src_path = try join2("src", mobile_main);
+        defer alloc.free(src_path);
+        const data = try readFile(src_path);
+        defer alloc.free(data);
+        const dst_path = try join3(dest_dir, "src", mobile_main);
+        defer alloc.free(dst_path);
+        try writeFile(dst_path, data);
+    }
     // v0.2.8：src/pack_linux.zig（vendored build.zig 的 Linux pack 步骤引用它；
     // 它只依赖 src/zilt/pack_formats.zig 等已 vendor 的路径，单文件拷贝即可）
     {
@@ -189,7 +199,8 @@ pub fn appIdAlloc(alloc2: std.mem.Allocator, name: []const u8) ![]u8 {
 }
 
 /// build.zig.zon 的 name 字段（合法标识符）：小写、非字母数字转 _、数字开头加前缀。
-pub fn zonName(name: []const u8) [64]u8 {    var out: [64]u8 = undefined;
+pub fn zonName(name: []const u8) [64]u8 {
+    var out: [64]u8 = undefined;
     var n: usize = 0;
     for (name) |c| {
         if (n >= out.len) break;
@@ -278,7 +289,7 @@ pub fn replacePlaceholders(alloc2: std.mem.Allocator, data: []const u8) ![]u8 {
                 try out.appendSlice(alloc2, version_value);
             } else if (std.mem.eql(u8, key, "ZON_NAME")) {
                 const zn = zonName(app_name_value);
-                try out.appendSlice(alloc2, zn[0..std.mem.indexOfScalar(u8, &zn, 0) orelse zn.len]);
+                try out.appendSlice(alloc2, zn[0 .. std.mem.indexOfScalar(u8, &zn, 0) orelse zn.len]);
             } else if (std.mem.eql(u8, key, "FINGERPRINT")) {
                 // Zig 包指纹：高 32 位随机 id（1..0xfffffffe），低 32 位 = crc32(zon name)
                 var fp: [4]u8 = undefined;

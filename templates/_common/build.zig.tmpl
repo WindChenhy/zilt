@@ -613,6 +613,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "app_meta", .module = app_meta_mod },
         },
     });
+    // mobile_cli 的 getEnv 走 std.c.getenv（非 Windows）——显式链 libc
+    if (!is_windows) cli_mod.link_libc = true;
     const cli_exe = b.addExecutable(.{ .name = "zilt", .root_module = cli_mod });
     if (is_windows) {
         cli_mod.linkSystemLibrary("user32", .{});
@@ -767,4 +769,15 @@ pub fn build(b: *std.Build) void {
         init_step_linux.dependOn(&init_run_linux.step);
         b.installArtifact(init_exe);
     }
+
+    // ---- v0.10.0：移动端静态/共享库（iOS libzilt.a / Android libzilt.so）----
+    // 与框架仓库共用 src/tools/mobile_build.zig；移动端壳工程由
+    // `zilt mobile init --platform ios|android` 生成。
+    const mobile_build = @import("src/tools/mobile_build.zig");
+    mobile_build.addSteps(b, .{
+        .payload_dir = payload_dir,
+        .meta_opts = meta_opts,
+        .merged = resolved.merged,
+        .optimize = optimize,
+    });
 }
