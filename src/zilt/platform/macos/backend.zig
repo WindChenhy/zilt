@@ -63,25 +63,10 @@ const probe_js =
     \\  try { eval2 = await window.zilt.eval("1+1"); }
     \\  catch (e) { evalErr = String(e); }
     \\  try {
-    \\    // WKWebView 不允许页面 fetch 跨自定义 scheme（实测 TypeError: Load failed），
-    \\    // 改用 iframe 导航；状态码/内容类型由 Zig 侧 [proto] 日志断言。
-    \\    await new Promise(function(resolve) {
-    \\      const f = document.createElement("iframe");
-    \\      f.style.display = "none";
-    \\      let done = false;
-    \\      const finish = function(ok) {
-    \\        if (done) return;
-    \\        done = true;
-    \\        protoOk = ok;
-    \\        if (f.parentNode) f.parentNode.removeChild(f);
-    \\        resolve();
-    \\      };
-    \\      f.onload = function() { finish(true); };
-    \\      f.onerror = function() { finish(false); };
-    \\      f.src = "json://localhost/probe";
-    \\      document.body.appendChild(f);
-    \\      setTimeout(function() { finish(false); }, 1500);
-    \\    });
+    \\    // 同源路径式自定义协议（/__proto/<name>）；跨 scheme fetch 会被 WKWebView 拒绝。
+    \\    const r = await fetch("/__proto/json");
+    \\    const t = await r.text();
+    \\    protoOk = r.status === 201 && t.indexOf('"proto":true') >= 0;
     \\  } catch (e) { protoErr = String(e); }
     \\  let chOk = false, chN = 0;
     \\  try {
@@ -2037,6 +2022,13 @@ fn Backend(comptime config: Config) type {
             };
             defer self.alloc.free(path);
 
+            // v0.10.7：路径式自定义协议（同源 `zilt://app/__proto/<name>/…`）。
+            // 页面内 fetch 同 origin 可用；真 scheme 式保留给顶层导航。
+            if (std.mem.startsWith(u8, path, protocol.prefix)) {
+                self.servePathProtocol(task, req, url, raw_url, path);
+                return;
+            }
+
             var headers: std.ArrayListUnmanaged(HeaderKV) = .empty;
             defer headers.deinit(self.alloc);
             if (config.security.csp) |csp| {
@@ -2107,6 +2099,58 @@ fn Backend(comptime config: Config) type {
             }
             log.print("[proto] {s} {s} -> {d} ({s}) {d} bytes", .{
                 method, raw_url, resp.status, resp.content_type, resp.body.len,
+            });
+            self.respondFull(task, url, resp.status, resp.content_type, resp.body, headers.items);
+        }
+
+        /// 路径式自定义协议：`/__proto/<name>/<rest>?<query>`（同源，fetch 可用）。
+        fn servePathProtocol(self: *Self, task: Id, req: Id, url: Id, raw_url: []const u8, path: []const u8) void {
+            const rest = path[protocol.prefix.len..];
+            var name: []const u8 = rest;
+            var sub: []const u8 = "";
+            if (std.mem.indexOfScalar(u8, rest, '/')) |i| {
+                name = rest[0..i];
+                sub = rest[i + 1 ..];
+            }
+            var query: []const u8 = "";
+            if (std.mem.indexOfScalar(u8, raw_url, '?')) |q| query = raw_url[q + 1 ..];
+
+            const p = protocol.find(config.protocols, name) orelse {
+                log.print("[proto] path '{s}' 未注册", .{name});
+                self.respondFull(task, url, 404, "text/plain; charset=utf-8", "unknown protocol", &.{});
+                return;
+            };
+            const method_ptr = msg0(?[*:0]const u8, req, "HTTPMethod");
+            const method: []const u8 = if (method_ptr) |m| std.mem.span(m) else "GET";
+            const ua_ptr = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) ?[*:0]const u8)(
+                req,
+                objc.sel("valueForHTTPHeaderField:"),
+                objc.nsStringZ("User-Agent"),
+            );
+            const ua: ?[]const u8 = if (ua_ptr) |u| std.mem.span(u) else null;
+
+            const resp = p.handle(.{
+                .name = name,
+                .path = sub,
+                .query = query,
+                .method = method,
+                .user_agent = ua,
+                .body = null,
+                .url = raw_url,
+            }, self.alloc) catch {
+                log.print("[proto] path '{s}' handler failed", .{name});
+                self.respondFull(task, url, 500, "text/plain; charset=utf-8", "protocol handler error", &.{});
+                return;
+            };
+            defer if (resp.owned) self.alloc.free(resp.body);
+
+            var headers: std.ArrayListUnmanaged(HeaderKV) = .empty;
+            defer headers.deinit(self.alloc);
+            for (resp.headers) |h| {
+                headers.append(self.alloc, .{ .name = h.name, .value = h.value }) catch {};
+            }
+            log.print("[proto] path GET {s} -> {d} ({s}) {d} bytes", .{
+                raw_url, resp.status, resp.content_type, resp.body.len,
             });
             self.respondFull(task, url, resp.status, resp.content_type, resp.body, headers.items);
         }
@@ -2225,6 +2269,7 @@ fn Backend(comptime config: Config) type {
                         // 真实往返断言：greet 的返回必须回到页面（Zig→JS deliver → Promise）
                         self.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, macos!") != null and
                             std.mem.indexOf(u8, ev.payload_json, "\"eval2\":2") != null and
+                            std.mem.indexOf(u8, ev.payload_json, "\"protoOk\":true") != null and
                             std.mem.indexOf(u8, ev.payload_json, "\"chOk\":true") != null;
                         log.print("[macos] ipc roundtrip greet={s} {s}", .{
                             boolStr(self.ipc_ok), ev.payload_json,
@@ -3278,7 +3323,7 @@ fn Backend(comptime config: Config) type {
                 boolStr(events_ok), self.ev_moved, self.ev_resized, self.ev_focus, self.ev_blur,
             });
 
-            const good = ok and size_ok and json_ok and appearance_ok and win_cmds_ok and events_ok and theme_ok and dock_ok and vibrancy_ok and state_ok and drag_ok and clip_ok and dialog_ok and menu_ok and tray_ok and tray_action_ok and notify_ok and deeplink_ok and single_ok and hotkey_ok and wv_zoom_ok and dv_ok and print_ok and pdf_ok and dl_ok and perm_ok and drop_ok and self.runSpawnProbe() and self.runProtocolProbe();
+            const good = ok and size_ok and json_ok and appearance_ok and win_cmds_ok and events_ok and theme_ok and dock_ok and vibrancy_ok and state_ok and drag_ok and clip_ok and dialog_ok and menu_ok and tray_ok and tray_action_ok and notify_ok and deeplink_ok and single_ok and hotkey_ok and wv_zoom_ok and dv_ok and print_ok and pdf_ok and dl_ok and perm_ok and drop_ok and self.runSpawnProbe();
             log.print("[macos] window ops ok={s} content={d}x{d} json={s}", .{
                 boolStr(good),
                 dimToU32(cs.w),
