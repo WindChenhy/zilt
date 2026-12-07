@@ -158,26 +158,14 @@ jobs:
             # 必须在启动应用**之前**写好：启动脚本在 install() 时扫描 `<files_dir>/plugins`，
             # 启动后再放不会被装载（实跑踩过）。
             # 经 stdin 写入是因为 run-as 无权读 /sdcard（scoped storage）。
+            # emulator-runner 逐行执行（每行一个 sh -c），所以这里只能写单行命令：
+            # heredoc / 跨行 for / 行尾反斜杠都会各自成段并报语法错。
             rm -rf mobile-plugins && mkdir -p mobile-plugins/notes mobile-plugins/broken
-            cat > mobile-plugins/notes/zilt-mobile-plugin.json <<'JSON'
-            { "name": "notes", "version": "0.1.0", "description": "ci probe",
-              "entry": "index.js",
-              "provides": { "commands": ["ping"], "events": ["changed"] },
-              "permissions": { "fs": ["appData/notes/**"] } }
-            JSON
-            cat > mobile-plugins/notes/index.js <<'JS'
-            export const commands = {
-              ping: function (args) { return { pong: true, got: args === undefined ? null : args }; }
-            };
-            JS
-            cat > mobile-plugins/broken/zilt-mobile-plugin.json <<'JSON'
-            { "name": "broken", "version": "0.1.0", "entry": "i.js",
-              "provides": { "commands": ["x"] }, "nope": 1 }
-            JSON
+            printf '%s\n' '{ "name": "notes", "version": "0.1.0", "description": "ci probe", "entry": "index.js", "provides": { "commands": ["ping"], "events": ["changed"] }, "permissions": { "fs": ["appData/notes/**"] } }' > mobile-plugins/notes/zilt-mobile-plugin.json
+            printf '%s\n' 'export const commands = {' '  ping: function (args) { return { pong: true, got: args === undefined ? null : args }; }' '};' > mobile-plugins/notes/index.js
+            printf '%s\n' '{ "name": "broken", "version": "0.1.0", "entry": "i.js", "provides": { "commands": ["x"] }, "nope": 1 }' > mobile-plugins/broken/zilt-mobile-plugin.json
             adb shell "run-as app.ziltdemo sh -c 'mkdir -p files/plugins/notes files/plugins/broken'"
-            for f in notes/zilt-mobile-plugin.json notes/index.js broken/zilt-mobile-plugin.json; do
-              adb shell "run-as app.ziltdemo sh -c 'cat > files/plugins/$f'" < "mobile-plugins/$f"
-            done
+            for f in notes/zilt-mobile-plugin.json notes/index.js broken/zilt-mobile-plugin.json; do adb shell "run-as app.ziltdemo sh -c 'cat > files/plugins/$f'" < "mobile-plugins/$f"; done
             # v0.10.5：HTTP 冒烟——宿主起静态 server，adb reverse 让设备侧 localhost
             # 打到宿主机；探针 URL 经 intent extra 传入（未传则应用不发请求）。
             rm -rf http-probe && mkdir -p http-probe
@@ -185,15 +173,10 @@ jobs:
             python3 -m http.server 8099 --bind 127.0.0.1 --directory http-probe > http-probe.log 2>&1 &
             probe_pid=$!
             sleep 1
-            if ! curl -sf http://127.0.0.1:8099/ping.txt > /dev/null; then
-              echo "::error::宿主 http probe server 没起来"
-              cat http-probe.log || true
-              exit 1
-            fi
+            curl -sf http://127.0.0.1:8099/ping.txt > /dev/null || (echo "::error::宿主 http probe server 没起来"; cat http-probe.log || true; exit 1)
             adb reverse tcp:8099 tcp:8099
             adb logcat -c
-            adb shell am start -n app.ziltdemo/zilt.mobile.MainActivity \
-              --es ziltHttpProbeUrl "http://localhost:8099/ping.txt"
+            adb shell am start -n app.ziltdemo/zilt.mobile.MainActivity --es ziltHttpProbeUrl "http://localhost:8099/ping.txt"
             sleep 20
             adb logcat -d -s Zilt:I > android-run.log || true
             adb exec-out screencap -p > android-shot.png || true
@@ -230,8 +213,7 @@ jobs:
             grep -qF "[android] mobilePlugins count=1" android-run.log
             grep -qF "[android] plugin catalog rawLen=1 parseErr=null" android-run.log
             grep -qF '"pong":true' android-run.log
-            grep -qF "deeplink zilt://app/cold?from=ci" android-deeplink.log || \
-              echo "::warning::深链 onNewIntent 未在 logcat 命中（待人工复核）"
+            grep -qF "deeplink zilt://app/cold?from=ci" android-deeplink.log || echo "::warning::深链 onNewIntent 未在 logcat 命中（待人工复核）"
             echo "Android 启动链 + IPC + store + 系统集成断言通过"
 
       - name: Upload evidence

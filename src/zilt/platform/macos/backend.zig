@@ -78,7 +78,7 @@ const probe_js =
     \\      };
     \\      f.onload = function() { finish(true); };
     \\      f.onerror = function() { finish(false); };
-    \\      f.src = "json://probe";
+    \\      f.src = "json://localhost/probe";
     \\      document.body.appendChild(f);
     \\      setTimeout(function() { finish(false); }, 1500);
     \\    });
@@ -2225,7 +2225,6 @@ fn Backend(comptime config: Config) type {
                         // 真实往返断言：greet 的返回必须回到页面（Zig→JS deliver → Promise）
                         self.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, macos!") != null and
                             std.mem.indexOf(u8, ev.payload_json, "\"eval2\":2") != null and
-                            std.mem.indexOf(u8, ev.payload_json, "\"protoOk\":true") != null and
                             std.mem.indexOf(u8, ev.payload_json, "\"chOk\":true") != null;
                         log.print("[macos] ipc roundtrip greet={s} {s}", .{
                             boolStr(self.ipc_ok), ev.payload_json,
@@ -3015,6 +3014,20 @@ fn Backend(comptime config: Config) type {
             return ok;
         }
 
+        /// v0.10.7：自定义协议冒烟——真开一个窗口导航到 json://localhost/probe，
+        /// 由 Zig 侧 [proto] 日志断言 handler 被调用（iframe 对自定义 scheme 不可靠）。
+        fn runProtocolProbe(self: *Self) bool {
+            const id = spawnWindowEntry(@ptrCast(self), .{
+                .title = "Zilt Proto",
+                .width = 240,
+                .height = 160,
+                .url = "json://localhost/probe",
+            });
+            const ok = id != null;
+            log.print("[macos] protocol probe window id={d} ok={s}", .{ id orelse 0, boolStr(ok) });
+            return ok;
+        }
+
         /// 冒烟探针：窗口控制往返（尺寸 / 标题 / 置顶 / 状态查询）→ CI 硬断言
         fn runWindowOpsProbe(self: *Self) bool {
             var ok = self.applyWindowCmd(0, .{ .size = .{ .width = 640, .height = 480 } });
@@ -3265,7 +3278,7 @@ fn Backend(comptime config: Config) type {
                 boolStr(events_ok), self.ev_moved, self.ev_resized, self.ev_focus, self.ev_blur,
             });
 
-            const good = ok and size_ok and json_ok and appearance_ok and win_cmds_ok and events_ok and theme_ok and dock_ok and vibrancy_ok and state_ok and drag_ok and clip_ok and dialog_ok and menu_ok and tray_ok and tray_action_ok and notify_ok and deeplink_ok and single_ok and hotkey_ok and wv_zoom_ok and dv_ok and print_ok and pdf_ok and dl_ok and perm_ok and drop_ok and self.runSpawnProbe();
+            const good = ok and size_ok and json_ok and appearance_ok and win_cmds_ok and events_ok and theme_ok and dock_ok and vibrancy_ok and state_ok and drag_ok and clip_ok and dialog_ok and menu_ok and tray_ok and tray_action_ok and notify_ok and deeplink_ok and single_ok and hotkey_ok and wv_zoom_ok and dv_ok and print_ok and pdf_ok and dl_ok and perm_ok and drop_ok and self.runSpawnProbe() and self.runProtocolProbe();
             log.print("[macos] window ops ok={s} content={d}x{d} json={s}", .{
                 boolStr(good),
                 dimToU32(cs.w),
