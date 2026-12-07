@@ -57,6 +57,9 @@
 	<!-- v0.10.7：定位（mobile.location；仅前台单次定位） -->
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>__APP_NAME__ 需要获取当前位置。</string>
+	<!-- v0.10.7：生物识别（Face ID / Touch ID） -->
+	<key>NSFaceIDUsageDescription</key>
+	<string>__APP_NAME__ 需要使用面容 ID 验证身份。</string>
 	<!-- v0.9.4：深链 scheme（`xcrun simctl openurl booted "zilt://app/…"`） -->
 	<key>CFBundleURLTypes</key>
 	<array>

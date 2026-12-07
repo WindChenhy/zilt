@@ -82,6 +82,10 @@ object Bridge {
     @JvmStatic
     external fun nativeOnLocationResult(json: String)
 
+    // v0.10.7：生物识别结果（BiometricPrompt 回调 → Zig → mobileBiometric 事件）
+    @JvmStatic
+    external fun nativeOnBiometricResult(json: String)
+
     // ---- v0.10.5：HTTP 结果回调（OkHttp 异步线程 → Zig → httpResponse/httpChunk/
     //      httpUploadProgress 事件）----
     @JvmStatic
@@ -118,6 +122,15 @@ object Bridge {
     @JvmStatic
     fun requestLocation(requestId: String) {
         activity?.requestLocation(requestId)
+    }
+
+    // v0.10.7：生物识别（结果走 nativeOnBiometricResult）
+    @JvmStatic
+    fun biometricStatus(): String = activity?.biometricStatus() ?: "{\"available\":false,\"type\":\"none\"}"
+
+    @JvmStatic
+    fun authenticateBiometric(requestId: String, reason: String) {
+        activity?.authenticateBiometric(requestId, reason)
     }
 
     @JvmStatic

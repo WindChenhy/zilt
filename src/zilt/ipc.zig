@@ -1630,6 +1630,29 @@ const runtime_js_head =
     \\        builtin('__zilt.mobile', { action: 'location', request_id: requestId })
     \\          .catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
     \\      }),
+    \\      // v0.10.7：生物识别。available() 同步返回 {available,type}；
+    \\      // authenticate(reason) → Promise，结果走 `mobileBiometric` 事件：
+    \\      //   {ok:true,requestId} / {ok:false,requestId,error,code}
+    \\      biometric: {
+    \\        available: () => builtin('__zilt.mobile', { action: 'biometricStatus' }),
+    \\        authenticate: (reason) => new Promise((resolve) => {
+    \\          const requestId = 'bio-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\          let done = false;
+    \\          const finish = (v) => {
+    \\            if (done) return;
+    \\            done = true;
+    \\            off();
+    \\            resolve(v);
+    \\          };
+    \\          const off = window.zilt.on('mobileBiometric', (p) => {
+    \\            if (!p || p.requestId !== requestId) return;
+    \\            finish(p);
+    \\          });
+    \\          builtin('__zilt.mobile', {
+    \\            action: 'biometric', request_id: requestId, reason: String(reason ?? ''),
+    \\          }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
+    \\        }),
+    \\      },
     \\    },
     \\    notification: {
     \\      show: (opts) => builtin('__zilt.notification', Object.assign({ action: 'show' }, opts ?? {})),

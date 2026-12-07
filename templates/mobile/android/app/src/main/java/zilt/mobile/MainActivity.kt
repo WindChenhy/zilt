@@ -41,7 +41,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -53,6 +53,8 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.webkit.JavaScriptReplyProxy
 import org.json.JSONArray
 import org.json.JSONObject
@@ -61,7 +63,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     companion object {
         private const val TAG = "Zilt"
         private const val ORIGIN = "https://zilt.app"
@@ -681,6 +683,58 @@ class MainActivity : ComponentActivity() {
         .put("requestId", rid)
         .put("error", err)
         .toString()
+
+    // v0.10.7：生物识别
+    fun biometricStatus(): String {
+        val can = BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+        val type = when {
+            Build.VERSION.SDK_INT >= 29 && packageManager.hasSystemFeature(PackageManager.FEATURE_FACE) -> "face"
+            packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT) -> "touch"
+            else -> "none"
+        }
+        return JSONObject()
+            .put("available", can == BiometricManager.BIOMETRIC_SUCCESS)
+            .put("type", type)
+            .toString()
+    }
+
+    fun authenticateBiometric(requestId: String, reason: String) {
+        runOnUiThread {
+            val prompt = BiometricPrompt(
+                this,
+                ContextCompat.getMainExecutor(this),
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        Bridge.nativeOnBiometricResult(
+                            JSONObject().put("ok", true).put("requestId", requestId).toString(),
+                        )
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        Bridge.nativeOnBiometricResult(
+                            JSONObject()
+                                .put("ok", false)
+                                .put("requestId", requestId)
+                                .put("error", errString.toString())
+                                .put("code", errorCode)
+                                .toString(),
+                        )
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        // 单次指纹不匹配仍可重试；最终结果由 error/succeeded 给出
+                    }
+                },
+            )
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Zilt")
+                .setSubtitle(if (reason.isEmpty()) "请验证身份" else reason)
+                .setNegativeButtonText("取消")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                .build()
+            prompt.authenticate(info)
+        }
+    }
 
     fun permissionStatus(kind: String): String {
         val permission = permissionName(kind) ?: return "granted"

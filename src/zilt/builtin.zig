@@ -44,6 +44,8 @@ pub const Args = struct {
     format: ?[]const u8 = null,
     kind: ?[]const u8 = null,
     text: ?[]const u8 = null,
+    /// v0.10.7：生物识别提示理由（mobile.biometric.authenticate(reason)）
+    reason: ?[]const u8 = null,
     html: ?[]const u8 = null,
     files: ?[]const []const u8 = null,
     enabled: ?bool = null,
@@ -711,13 +713,14 @@ fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
     const args = try std.fmt.allocPrint(
         ctx.allocator,
         "{{\"action\":{f},\"text\":{f},\"url\":{f},\"title\":{f},\"kind\":{f}," ++
-            "\"request_id\":{f},\"multiple\":{s},\"mime_types\":{s}}}",
+            "\"reason\":{f},\"request_id\":{f},\"multiple\":{s},\"mime_types\":{s}}}",
         .{
             std.json.fmt(a.action, .{}),
             std.json.fmt(a.text orelse "", .{}),
             std.json.fmt(a.url orelse "", .{}),
             std.json.fmt(a.title orelse "", .{}),
             std.json.fmt(a.kind orelse "", .{}),
+            std.json.fmt(a.reason orelse "", .{}),
             std.json.fmt(a.request_id orelse "", .{}),
             if (a.multiple orelse false) "true" else "false",
             mimes,

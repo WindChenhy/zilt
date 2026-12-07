@@ -71,6 +71,10 @@ const probe_js =
     \\  let geoWired = false;
     \\  try { await window.zilt.invoke("__zilt.mobile", { action: "location" }); }
     \\  catch (e) { geoWired = String(e).indexOf("MissingRequestId") >= 0; }
+    \\  let bioWired = false, bioAvail = null;
+    \\  try { await window.zilt.invoke("__zilt.mobile", { action: "biometric" }); }
+    \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
+    \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -85,7 +89,8 @@ const probe_js =
     \\             safeTop: (window.__ziltSafeArea || {}).top,
     \\             safeBottom: (window.__ziltSafeArea || {}).bottom,
     \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
-    \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired}});
+    \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired,
+    \\             bioWired: bioWired, bioAvail: bioAvail}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -125,6 +130,8 @@ fn Backend(comptime config: Config) type {
         location_manager: ?Id = null,
         location_delegate: ?Id = null,
         pending_location_id: ?[]u8 = null,
+        /// v0.10.7：生物识别（LAContext；reply 用全局 block，无捕获）
+        pending_biometric_id: ?[]u8 = null,
         pick_seq: u32 = 0,
         /// v0.10.4：ACL 运行时授权表（`{storage_root}/acl.json`；与 Linux/Windows 同语义）。
         /// `main()` 里 init（path=null），`initStorage()` 补 path 后 ensureLoaded。
@@ -202,6 +209,8 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "URLSession:task:didCompleteWithError:", .imp = imp(&onHttpComplete), .types = "v@:@@@" },
                 .{ .name = "URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:", .imp = imp(&onHttpProgress), .types = "v@:@@qqq" },
             });
+            // v0.10.7：LAContext reply 是 block；用 global block（无捕获）
+            biometric_block.isa = @ptrCast(&_NSConcreteGlobalBlock);
         }
 
         // ------------------------------------------------------------------
@@ -774,6 +783,9 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "safeBottom"),
                         });
                         ilog("[ios] geoWired={s}", .{jsonField(ev.payload_json, "geoWired")});
+                        ilog("[ios] bioWired={s} bioAvail={s}", .{
+                            jsonField(ev.payload_json, "bioWired"), jsonField(ev.payload_json, "bioAvail"),
+                        });
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
                             jsonField(ev.payload_json, "shareOk"),
                             jsonField(ev.payload_json, "hapticOk"),
@@ -845,6 +857,7 @@ fn Backend(comptime config: Config) type {
             url: []const u8 = "",
             title: []const u8 = "",
             kind: []const u8 = "",
+            reason: []const u8 = "",
             request_id: []const u8 = "",
             multiple: bool = false,
             mime_types: []const []const u8 = &.{},
@@ -859,6 +872,8 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
             if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a);
             if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a);
+            if (std.mem.eql(u8, action, "biometricStatus")) return biometricStatus(alloc);
+            if (std.mem.eql(u8, action, "biometric")) return authenticateBiometric(alloc, a);
             return error.UnknownMobileAction;
         }
 
@@ -956,6 +971,115 @@ fn Backend(comptime config: Config) type {
             ilog("[ios] location ok={s} lat={d} lon={d} err={s}", .{
                 boolStr(ok), lat, lon, err orelse "",
             });
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.7：生物识别（LAContext；reply 用全局 block，无捕获）
+        // ------------------------------------------------------------------
+
+        const BlockDescriptor = extern struct { reserved: c_ulong, size: c_ulong };
+        const ReplyBlock = extern struct {
+            isa: ?*anyopaque,
+            flags: c_int,
+            reserved: c_int,
+            invoke: *const fn (?*anyopaque, i8, ?Id) callconv(.c) void,
+            descriptor: *const BlockDescriptor,
+        };
+        extern var _NSConcreteGlobalBlock: ?*anyopaque;
+        const block_descriptor = BlockDescriptor{ .reserved = 0, .size = @sizeOf(ReplyBlock) };
+        var biometric_block = ReplyBlock{
+            .isa = null,
+            .flags = 1 << 28, // BLOCK_IS_GLOBAL（无捕获，永不 copy/dispose）
+            .reserved = 0,
+            .invoke = &onBiometricReply,
+            .descriptor = &block_descriptor,
+        };
+
+        fn biometricStatus(alloc: std.mem.Allocator) ![]u8 {
+            const ctx = objc.allocInit(objc.cls("LAContext"));
+            var err: ?Id = null;
+            const ok = objc.msgSend(*const fn (Id, Sel, c_long, *?Id) callconv(.c) bool)(
+                ctx, objc.sel("canEvaluatePolicy:error:"), 1, &err,
+            );
+            const bt: c_long = msg0(c_long, ctx, "biometryType");
+            const kind = switch (bt) {
+                1 => "touch",
+                2 => "face",
+                else => "none",
+            };
+            ilog("[ios] biometric status ok={s} type={s}", .{ boolStr(ok), kind });
+            return std.fmt.allocPrint(alloc, "{{\"available\":{s},\"type\":\"{s}\"}}", .{
+                if (ok) "true" else "false", kind,
+            });
+        }
+
+        fn authenticateBiometric(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.pending_biometric_id != null) return error.BiometricInProgress;
+            inst.pending_biometric_id = try inst.alloc.dupe(u8, a.request_id);
+            const ctx = objc.allocInit(objc.cls("LAContext"));
+            var err: ?Id = null;
+            const can = objc.msgSend(*const fn (Id, Sel, c_long, *?Id) callconv(.c) bool)(
+                ctx, objc.sel("canEvaluatePolicy:error:"), 1, &err,
+            );
+            if (!can) {
+                finishBiometric(false, err);
+                return std.fmt.allocPrint(alloc, "{{\"ok\":false,\"requestId\":{f}}}", .{
+                    std.json.fmt(a.request_id, .{}),
+                });
+            }
+            const reason = if (a.reason.len == 0) "请验证身份" else a.reason;
+            const rz = inst.alloc.allocSentinel(u8, reason.len, 0) catch return error.OutOfMemory;
+            defer inst.alloc.free(rz);
+            @memcpy(rz[0..reason.len], reason);
+            ilog("[ios] biometric evaluate reason={s}", .{reason});
+            _ = objc.msgSend(*const fn (Id, Sel, c_long, Id, *const ReplyBlock) callconv(.c) void)(
+                ctx,
+                objc.sel("evaluatePolicy:localizedReason:reply:"),
+                1,
+                objc.nsStringZ(rz.ptr),
+                &biometric_block,
+            );
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn onBiometricReply(_: ?*anyopaque, success: i8, err: ?Id) callconv(.c) void {
+            finishBiometric(success != 0, err);
+        }
+
+        fn finishBiometric(ok: bool, err: ?Id) void {
+            const rid = inst.pending_biometric_id orelse return;
+            inst.pending_biometric_id = null;
+            defer inst.alloc.free(rid);
+            if (ok) {
+                const payload = std.fmt.allocPrint(inst.alloc,
+                    "{{\"ok\":true,\"requestId\":{f}}}", .{std.json.fmt(rid, .{})}) catch return;
+                defer inst.alloc.free(payload);
+                emitEvent("mobileBiometric", payload);
+                ilog("[ios] biometric ok=true id={s}", .{rid});
+                return;
+            }
+            const code: c_long = if (err) |e| msg0(c_long, e, "code") else 0;
+            const name = switch (code) {
+                -2 => "UserCancel",
+                -3 => "UserFallback",
+                -4 => "SystemCancel",
+                -5 => "PasscodeNotSet",
+                -6 => "BiometryNotAvailable",
+                -7 => "BiometryNotEnrolled",
+                -8 => "BiometryLockout",
+                -9 => "AppCancel",
+                -10 => "InvalidContext",
+                else => "BiometricFailed",
+            };
+            const payload = std.fmt.allocPrint(inst.alloc,
+                "{{\"ok\":false,\"requestId\":{f},\"error\":\"{s}\",\"code\":{d}}}",
+                .{ std.json.fmt(rid, .{}), name, code }) catch return;
+            defer inst.alloc.free(payload);
+            emitEvent("mobileBiometric", payload);
+            ilog("[ios] biometric ok=false error={s} code={d}", .{ name, code });
         }
 
         // ------------------------------------------------------------------

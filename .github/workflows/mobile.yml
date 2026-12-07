@@ -195,6 +195,7 @@ jobs:
           grep -qF "[ios] notification requested title=Zilt iOS" ios-run.log
           grep -qF "[ios] shareOk=true hapticOk=true" ios-run.log
           grep -qF "[ios] geoWired=true" ios-run.log
+          grep -qF "[ios] bioWired=true" ios-run.log
           # v0.10.3：Keychain 加密 store + 移动事件对齐
           # 模拟器 ad-hoc 无 application-identifier entitlement（SecItemAdd -34018），
           # 受限 entitlements 又会被 taskgated 判 Invalid Signature；Keychain 只作

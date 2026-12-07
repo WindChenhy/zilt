@@ -13,6 +13,8 @@ pub const onPageFinished = backend.onPageFinished;
 pub const onPickResult = backend.onPickResult;
 // v0.10.7：定位结果（LocationManager → mobileLocation）
 pub const onLocationResult = backend.onLocationResult;
+// v0.10.7：生物识别结果（BiometricPrompt → mobileBiometric）
+pub const onBiometricResult = backend.onBiometricResult;
 pub const onPermissionResult = backend.onPermissionResult;
 pub const onLifecycle = backend.onLifecycle;
 pub const onSafeArea = backend.onSafeArea;

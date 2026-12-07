@@ -99,7 +99,7 @@ pub const Capability = enum {
     // v0.9.0：移动端标记（iOS/Android 共用；桌面清单不登记）。
     mobile,
     // v0.10.3：移动端系统集成（iOS/Android 对等实装后才登记到清单）。
-    // biometrics 仍留待后续切片——L8 契约要求枚举成员必须出现在某个平台清单里。
+    // L8 契约要求枚举成员必须出现在某个平台清单里。
     share,
     haptics,
     safe_area,
@@ -113,6 +113,9 @@ pub const Capability = enum {
     /// v0.10.7：移动端单次定位（iOS CLLocationManager / Android LocationManager；
     /// `window.zilt.mobile.location()` → `mobileLocation` 事件）
     geolocation,
+    /// v0.10.7：移动端生物识别（iOS LAContext / Android BiometricPrompt；
+    /// `mobile.biometric.available()` + `authenticate()` → `mobileBiometric` 事件）
+    biometrics,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
@@ -192,6 +195,8 @@ pub const ios_capabilities = [_]Capability{
     .picker,
     // v0.10.7：单次定位（CLLocationManager / LocationManager）
     .geolocation,
+    // v0.10.7：生物识别（LAContext / BiometricPrompt）
+    .biometrics,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -229,6 +234,8 @@ pub const android_capabilities = [_]Capability{
     .picker,
     // v0.10.7：单次定位（CLLocationManager / LocationManager）
     .geolocation,
+    // v0.10.7：生物识别（LAContext / BiometricPrompt）
+    .biometrics,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -580,7 +587,7 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         .fs_scopes,     .store,       .notification, .clipboard,
         .deep_link,     .sysinfo,     .share,        .haptics,
         .picker,        .safe_area,   .orientation,  .mobile_lifecycle, .mobile_plugins,
-        .mobile,        .geolocation,
+        .mobile,        .geolocation,   .biometrics,
     };
     // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`

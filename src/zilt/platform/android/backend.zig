@@ -60,6 +60,8 @@ var g_page_finished: ?*const fn () void = null;
 var g_pick_result: ?*const fn (json: []const u8) void = null;
 /// v0.10.7：定位结果（LocationManager 回调 → mobileLocation 事件）
 var g_location_result: ?*const fn (json: []const u8) void = null;
+/// v0.10.7：生物识别结果（BiometricPrompt → mobileBiometric）
+var g_biometric_result: ?*const fn (json: []const u8) void = null;
 var g_permission_result: ?*const fn (kind: []const u8, granted: bool) void = null;
 var g_lifecycle: ?*const fn (event: []const u8) void = null;
 var g_safe_area: ?*const fn (top: i32, right: i32, bottom: i32, left: i32) void = null;
@@ -104,6 +106,10 @@ pub fn onPickResult(json: []const u8) void {
 
 pub fn onLocationResult(json: []const u8) void {
     if (g_location_result) |f| f(json);
+}
+
+pub fn onBiometricResult(json: []const u8) void {
+    if (g_biometric_result) |f| f(json);
 }
 
 pub fn onPermissionResult(kind: []const u8, granted: bool) void {
@@ -186,6 +192,7 @@ fn Backend(comptime config: Config) type {
             g_page_finished = &pageFinishedImpl;
             g_pick_result = &pickResultImpl;
             g_location_result = &locationResultImpl;
+            g_biometric_result = &biometricResultImpl;
             g_permission_result = &permissionResultImpl;
             g_lifecycle = &lifecycleImpl;
             g_safe_area = &safeAreaImpl;
@@ -568,6 +575,9 @@ fn Backend(comptime config: Config) type {
                 jsonField(payload, "hapticOk"), jsonField(payload, "notifOk"),
             });
             alog("[android] geoWired={s}", .{jsonField(payload, "geoWired")});
+            alog("[android] bioWired={s} bioAvail={s}", .{
+                jsonField(payload, "bioWired"), jsonField(payload, "bioAvail"),
+            });
             // v0.10.6：JS 插件宿主（-1 = runtime 未注入 window.zilt.mobilePlugins）
             alog("[android] mobilePlugins count={s} names={s}", .{
                 jsonField(payload, "pluginCount"), jsonField(payload, "pluginNames"),
@@ -665,6 +675,11 @@ fn Backend(comptime config: Config) type {
             emitEvent("mobileLocation", json);
         }
 
+        fn biometricResultImpl(json: []const u8) void {
+            alog("[android] biometric result {s}", .{json});
+            emitEvent("mobileBiometric", json);
+        }
+
         fn pickResultImpl(json: []const u8) void {
             alog("[android] pick result {s}", .{json});
             emitEvent("mobilePick", json);
@@ -679,6 +694,7 @@ fn Backend(comptime config: Config) type {
             url: []const u8 = "",
             title: []const u8 = "",
             kind: []const u8 = "",
+            reason: []const u8 = "",
             request_id: []const u8 = "",
             multiple: bool = false,
             mime_types: []const []const u8 = &.{},
@@ -693,6 +709,8 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
             if (std.mem.eql(u8, action, "pick")) return pick(alloc, a);
             if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a);
+            if (std.mem.eql(u8, action, "biometricStatus")) return biometricStatus(alloc);
+            if (std.mem.eql(u8, action, "biometric")) return authenticateBiometric(alloc, a);
             if (std.mem.eql(u8, action, "permissionStatus")) return permissionStatus(alloc, a.kind);
             if (std.mem.eql(u8, action, "requestPermission")) return requestPermission(alloc, a.kind);
             return error.UnknownMobileAction;
@@ -756,6 +774,31 @@ fn Backend(comptime config: Config) type {
             var args = [_]jni.jvalue{.{ .l = rid }};
             _ = jni.callStaticVoid(g.env, "requestLocation", "(Ljava/lang/String;)V", &args);
             alog("[android] location requested id={s}", .{a.request_id});
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn biometricStatus(alloc: std.mem.Allocator) ![]u8 {
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+            const s = jni.callStaticObject(g.env, "biometricStatus", "()Ljava/lang/String;", null) orelse
+                return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, s);
+            return jni.stringToUtf8(g.env, alloc, s) orelse error.JniStringFailed;
+        }
+
+        fn authenticateBiometric(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+            const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+            const reason = jni.newString(g.env, a.reason) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, reason);
+            var args = [_]jni.jvalue{ .{ .l = rid }, .{ .l = reason } };
+            _ = jni.callStaticVoid(g.env, "authenticateBiometric", "(Ljava/lang/String;Ljava/lang/String;)V", &args);
+            alog("[android] biometric requested id={s}", .{a.request_id});
             return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
                 std.json.fmt(a.request_id, .{}),
             });
@@ -1332,6 +1375,10 @@ const probe_js =
     \\  let geoWired = false;
     \\  try { await window.zilt.invoke("__zilt.mobile", { action: "location" }); }
     \\  catch (e) { geoWired = String(e).indexOf("MissingRequestId") >= 0; }
+    \\  let bioWired = false, bioAvail = null;
+    \\  try { await window.zilt.invoke("__zilt.mobile", { action: "biometric" }); }
+    \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
+    \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -1347,6 +1394,7 @@ const probe_js =
     \\             micPerm: info && info.permissions && info.permissions.microphone,
     \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
     \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches), geoWired: geoWired,
+    \\             bioWired: bioWired, bioAvail: bioAvail,
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,

@@ -60,6 +60,9 @@ dependencies {
     // v0.10.5：HTTP 传输（OkHttp）。选它而非 HttpURLConnection 是为了给应用留
     // CertificatePinner / 拦截器的 pinning 路径（D-0.10-9）；Zilt 自身不抽象 pinning。
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // v0.10.7：生物识别（BiometricPrompt 需要 FragmentActivity）
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
 }
 
 // 构建前先跑 Zig（渠道：release 变体用 ReleaseSmall，debug 用 Debug）
