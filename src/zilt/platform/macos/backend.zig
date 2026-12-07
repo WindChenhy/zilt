@@ -56,13 +56,15 @@ const scheme_host = "app";
 /// 冒烟探针：页面加载完成后注入，验证 runtime 注入 + JS→Zig 传输。
 const probe_js =
     \\(async () => {
-    \\  let greet = null, err = null;
+    \\  let greet = null, err = null, eval2 = null, evalErr = null;
     \\  try { greet = await window.zilt.invoke("greet", { name: "macos" }); }
     \\  catch (e) { err = String(e); }
+    \\  try { eval2 = await window.zilt.eval("1+1"); }
+    \\  catch (e) { evalErr = String(e); }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.macosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
-    \\             err: err, title: document.title, href: location.href}});
+    \\             err: err, eval2: eval2, evalErr: evalErr, title: document.title, href: location.href}});
     \\})();
 ;
 
@@ -82,6 +84,8 @@ fn Backend(comptime config: Config) type {
         app: Id = undefined,
         window: Id = undefined,
         webview: Id = undefined,
+        /// v0.10.7：主窗口已创建（list 查询不能在 undefined 上判断）
+        window_ready: bool = false,
         page_loaded: bool = false,
         probe_sent: bool = false,
         ipc_seen: bool = false,
@@ -92,6 +96,14 @@ fn Backend(comptime config: Config) type {
         ev_resized: u32 = 0,
         ev_focus: u32 = 0,
         ev_blur: u32 = 0,
+        /// v0.10.7：windowMoved 去抖（0 = 关闭；对齐 Windows/Linux moveDebounce）
+        move_debounce_ms: u32 = 0,
+        last_move_ms: i64 = 0,
+        /// v0.10.7：主窗口（id 0）的 simple_fullscreen 还原点（次要窗口放 WinState.saved）
+        primary_saved: SavedFrame = .{},
+        /// v0.10.7：`window.zilt.eval` 待回包表（rid → completion）
+        eval_pending: std.AutoHashMapUnmanaged(i64, PendingEval) = .empty,
+        next_eval_id: i64 = 1,
         last_dark: ?bool = null,
         vibrancy_view: ?Id = null,
         status_item: ?Id = null,
@@ -217,10 +229,26 @@ fn Backend(comptime config: Config) type {
         const Rect = extern struct { x: f64, y: f64, w: f64, h: f64 };
 
         /// v0.4.5 多窗口：主窗口沿用 window/webview 字段，附加窗口进 wins（id 从 1 起）
+        /// v0.10.7：simple_fullscreen 进入前的 styleMask / frame（mask=null 表示不在该模式）
+        const SavedFrame = struct {
+            mask: ?c_ulong = null,
+            x: f64 = 0,
+            y: f64 = 0,
+            w: f64 = 0,
+            h: f64 = 0,
+        };
+
         const WinState = struct {
             id: u32,
             win: Id,
             webview: Id,
+            saved: SavedFrame = .{},
+        };
+
+        /// v0.10.7：`window.zilt.eval` 的待回包（JS 侧 postMessage 回传，避免 block ABI）
+        const PendingEval = struct {
+            window_id: u32,
+            completion: webview.Completion,
         };
 
         /// v0.8.2：菜单来源（app 菜单 vs 托盘菜单），决定点击 selector。
@@ -1825,6 +1853,7 @@ fn Backend(comptime config: Config) type {
             );
             if (@intFromPtr(win) == 0) return error.WindowCreationFailed;
             self.window = win;
+            self.window_ready = true;
 
             _ = msg1(void, win, "setTitle:", objc.nsStringZ(config.title.ptr));
             _ = msg1(void, win, "setReleasedWhenClosed:", false);
@@ -2029,10 +2058,16 @@ fn Backend(comptime config: Config) type {
                     self.deliver(window_id, resp);
                 },
                 .event => |ev| {
+                    // v0.10.7：eval 回包（不进入业务事件分发）
+                    if (std.mem.eql(u8, ev.name, "__zilt.macosEvalResult")) {
+                        self.finishEval(ev.payload_json);
+                        return;
+                    }
                     if (std.mem.eql(u8, ev.name, "__zilt.macosProbe")) {
                         self.ipc_seen = true;
                         // 真实往返断言：greet 的返回必须回到页面（Zig→JS deliver → Promise）
-                        self.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, macos!") != null;
+                        self.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, macos!") != null and
+                            std.mem.indexOf(u8, ev.payload_json, "\"eval2\":2") != null;
                         log.print("[macos] ipc roundtrip greet={s} {s}", .{
                             boolStr(self.ipc_ok), ev.payload_json,
                         });
@@ -2050,6 +2085,88 @@ fn Backend(comptime config: Config) type {
         fn webviewRequestEntry(backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, req: webview.Request) anyerror![]u8 {
             const self: *Self = @ptrCast(@alignCast(backend));
             return self.webviewRequest(window_id, alloc, req);
+        }
+
+        /// v0.10.7：`window.zilt.eval`（`__zilt.eval`）。WKWebView 的 completionHandler
+        /// 是 block ABI，本项目不引入 block；改为把脚本包一层，结果经既有
+        /// `postMessage` 通道回传 `__zilt.macosEvalResult`，再由 `finishEval` 唤醒 completion。
+        fn evalAsyncEntry(backend: *anyopaque, window_id: u32, script: []const u8, completion: webview.Completion) anyerror!void {
+            const self: *Self = @ptrCast(@alignCast(backend));
+            const wv = self.webviewFor(window_id);
+            if (@intFromPtr(wv) == 0) return error.WebViewNotAvailable;
+
+            const rid = self.next_eval_id;
+            self.next_eval_id += 1;
+            self.eval_pending.put(self.alloc, rid, .{ .window_id = window_id, .completion = completion }) catch return error.OutOfMemory;
+            errdefer _ = self.eval_pending.remove(rid);
+
+            const script_json = std.json.Stringify.valueAlloc(self.alloc, script, .{}) catch return error.OutOfMemory;
+            defer self.alloc.free(script_json);
+            const wrapper = std.fmt.allocPrint(self.alloc,
+                \\(function() {{
+                \\  const rid = {d};
+                \\  Promise.resolve().then(function() {{ return (0, eval)({s}); }}).then(function(v) {{
+                \\    const s = JSON.stringify(v === undefined ? null : v);
+                \\    window.webkit.messageHandlers.zilt.postMessage({{zilt:1, kind:"event", name:"__zilt.macosEvalResult",
+                \\      payload:{{rid: rid, ok: true, result: (s === undefined ? "null" : s)}}}});
+                \\  }}, function(e) {{
+                \\    window.webkit.messageHandlers.zilt.postMessage({{zilt:1, kind:"event", name:"__zilt.macosEvalResult",
+                \\      payload:{{rid: rid, ok: false, error: String((e && e.message) || e)}}}});
+                \\  }});
+                \\}})();
+            , .{ rid, script_json }) catch return error.OutOfMemory;
+            defer self.alloc.free(wrapper);
+
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?*const anyopaque) callconv(.c) void)(
+                wv,
+                objc.sel("evaluateJavaScript:completionHandler:"),
+                objc.nsString(wrapper.ptr, wrapper.len),
+                null,
+            );
+        }
+
+        /// `__zilt.macosEvalResult` → 唤醒对应 completion（JSON 文本仅在回调期间有效）。
+        fn finishEval(self: *Self, payload_json: []const u8) void {
+            var parsed = std.json.parseFromSlice(std.json.Value, self.alloc, payload_json, .{}) catch return;
+            defer parsed.deinit();
+            const obj = switch (parsed.value) {
+                .object => |o| o,
+                else => return,
+            };
+            const rid_val = obj.get("rid") orelse return;
+            if (rid_val != .integer) return;
+            const pe = self.eval_pending.fetchRemove(rid_val.integer) orelse return;
+            const ok = if (obj.get("ok")) |v| (v == .bool and v.bool) else false;
+            if (!ok) {
+                pe.value.completion.callback(pe.value.completion.context, error.JsEvalFailed);
+                return;
+            }
+            const rs = obj.get("result") orelse {
+                pe.value.completion.callback(pe.value.completion.context, error.JsEvalFailed);
+                return;
+            };
+            const text = if (rs == .string) rs.string else "null";
+            const copy = self.alloc.dupe(u8, text) catch {
+                pe.value.completion.callback(pe.value.completion.context, error.OutOfMemory);
+                return;
+            };
+            defer self.alloc.free(copy);
+            pe.value.completion.callback(pe.value.completion.context, copy);
+        }
+
+        /// 窗口销毁：把该窗口尚未回包的 eval 以明确错误结束，避免 completion 泄漏。
+        fn failEvalsFor(self: *Self, window_id: u32) void {
+            var keys: std.ArrayListUnmanaged(i64) = .empty;
+            defer keys.deinit(self.alloc);
+            var it = self.eval_pending.iterator();
+            while (it.next()) |kv| {
+                if (kv.value_ptr.window_id == window_id) keys.append(self.alloc, kv.key_ptr.*) catch continue;
+            }
+            for (keys.items) |k| {
+                if (self.eval_pending.fetchRemove(k)) |pe| {
+                    pe.value.completion.callback(pe.value.completion.context, error.WebViewNotAvailable);
+                }
+            }
         }
 
         /// v0.4.8：WKWebView 行为面。只实现真正落地的能力，其余返回明确的 NotAvailable，
@@ -2228,6 +2345,8 @@ fn Backend(comptime config: Config) type {
                 .dialog_fn = dialogEntry,
                 .notify_fn = notifyEntry,
                 .webview_request_fn = webviewRequestEntry,
+                // v0.10.7：window.zilt.eval（结果经 __zilt.macosEvalResult 回传）
+                .eval_async_fn = evalAsyncEntry,
                 .system_fn = systemEntry,
                 // v0.7.6：进程外插件路由（plugin.method → tools/call）
                 .plugin_fn = pluginRouteEntry,
@@ -2307,9 +2426,19 @@ fn Backend(comptime config: Config) type {
         const Pt = extern struct { x: f64, y: f64 };
         const NSRect = extern struct { origin: Pt, size: Size };
 
-        /// NSWindowStyleMaskFullScreen / NSWindowStyleMaskResizable
+        /// NSWindowStyleMask* / NSWindowCollectionBehavior*（AppKit 公开常量）
+        const mask_titled: c_ulong = 1 << 0;
+        const mask_closable: c_ulong = 1 << 1;
+        const mask_miniaturizable: c_ulong = 1 << 2;
         const mask_fullscreen: c_ulong = 1 << 14;
         const mask_resizable: c_ulong = 1 << 3;
+        const collection_can_join_all_spaces: c_ulong = 1 << 0;
+        /// NSWindowAbove（addChildWindow:ordered:）
+        const window_above: c_long = 1;
+        /// NSWindowCloseButton / MiniaturizeButton / ZoomButton
+        const button_close: c_long = 0;
+        const button_miniaturize: c_long = 1;
+        const button_zoom: c_long = 2;
 
         fn frameOf(win: Id) NSRect {
             return structMsg(NSRect, win, "frame");
@@ -2317,6 +2446,54 @@ fn Backend(comptime config: Config) type {
 
         fn styleMaskOf(win: Id) c_ulong {
             return objc.msgSend(*const fn (Id, Sel) callconv(.c) c_ulong)(win, objc.sel("styleMask"));
+        }
+
+        fn setStyleMask(win: Id, mask: c_ulong) void {
+            _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(win, objc.sel("setStyleMask:"), mask);
+        }
+
+        fn setFrame(win: Id, rect: NSRect) void {
+            _ = objc.msgSend(*const fn (Id, Sel, NSRect, bool) callconv(.c) void)(win, objc.sel("setFrame:display:"), rect, true);
+        }
+
+        fn screenAtIndex(idx: u32) ?Id {
+            const screens = msg0(?Id, objc.cls("NSScreen"), "screens") orelse return null;
+            const count: c_ulong = msg0(c_ulong, screens, "count");
+            if (@as(c_ulong, idx) >= count) return null;
+            return msg1(?Id, screens, "objectAtIndex:", @as(c_ulong, idx));
+        }
+
+        fn savedPtr(self: *Self, window_id: u32) ?*SavedFrame {
+            if (window_id == 0) return &self.primary_saved;
+            for (self.wins.items) |*it| {
+                if (it.id == window_id) return &it.saved;
+            }
+            return null;
+        }
+
+        fn hideStandardButton(win: Id, which: c_long, hidden: bool) void {
+            const b = msg1(?Id, win, "standardWindowButton:", which) orelse return;
+            _ = msg1(void, b, "setHidden:", hidden);
+        }
+
+        /// CursorKind → NSCursor 类方法。macOS 没有 wait/help/斜向缩放光标，
+        /// 分别退化为 arrow / contextualMenu / crosshair，并在调用侧如实返回。
+        fn setCursor(kind: ipc.CursorKind) bool {
+            const name: [*:0]const u8 = switch (kind) {
+                .arrow, .default, .up_arrow => "arrowCursor",
+                .ibeam => "IBeamCursor",
+                .crosshair, .size_nwse, .size_nesw => "crosshairCursor",
+                .hand => "pointingHandCursor",
+                .wait => "arrowCursor",
+                .help => "contextualMenuCursor",
+                .not_allowed => "operationNotAllowedCursor",
+                .size_ns => "resizeUpDownCursor",
+                .size_ew => "resizeLeftRightCursor",
+                .move => "openHandCursor",
+            };
+            const cur = msg0(?Id, objc.cls("NSCursor"), name) orelse return false;
+            msg0(void, cur, "set");
+            return true;
         }
 
         fn contentSize(win: Id) Size {
@@ -2416,9 +2593,166 @@ fn Backend(comptime config: Config) type {
                     return true;
                 },
                 .state => return true, // 查询走 window_query_fn
-                else => {
-                    log.print("[macos] window cmd not mapped (v0.4.5 首批)", .{});
+                // ---- v0.10.7：补齐此前落到 else 的窗口命令 ----
+                .skip_taskbar => {
+                    // macOS 无 per-window taskbar；隐藏 Dock 是 app 级 activationPolicy，
+                    // 多窗口下会连坐，语义不等价 → 如实返回 false。
+                    log.print("[macos] skip_taskbar: no per-window equivalent", .{});
                     return false;
+                },
+                .cursor => |kind| return setCursor(kind),
+                .cursor_visible => |visible| {
+                    if (visible) msg0(void, objc.cls("NSCursor"), "unhide") else msg0(void, objc.cls("NSCursor"), "hide");
+                    return true;
+                },
+                .cursor_grab => {
+                    log.print("[macos] cursor_grab: CGAssociateMouseAndMouseCursorPosition 未链接", .{});
+                    return false;
+                },
+                .cursor_position => {
+                    log.print("[macos] cursor_position: CGWarpMouseCursorPosition 未链接", .{});
+                    return false;
+                },
+                .ignore_cursor => |ignore| {
+                    _ = msg1(void, win, "setIgnoresMouseEvents:", ignore);
+                    return true;
+                },
+                .content_protected => |on| {
+                    // NSWindowSharingNone=0 / ReadOnly=1
+                    _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(win, objc.sel("setSharingType:"), if (on) 0 else 1);
+                    return true;
+                },
+                .shadow => |on| {
+                    _ = msg1(void, win, "setHasShadow:", on);
+                    return true;
+                },
+                .always_on_bottom => |on| {
+                    _ = msg1(void, win, "setLevel:", @as(c_long, if (on) -1 else 0));
+                    return true;
+                },
+                .focusable => {
+                    log.print("[macos] focusable: NSWindow 无 canBecomeKey setter", .{});
+                    return false;
+                },
+                .enabled => {
+                    log.print("[macos] enabled: NSWindow 无 enabled setter", .{});
+                    return false;
+                },
+                .theme => |t| {
+                    if (t.dark) |dark| {
+                        const name: [*:0]const u8 = if (dark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua";
+                        const appearance = msg1(?Id, objc.cls("NSAppearance"), "appearanceNamed:", objc.nsStringZ(name));
+                        _ = msg1(void, win, "setAppearance:", appearance);
+                    } else {
+                        _ = msg1(void, win, "setAppearance:", @as(?Id, null));
+                    }
+                    return true;
+                },
+                .fullscreen_monitor => |idx| {
+                    const scr = screenAtIndex(idx) orelse return false;
+                    setFrame(win, structMsg(NSRect, scr, "visibleFrame"));
+                    if ((styleMaskOf(win) & mask_fullscreen) == 0) _ = msg1(void, win, "toggleFullScreen:", @as(?Id, null));
+                    return true;
+                },
+                .icon => {
+                    log.print("[macos] icon: NSWindow 无 per-window icon", .{});
+                    return false;
+                },
+                .resize_dragging => {
+                    log.print("[macos] resize_dragging: AppKit 无 startResize API", .{});
+                    return false;
+                },
+                .simple_fullscreen => |on| {
+                    const saved = self.savedPtr(window_id) orelse return false;
+                    if (on) {
+                        if (saved.mask == null) {
+                            const f = frameOf(win);
+                            saved.* = .{
+                                .mask = styleMaskOf(win),
+                                .x = f.origin.x,
+                                .y = f.origin.y,
+                                .w = f.size.w,
+                                .h = f.size.h,
+                            };
+                            setStyleMask(win, 0);
+                            const scr = msg0(?Id, objc.cls("NSScreen"), "mainScreen") orelse return false;
+                            setFrame(win, structMsg(NSRect, scr, "frame"));
+                            // HideDock(1<<1) | HideMenuBar(1<<2)
+                            _ = msg1(void, self.app, "setPresentationOptions:", @as(c_ulong, (1 << 1) | (1 << 2)));
+                        }
+                    } else if (saved.mask) |mask| {
+                        setStyleMask(win, mask);
+                        setFrame(win, .{
+                            .origin = .{ .x = saved.x, .y = saved.y },
+                            .size = .{ .w = saved.w, .h = saved.h },
+                        });
+                        _ = msg1(void, self.app, "setPresentationOptions:", @as(c_ulong, 0));
+                        saved.* = .{};
+                    }
+                    return true;
+                },
+                .button_state => |bs| {
+                    if (bs.closable) |v| hideStandardButton(win, button_close, !v);
+                    if (bs.minimizable) |v| hideStandardButton(win, button_miniaturize, !v);
+                    if (bs.maximizable) |v| hideStandardButton(win, button_zoom, !v);
+                    return true;
+                },
+                .move_debounce => |ms| {
+                    self.move_debounce_ms = ms;
+                    return true;
+                },
+                .center => {
+                    msg0(void, win, "center");
+                    return true;
+                },
+                .toggle_maximize => {
+                    _ = msg1(void, win, "zoom:", @as(?Id, null));
+                    return true;
+                },
+                .resizable => |on| {
+                    const mask = styleMaskOf(win);
+                    setStyleMask(win, if (on) mask | mask_resizable else mask & ~mask_resizable);
+                    return true;
+                },
+                .decorated => |on| {
+                    const mask = styleMaskOf(win);
+                    const bits = mask_titled | mask_closable | mask_miniaturizable;
+                    setStyleMask(win, if (on) mask | bits else mask & ~bits);
+                    return true;
+                },
+                .destroy_win => {
+                    _ = msg0(void, win, "close");
+                    return true;
+                },
+                .set_screen => |idx| {
+                    const scr = screenAtIndex(idx) orelse return false;
+                    const vf = structMsg(NSRect, scr, "visibleFrame");
+                    const f = frameOf(win);
+                    setFrame(win, .{
+                        .origin = .{
+                            .x = vf.origin.x + (vf.size.w - f.size.w) / 2,
+                            .y = vf.origin.y + (vf.size.h - f.size.h) / 2,
+                        },
+                        .size = f.size,
+                    });
+                    return true;
+                },
+                .list => return true, // 查询走 window_query_fn(WINDOW_LIST_ALL)
+                .visible_on_all_workspaces => |on| {
+                    const cb = msg0(c_ulong, win, "collectionBehavior");
+                    const next = if (on) cb | collection_can_join_all_spaces else cb & ~collection_can_join_all_spaces;
+                    _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(win, objc.sel("setCollectionBehavior:"), next);
+                    return true;
+                },
+                .reparent => |parent_id| {
+                    if (parent_id == 0) {
+                        const parent = msg0(?Id, win, "parentWindow");
+                        if (parent) |p| msg1(void, p, "removeChildWindow:", win);
+                        return true;
+                    }
+                    const parent_win = self.targetWindow(parent_id) orelse return false;
+                    _ = objc.msgSend(*const fn (Id, Sel, Id, c_long) callconv(.c) void)(parent_win, objc.sel("addChildWindow:ordered:"), win, window_above);
+                    return true;
                 },
             }
         }
@@ -2441,19 +2775,20 @@ fn Backend(comptime config: Config) type {
             return @intFromFloat(r);
         }
 
-        /// 窗口状态 JSON：字段名与 Windows/Linux 对齐；macOS 无对等项的显式标记
-        fn windowQueryEntry(backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator) ?[]u8 {
-            const self: *Self = @ptrCast(@alignCast(backend));
-            const win = self.targetWindow(window_id) orelse return null;
+        /// 单个窗口的状态 JSON（字段名与 Windows/Linux 对齐；macOS 无对等项的显式标记）
+        fn windowJson(self: *Self, id: u32, win: Id, alloc: std.mem.Allocator) ?[]u8 {
+            _ = self;
             const f = frameOf(win);
             const cs = contentSize(win);
             const mn = objc.msgSend(*const fn (Id, Sel) callconv(.c) Size)(win, objc.sel("contentMinSize"));
             const mx = objc.msgSend(*const fn (Id, Sel) callconv(.c) Size)(win, objc.sel("contentMaxSize"));
+            const mask = styleMaskOf(win);
             const x: i32 = toI32(f.origin.x);
             const y: i32 = toI32(screenHeight() - (f.origin.y + f.size.h));
             return std.fmt.allocPrint(alloc,
-                \\{{"id":0,"x":{d},"y":{d},"width":{d},"height":{d},"visible":{s},"focused":{s},"zoomed":{s},"iconic":{s},"fullscreen":{s},"always_on_top":{s},"resizable":{s},"decorated":true,"min_width":{d},"min_height":{d},"max_width":{d},"max_height":{d}}}
+                \\{{"id":{d},"x":{d},"y":{d},"width":{d},"height":{d},"visible":{s},"focused":{s},"zoomed":{s},"iconic":{s},"fullscreen":{s},"always_on_top":{s},"resizable":{s},"decorated":{s},"min_width":{d},"min_height":{d},"max_width":{d},"max_height":{d}}}
             , .{
+                id,
                 x,
                 y,
                 dimToU32(cs.w),
@@ -2462,14 +2797,46 @@ fn Backend(comptime config: Config) type {
                 boolStr(msg0(bool, win, "isKeyWindow")),
                 boolStr(msg0(bool, win, "isZoomed")),
                 boolStr(msg0(bool, win, "isMiniaturized")),
-                boolStr((styleMaskOf(win) & mask_fullscreen) != 0),
+                boolStr((mask & mask_fullscreen) != 0),
                 boolStr(msg0(c_long, win, "level") > 0),
-                boolStr((styleMaskOf(win) & mask_resizable) != 0),
+                boolStr((mask & mask_resizable) != 0),
+                boolStr((mask & mask_titled) != 0),
                 dimToU32(mn.w),
                 dimToU32(mn.h),
                 dimToU32(mx.w),
                 dimToU32(mx.h),
             }) catch null;
+        }
+
+        /// 窗口状态查询：具体 id → 单对象；WINDOW_LIST_ALL → 全部存活窗口数组。
+        fn windowQueryEntry(backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator) ?[]u8 {
+            const self: *Self = @ptrCast(@alignCast(backend));
+            if (window_id == ipc.WINDOW_LIST_ALL) {
+                var out: std.ArrayListUnmanaged(u8) = .empty;
+                errdefer out.deinit(alloc);
+                out.append(alloc, '[') catch return null;
+                var first = true;
+                if (self.window_ready) {
+                    if (self.windowJson(0, self.window, alloc)) |js| {
+                        defer alloc.free(js);
+                        if (!first) out.append(alloc, ',') catch return null;
+                        out.appendSlice(alloc, js) catch return null;
+                        first = false;
+                    }
+                }
+                for (self.wins.items) |it| {
+                    if (self.windowJson(it.id, it.win, alloc)) |js| {
+                        defer alloc.free(js);
+                        if (!first) out.append(alloc, ',') catch return null;
+                        out.appendSlice(alloc, js) catch return null;
+                        first = false;
+                    }
+                }
+                out.append(alloc, ']') catch return null;
+                return out.toOwnedSlice(alloc) catch null;
+            }
+            const win = self.targetWindow(window_id) orelse return null;
+            return self.windowJson(if (window_id == 0) 0 else window_id, win, alloc);
         }
 
         /// 冒烟探针：真开一个副窗口，验证 wins 表 / spawn_window_fn 链路
@@ -2509,6 +2876,39 @@ fn Backend(comptime config: Config) type {
             _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(self.window, objc.sel("setStyleMask:"), mask0);
             const appearance_ok = (mask1 & (1 << 15)) != 0;
             log.print("[macos] appearance ok={s} mask={d}", .{ boolStr(appearance_ok), mask1 });
+
+            // v0.10.7：新增窗口命令往返（resizable/decorated/center/theme/shadow/
+            // buttonState/全空间/moveDebounce/list）。只选无破坏性的，事后还原。
+            var win_cmds_ok = true;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .resizable = false }) and win_cmds_ok;
+            win_cmds_ok = ((styleMaskOf(self.window) & mask_resizable) == 0) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .resizable = true }) and win_cmds_ok;
+            win_cmds_ok = ((styleMaskOf(self.window) & mask_resizable) != 0) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .decorated = false }) and win_cmds_ok;
+            win_cmds_ok = ((styleMaskOf(self.window) & mask_titled) == 0) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .decorated = true }) and win_cmds_ok;
+            win_cmds_ok = ((styleMaskOf(self.window) & mask_titled) != 0) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .center = {} }) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .theme = .{ .dark = true } }) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .theme = .{} }) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .shadow = true }) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .visible_on_all_workspaces = true }) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .visible_on_all_workspaces = false }) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .move_debounce = 4 }) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .move_debounce = 0 }) and win_cmds_ok;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .button_state = .{ .closable = false, .minimizable = null, .maximizable = null } }) and win_cmds_ok;
+            if (msg1(?Id, self.window, "standardWindowButton:", button_close)) |b| {
+                win_cmds_ok = msg0(bool, b, "isHidden") and win_cmds_ok;
+            } else win_cmds_ok = false;
+            win_cmds_ok = self.applyWindowCmd(0, .{ .button_state = .{ .closable = true, .minimizable = null, .maximizable = null } }) and win_cmds_ok;
+            if (msg1(?Id, self.window, "standardWindowButton:", button_close)) |b| {
+                win_cmds_ok = !msg0(bool, b, "isHidden") and win_cmds_ok;
+            } else win_cmds_ok = false;
+            if (windowQueryEntry(@ptrCast(self), ipc.WINDOW_LIST_ALL, self.alloc)) |js| {
+                win_cmds_ok = win_cmds_ok and js.len > 2 and js[0] == '[' and std.mem.indexOf(u8, js, "\"id\":0") != null;
+                self.alloc.free(js);
+            } else win_cmds_ok = false;
+            log.print("[macos] window cmds ok={s}", .{boolStr(win_cmds_ok)});
 
             _ = self.applyWindowCmd(0, .{ .position = .{ .x = 300, .y = 320 } });
             _ = self.applyWindowCmd(0, .{ .size = .{ .width = 620, .height = 460 } });
@@ -2706,7 +3106,7 @@ fn Backend(comptime config: Config) type {
                 boolStr(events_ok), self.ev_moved, self.ev_resized, self.ev_focus, self.ev_blur,
             });
 
-            const good = ok and size_ok and json_ok and appearance_ok and events_ok and theme_ok and dock_ok and vibrancy_ok and state_ok and drag_ok and clip_ok and dialog_ok and menu_ok and tray_ok and tray_action_ok and notify_ok and deeplink_ok and single_ok and hotkey_ok and wv_zoom_ok and dv_ok and print_ok and pdf_ok and dl_ok and perm_ok and drop_ok and self.runSpawnProbe();
+            const good = ok and size_ok and json_ok and appearance_ok and win_cmds_ok and events_ok and theme_ok and dock_ok and vibrancy_ok and state_ok and drag_ok and clip_ok and dialog_ok and menu_ok and tray_ok and tray_action_ok and notify_ok and deeplink_ok and single_ok and hotkey_ok and wv_zoom_ok and dv_ok and print_ok and pdf_ok and dl_ok and perm_ok and drop_ok and self.runSpawnProbe();
             log.print("[macos] window ops ok={s} content={d}x{d} json={s}", .{
                 boolStr(good),
                 dimToU32(cs.w),
@@ -3010,6 +3410,12 @@ fn Backend(comptime config: Config) type {
             // 窗口 delegate 的 did*: 传的是 NSNotification，不是 NSWindow
             const window = msg0(?Id, note, "object") orelse return;
             inst.ev_moved += 1;
+            // v0.10.7：moveDebounce（前缘节流；0 = 关闭）
+            if (inst.move_debounce_ms > 0) {
+                const now = std.Io.Timestamp.now(fs_shared.sharedIo(), .real).toMilliseconds();
+                if (now - inst.last_move_ms < @as(i64, inst.move_debounce_ms)) return;
+                inst.last_move_ms = now;
+            }
             const f = frameOf(window);
             const id = inst.windowIdOfWindow(window);
             const payload = std.fmt.allocPrint(inst.alloc, "{{\"id\":{d},\"x\":{d},\"y\":{d}}}", .{
@@ -3058,6 +3464,7 @@ fn Backend(comptime config: Config) type {
 
         fn onWindowClose(_: Id, _: Sel, window: Id) callconv(.c) void {
             _ = inst.saveWindowState();
+            inst.failEvalsFor(inst.windowIdOfWindow(window));
             const is_primary = window == inst.window;
             var idx: ?usize = null;
             for (inst.wins.items, 0..) |it, i| {
@@ -4255,6 +4662,7 @@ fn msg1(comptime R: type, obj: Id, name: [*:0]const u8, arg: anytype) R {
         Id, ?Id => objc.msgSend(*const fn (Id, Sel, @TypeOf(arg)) callconv(.c) R)(obj, objc.sel(name), arg),
         bool => objc.msgSend(*const fn (Id, Sel, bool) callconv(.c) R)(obj, objc.sel(name), arg),
         c_long => objc.msgSend(*const fn (Id, Sel, c_long) callconv(.c) R)(obj, objc.sel(name), arg),
+        c_ulong => objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) R)(obj, objc.sel(name), arg),
         else => @compileError("msg1: unsupported arg type " ++ @typeName(@TypeOf(arg))),
     };
 }

@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （71 项 × 5 平台；Windows 63 / macOS 36 / Linux 54 / iOS 19 / Android 19）。
+> （71 项 × 5 平台；Windows 63 / macOS 37 / Linux 54 / iOS 19 / Android 19）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -122,7 +122,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 
 | 能力 | Win | macOS | Linux | iOS | Android |
 |---|:-:|:-:|:-:|:-:|:-:|
-| `webview_eval` 求值 | ✅ | — | ✅ | — | — |
+| `webview_eval` 求值 | ✅ | ✅ | ✅ | — | — |
 | `devtools` 开发者工具 | ✅ | ✅ | ✅ | — | — |
 | `downloads` 下载 | ✅ | ✅ | ✅ | — | — |
 | `data_partition` 数据分区 | ✅ | — | ✅ | — | — |
@@ -234,7 +234,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.window`（移动端） | **首窗口模型**，无多窗口（Tauri 2.11+ 有 iPad UIScene / Android Activity Embedding） | — |
 | `.store`（iOS 模拟器） | ad-hoc 签名下 Keychain 不可用（`SecItemAdd` 返回 `-34018`）→ 降级明文 | 真机验证 |
 | `.mobile` 动作集 | **两端不对称**：iOS 仅 `share`/`haptic`/`pick`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
-| `.webview_eval` / `.fs_watch`（macOS） | 未实装（`systemEntry` 未接），降级 `SystemNotAvailable` | — |
+| `.fs_watch`（macOS） | `renamed_old` / `renamed_new` 不产生（kqueue 不区分 rename 与 delete+create）；added/modified/removed 已实装 | — |
 | `.headless`（macOS） | 已实装；`.mcp` 经它复用，无独立登记 | — |
 
 ### 2.9 相对优势（相对 Tauri 2 / Wails 3）

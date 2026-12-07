@@ -82,7 +82,7 @@ zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / �
 |---|---|---|---|
 | Windows | 10 / 11 | WebView2（四供应模式：download / embed / offline / skip） | 63 |
 | Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 54 |
-| macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 36 |
+| macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 37 |
 | iOS / iPadOS | 15.0+ | WKWebView | 19 |
 | Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 19 |
 
@@ -94,7 +94,7 @@ zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / �
 | 能力组 | 项数 | Win | Linux | macOS | iOS | Android |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|
 | 窗口与外观 | 11 | 11/11 | 10/11 | 5/11 | 1/11 | 1/11 |
-| WebView / 内容 | 16 | 16/16 | 13/16 | 5/16 | 0/16 | 0/16 |
+| WebView / 内容 | 16 | 16/16 | 13/16 | 6/16 | 0/16 | 0/16 |
 | IPC / 资产 | 4 | 4/4 | 3/4 | 2/4 | 2/4 | 2/4 |
 | 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 4/7 | 4/7 |
 | 系统集成 | 17 | 17/17 | 16/17 | 14/17 | 4/17 | 4/17 |

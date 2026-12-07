@@ -318,24 +318,29 @@ pub const macos_target_capabilities = [_]Capability{
     // v0.10.6：WebSocket（std.http.Client 的 TLS 流 + ws.zig 协议层；
     // 事件 wsEvent{id,kind,data,binary,code,err}；insecure_tls 不支持，无分片/压缩）
     .websocket,
+    // v0.10.7：window.zilt.eval（`__zilt.eval` 的 eval_async_fn）。WKWebView 的
+    // completionHandler 是 block ABI，本项目不引入 block——脚本包一层后经
+    // postMessage 回传 __zilt.macosEvalResult，再唤醒 completion。
+    .webview_eval,
 };
 
 // ---- macOS 刻意不登记项（v0.10.4 审计结论；避免「清单有、实现无」的反向漂移） ----
 //
 // * `.window_material`：macOS 走 `config.vibrancy`（NSVisualEffectView，sidebar/hud/window），
 //   与 Windows 的 `window_material`（Mica/Acrylic）不是同一能力枚举；不混用。
-// * `.fs_watch` / `.sql` / `.websocket` /
-//   `.autostart` / `.ipc_stream` / `.binary_ipc` / `.cdp` / `.child_webview` /
+// * 仍不登记：`.autostart` / `.ipc_stream` / `.binary_ipc` / `.cdp` / `.child_webview` /
 //   `.data_partition` / `.incognito` / `.custom_protocol` / `.csp` / `.mcp` / `.webdriver` /
-//   `.screenshot` / `.find_in_page` / `.real_scheme` / `.background_throttling` /
-//   `.profile_settings` / `.window_mask` / `.hide_on_focus_lost` / `.window_key_bindings` /
-//   `.resize_dragging` / `.prevent_overflow` / `.tray_attach_window` / `.per_window_proxy`：
-//   backend.zig 无对应实现（system_fn 接 .store/.updater/.info/.cursor_position/.shell/
-//   .acl/.fs/.http；其余请求降级为 SystemNotAvailable）。`.mcp` 需经 `.headless` 复用同一实现，
-//   单独不登记。`.fs_watch` / `.read_stream` 在 fs_shared 里明确返回
-//   FsWatchNotAvailable / FsStreamNotAvailable（不做假实现）。
+//   `.real_scheme` / `.background_throttling` / `.profile_settings` / `.window_mask` /
+//   `.hide_on_focus_lost` / `.window_key_bindings` / `.resize_dragging` / `.prevent_overflow` /
+//   `.tray_attach_window` / `.per_window_proxy`：backend.zig 无对应实现（system_fn 接
+//   .store/.updater/.info/.cursor_position/.shell/.acl/.fs/.http；其余请求降级为
+//   SystemNotAvailable / NotAvailable）。`.mcp` 需经 `.headless` 复用同一实现，单独不登记。
+//   `.fs_watch` 的 `renamed_*` 语义缺失（kqueue 不区分 rename 与 delete+create），但
+//   added/modified/removed 已实装，故 v0.10.6 起登记；`.read_stream` 仍返回
+//   FsStreamNotAvailable（不做假实现）。
 //   v0.10.4 起 `.capability_acl` / `.fs_scopes` 已实装并登记（见上方清单）；
-//   v0.10.5 起 `.http` 已实装并登记（`.http` 的子能力边界见清单内注释）。
+//   v0.10.5 起 `.http` 已实装；v0.10.6 起 `.sql` / `.screenshot` / `.find_in_page` /
+//   `.fs_watch` / `.websocket` 已实装；v0.10.7 起 `.webview_eval` 已实装。
 //
 // 部分覆盖但**已登记**的项（登记口径 = 能力可用，差异由文档/降级错误承担）：
 // * `.clipboard`：仅文本面（clipboard_write_fn/read_fn）；多格式
@@ -344,8 +349,8 @@ pub const macos_target_capabilities = [_]Capability{
 //   pick_color / pick_font 返回 DialogNotAvailable。
 // * `.drag_drop`：拖入（filesDropped + dragOver 事件）已实装；拖出（start_drag_fn）未接线
 //   → ctx.startDrag 返回 DragNotAvailable。
-// * `.window_state`：窗口状态**查询**（window_query_fn）已实装；**持久化**
-//   （system_fn .window_state）未实装 → 与 Linux 的 window_state.zig 语义不同。
+// * `.window_state`：查询（window_query_fn）与持久化（saveWindowState/loadWindowState）
+//   均已实装；`system_fn .window_state` 仍走查询，不等同 Linux 的 window_state.zig。
 // * `.notification`：notify_fn 已实装；notification_show_fn/update/status（Toast 交互/进度/
 //   分组/状态查询）未接线。
 
@@ -503,6 +508,8 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
         // v0.10.6 新增实装：SQL（sqlite_ffi）/ 快照（AppKit 无 block）/ 页内查找（runtime JS）
         // 与 fs_watch（kqueue + diff）/ websocket（std TLS + ws.zig）
         .sql,             .screenshot,     .find_in_page,  .fs_watch,      .websocket,
+        // v0.10.7：window.zilt.eval（eval_async_fn + postMessage 回包）
+        .webview_eval,
     };
     for (must_have) |cap| {
         if (!check.contains(&macos_target_capabilities, cap)) {
