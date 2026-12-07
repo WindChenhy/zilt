@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  Universal Links（v0.10.4）。
+	  `__APP_ID__` 由 `zilt mobile init` 替换；手写时直接改这里。
+
+	  配套要求（缺一则 Universal Links 不生效，退化为 Safari 打开）：
+	    1. 站点根目录放 `/.well-known/apple-app-site-association`（JSON，无重定向、
+	       Content-Type: application/json），内容形如：
+	       {"applinks":{"details":[{"appIDs":["TEAM_ID.__APP_ID__"],
+	        "components":[{"/":"/*"}]}]}}
+	    2. 下方 `com.apple.developer.associated-domains` 的域名与站点一致。
+	    3. 真机签名时本文件必须随 codesign 一起传入（用 entitlements 选项指向本文件）。
+
+	  注意：模拟器 ad-hoc 签名**不能**附加受限 entitlements（application-identifier /
+	  keychain-access-groups 会被 taskgated 判 Invalid Signature，CI 实证）——
+	  ios/build.sh 的 simulator 分支因此不传本文件；Universal Links 需真机验证。
+	-->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<!-- 与 Android App Links 的 `android:host` 保持同一域名 -->
+		<string>applinks:zilt.app</string>
+	</array>
+</dict>
+</plist>

@@ -74,6 +74,14 @@ if [ "$MODE" = "simulator" ]; then
   codesign -dv "$OUT/$APP_NAME.app" 2>&1 | head -4 || true
 else
   echo "   真机产物未签名：codesign -f -s '<identity>' $OUT/$APP_NAME.app"
+  # v0.10.4：Universal Links 的 associated-domains 必须随签名传入 entitlements。
+  # 模拟器 ad-hoc 分支刻意不带（受限 entitlements 会被 taskgated 判 Invalid Signature）。
+  if [ -f "$ROOT/ios/ZiltApp.entitlements" ]; then
+    echo "   Universal Links：签名时加 --entitlements ios/ZiltApp.entitlements"
+    echo "   （站点需提供 /.well-known/apple-app-site-association，见该文件内注释）"
+  else
+    echo "   提示：缺少 ios/ZiltApp.entitlements（Universal Links 不会生效）"
+  fi
 fi
 
 echo "==> 完成: $OUT/$APP_NAME.app"

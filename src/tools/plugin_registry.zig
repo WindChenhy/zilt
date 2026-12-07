@@ -1,4 +1,4 @@
-//! v0.7.7：静态插件 registry v1（DESIGN_v0.7.7-v0.8 §1.2）。
+//! v0.7.7：静态插件 registry v1（docs/ZILT.md §4.8）。
 //!
 //! 零托管：registry 是一个静态 JSON（git 仓库 / GitHub Pages / raw URL / 本地文件）。
 //! 本模块只做「取字节 → 解析 → 查询 → 可选的 ed25519 验签」，网络/落盘由调用方注入

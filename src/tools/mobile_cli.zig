@@ -1,6 +1,6 @@
 //! v0.9.0：移动端 CLI（`zilt mobile init|doctor`）。
 //!
-//! 设计：DESIGN_v0.9-v0.10_mobile.md §6.1。首版只做 iOS；Android 在 v0.10 补。
+//! 设计：docs/ZILT.md §6.2。首版只做 iOS；Android 在 v0.10 补。
 //!
 //!   zilt mobile init --platform ios [-d 项目目录] [-n 应用名] [--force]
 //!   zilt mobile doctor [--platform ios|android]
@@ -271,9 +271,13 @@ fn runInit(raw_args: []const []const u8) !u8 {
             "app/src/main/res/values/strings.xml",
             "app/src/main/res/values/styles.xml",
             "app/src/main/res/values-night/styles.xml",
+            // v0.10.4：App Links 校验文件（需部署到站点 /.well-known/，不在 APK 内）
+            "assetlinks.json",
         }
     else
-        &.{ "Info.plist", "main.m", "build.sh", "project.yml", "PrivacyInfo.xcprivacy" };
+        // v0.10.4：ZiltApp.entitlements 承载 associated-domains（Universal Links）；
+        // 真机签名时由 codesign --entitlements 传入，模拟器 ad-hoc 不带受限 entitlements。
+        &.{ "Info.plist", "main.m", "build.sh", "project.yml", "PrivacyInfo.xcprivacy", "ZiltApp.entitlements" };
     for (names) |n| {
         const tpl_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, n });
         defer alloc.free(tpl_path);

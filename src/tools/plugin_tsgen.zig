@@ -1,4 +1,4 @@
-//! v0.7.8-b：插件 TS 绑定生成（DESIGN_v0.7.7-v0.8 §2.2）。
+//! v0.7.8-b：插件 TS 绑定生成（docs/ZILT.md §4.2）。
 //!
 //! 输入：插件目录的 `zilt-plugin.json`（`provides.commands/events` 的 schema 元素）。
 //! 输出：`frontend/bindings/plugins/<name>.ts` + `index.ts`。

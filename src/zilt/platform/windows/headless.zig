@@ -32,7 +32,7 @@ const win32 = if (builtin.os.tag == .windows) @import("win32.zig") else {};
 const sqlite_backend = if (builtin.os.tag == .windows)
     @import("sqlite.zig")
 else
-    @import("../linux/sqlite.zig");
+    @import("../../sqlite_ffi.zig");
 
 /// 可移植 env 读取（返回堆拷贝）。
 fn envUtf8(alloc: std.mem.Allocator, name: [:0]const u8) ?[]u8 {

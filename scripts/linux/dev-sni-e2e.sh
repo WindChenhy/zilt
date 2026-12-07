@@ -9,7 +9,7 @@
 #
 # 显式不做：宿主把像素画到面板上的**观感**（需要真实 StatusNotifierHost，
 # 如 GNOME AppIndicator 扩展 / KDE 面板）；像素本身由 IconPixmap 随属性发出，
-# 已在 Xvfb + snixembed + stalonetray 下实测渲染（见 docs/ROADMAP.md）。
+# 已在 Xvfb + snixembed + stalonetray 下实测渲染（见 docs/ZILT.md §5.4）。
 #
 # 用法：
 #   scripts/linux/dev-sni-e2e.sh [app 可执行文件]
@@ -155,4 +155,4 @@ else
   echo "FAIL: 第二次 Activate 后未出现 shown 日志"; tail -5 "$LOG"; exit 1
 fi
 
-echo "== SNI 探针通过（像素由 IconPixmap 提供；宿主侧渲染见 ROADMAP 视觉验证记录）=="
+echo "== SNI 探针通过（像素由 IconPixmap 提供；宿主侧渲染见 docs/ZILT.md §5.4）=="

@@ -95,10 +95,21 @@ test {
         _ = @import("platform/linux/gtk_compat.zig");
         _ = @import("platform/linux/hotkey.zig");
         _ = @import("platform/linux/portal_hotkey.zig");
-        _ = @import("platform/linux/sqlite.zig");
         _ = @import("platform/linux/sysinfo_linux.zig");
         _ = @import("platform/linux/window_state.zig");
     }
+    // v0.10.6：SQLite FFI 已跨桌面端（Linux / macOS 共用），测试无条件入图
+    //（用例内部按 os.tag 跳过非目标平台）。
+    _ = @import("sqlite_ffi.zig");
+    // v0.10.6：平台无关 WS 传输（macOS 首个使用者；协议层复用 ws.zig）
+    _ = @import("ws_std.zig");
+    // v0.10.6：移动端 JS 插件清单（纯逻辑；装载/权限/描述符）
+    _ = @import("mobile_plugins.zig");
+    // v0.10.6：macOS kqueue 目录监视（diff 语义单测；真机事件由 CI 覆盖）
+    if (builtin.os.tag == .macos) {
+        _ = @import("platform/macos/fs_watch.zig");
+    }
+
     // v0.7.0：插件 manifest（纯逻辑——解析/校验/ACL 装载层）+ 宿主协议纯逻辑
     _ = @import("plugin_manifest.zig");
     _ = @import("plugin_host.zig");
@@ -106,6 +117,12 @@ test {
     _ = @import("plugin_acl.zig");
     _ = @import("plugin_settings.zig");
     _ = @import("security.zig");
+    // v0.10.4：ACL 运行时授权表（iOS/Android/macOS 复用；与 Linux/Windows 同语义）
+    _ = @import("acl_store.zig");
+    // v0.10.4：受限文件访问共享实现（macOS/iOS/Android 复用；与桌面 runFsOp 同语义）
+    _ = @import("fs_shared.zig");
+    // v0.10.5：HTTP 共享层（请求头/body/multipart/事件载荷；传输仍各端自备）
+    _ = @import("http_shared.zig");
     _ = @import("asset_routes.zig");
     _ = @import("builtin.zig");
     _ = @import("webview.zig");

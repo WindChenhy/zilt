@@ -1,0 +1,17 @@
+{
+  "//": "Android App Links 校验文件（v0.10.4）。放到站点 https://zilt.app/.well-known/assetlinks.json",
+  "//1": "必须经 HTTPS 提供、Content-Type: application/json、无重定向。",
+  "//2": "__APP_ID__ 由 `zilt mobile init` 替换；手写时直接改这里。",
+  "//3": "sha256_cert_fingerprints 填**发布签名证书**的 SHA-256 指纹（不是调试证书）：",
+  "//4": "  keytool -list -v -keystore <release.jks> -alias <alias> | grep SHA256",
+  "//5": "放好并确认指纹无误后，把 AndroidManifest.xml 的 App Links intent-filter",
+  "//6": "  的 android:autoVerify 改为 true（默认 false：未校验时仍可作为普通 VIEW 打开）。",
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "__APP_ID__",
+    "sha256_cert_fingerprints": [
+      "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"
+    ]
+  }
+}

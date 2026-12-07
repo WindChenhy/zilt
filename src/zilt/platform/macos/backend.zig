@@ -33,6 +33,14 @@ const plugin_acl = @import("../../plugin_acl.zig");
 const plugin_manifest = @import("../../plugin_manifest.zig");
 const menu_model = @import("../../menu_model.zig");
 const fs_api = @import("../../fs_api.zig");
+const security = @import("../../security.zig");
+const acl_store = @import("../../acl_store.zig");
+const fs_shared = @import("../../fs_shared.zig");
+const http_shared = @import("../../http_shared.zig");
+const mac_sqlite = @import("../../sqlite_ffi.zig");
+const fs_watch_mod = @import("fs_watch.zig");
+const ws_std = @import("../../ws_std.zig");
+const net = @import("../../net.zig");
 const builtin = @import("builtin");
 
 const Id = objc.Id;
@@ -92,6 +100,15 @@ fn Backend(comptime config: Config) type {
         lock_fd: c_int = -1,
         inspectable: bool = false,
         downloads: std.ArrayListUnmanaged(DownloadRec) = .empty,
+        /// v0.10.6：kqueue 目录监视（`.fs` 的 watch/unwatch；事件走 fsEvent）
+        fs_watches: std.ArrayListUnmanaged(*fs_watch_mod.Watch) = .empty,
+        next_fs_watch_id: i64 = 1,
+        /// v0.10.6：WebSocket 连接（std.http.Client + ws.zig；事件走 wsEvent）
+        ws_conns: std.ArrayListUnmanaged(*ws_std.Conn) = .empty,
+        /// 已结束、待主线程 join+释放的连接（reader 线程不能自 join）
+        ws_pending_free: std.ArrayListUnmanaged(*ws_std.Conn) = .empty,
+        ws_free_mutex: std.atomic.Mutex = .unlocked,
+        next_ws_id_seq: i64 = 1,
         download_seq: u64 = 0,
         smoke_ms: u32 = 0,
         /// v0.4.5：窗口控制探针结果（CI 硬断言）
@@ -105,6 +122,17 @@ fn Backend(comptime config: Config) type {
         store: ?store_mod.Store = null,
         secret: ?keychain.KeychainLib = null,
         store_ok: bool = false,
+        /// v0.10.4：ACL 运行时授权表（`{storage_root}/acl.json`；与 Linux/Windows 同语义）。
+        /// 惰性初始化（`ensureAcl`）——`initStorage` 有两处提前返回，不能依赖它一定跑到。
+        acl: acl_store.Grants = undefined,
+        acl_ready: bool = false,
+        /// v0.10.5：HTTP 请求 id 自增（`req.id == 0` 时分配；与 Linux/Windows 同语义）。
+        next_http_id_seq: i64 = 1,
+        /// v0.10.5：HTTP 冒烟探针（仅当 `ZILT_HTTP_PROBE_URL` 设置时触发，CI 用它打本机
+        /// 静态 server）。异步结果由 worker 线程写、主线程读 → 用 atomic。
+        http_probe_id: i64 = 0,
+        http_probe_done: std.atomic.Value(bool) = .init(false),
+        http_probe_ok: std.atomic.Value(bool) = .init(false),
         /// v0.5.7：更新器（复用 ed25519 核心 + .app 束整树 staging；对齐 Linux v0.4.x）
         updater_env: ?updater.Env = null,
         updater_url_override: ?[]u8 = null,
@@ -161,6 +189,10 @@ fn Backend(comptime config: Config) type {
             try inst.createWindow();
             try inst.createWebView();
             inst.initStorage();
+            // v0.10.4：ACL 授权表就绪（storage_root 此时已定，路径可解析）
+            inst.ensureAcl();
+            // v0.10.4：fs scope 根目录（Library/Caches、Preferences 等不会自动存在）
+            fs_shared.ensureRoots(inst.fsEnv());
             inst.initUpdater();
             // v0.7.6：插件宿主（依赖 storage_root 提供 appData scope 根）
             inst.initPlugins();
@@ -362,6 +394,104 @@ fn Backend(comptime config: Config) type {
             log.print("[store] ready ({d} keys) {s}/store.json", .{ st.count(), root });
         }
 
+        // ------------------------------------------------------------------
+        // v0.10.4：ACL 运行时授权（此前 macOS 无任何 ACL 强制）
+        // ------------------------------------------------------------------
+
+        /// 惰性初始化 ACL 授权表。`initStorage` 有两处提前返回（storage_root 已存在 /
+        /// appDataRoot 不可用），因此不能依赖它一定跑到；未就绪时用空表 + 无持久化，
+        /// 启用 ACL 时 fail-closed（与 Linux/Windows 载入失败同结果）。
+        fn ensureAcl(self: *Self) void {
+            if (self.acl_ready) return;
+            self.acl_ready = true;
+            const path = if (self.storage_root) |root|
+                std.fmt.allocPrint(self.alloc, "{s}/acl.json", .{root}) catch null
+            else
+                null;
+            self.acl = acl_store.Grants.init(self.alloc, self.aclIo(), path);
+            self.acl.ensureLoaded();
+        }
+
+        fn aclIo(self: *Self) acl_store.Io {
+            return .{ .ctx = @ptrCast(self), .read_fn = aclRead, .write_fn = aclWrite };
+        }
+
+        /// 薄适配：`readTextFile` / `writeTextFile` 是 `*Self` 方法，acl_store 要 `*anyopaque`。
+        /// 读侧沿用 `self.alloc`（与 Grants.alloc 同一个，free 配对）。
+        fn aclRead(ctx: *anyopaque, alloc: std.mem.Allocator, path: []const u8) ?[]u8 {
+            _ = alloc;
+            const self: *Self = @ptrCast(@alignCast(ctx));
+            return self.readTextFile(path);
+        }
+
+        fn aclWrite(ctx: *anyopaque, path: []const u8, data: []const u8) bool {
+            const self: *Self = @ptrCast(@alignCast(ctx));
+            return self.writeTextFile(path, data);
+        }
+
+        /// 与 Linux / Windows 的 `aclAllowed` 同语义（委托 security.scopeAllowedWith）。
+        fn aclAllowed(self: *Self, kind: []const u8, resource: []const u8) bool {
+            self.ensureAcl();
+            return self.acl.allowed(config.security, kind, resource);
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.4：受限文件访问（`.fs`；此前 macOS systemEntry 无 fs 分支）
+        // ------------------------------------------------------------------
+
+        /// 桌面 scope → macOS 目录约定（非 app 私有 scope 由 ACL 把关）。
+        ///   appData    → ~/Library/Application Support/<app_id>（与 store.json 同根）
+        ///   appConfig  → ~/Library/Preferences/<app_id>
+        ///   appCache   → ~/Library/Caches/<app_id>
+        ///   home       → $HOME
+        ///   desktop/documents/downloads/pictures/videos → $HOME/<fs_api.userSubdir>
+        ///   temp       → $TMPDIR（回退 /tmp）
+        ///   exe        → 应用可执行文件所在目录（.app 束内）
+        fn fsRoot(ctx: *anyopaque, alloc: std.mem.Allocator, scope: fs_api.Scope) ?[]u8 {
+            const self: *Self = @ptrCast(@alignCast(ctx));
+            const home_z = std.c.getenv("HOME") orelse return null;
+            const home = std.mem.span(home_z);
+            return switch (scope) {
+                // appDataRoot 用 self.alloc 分配；这里转成调用方 alloc——
+                // fs_shared 用同一个 alloc free root，分配器必须一致。
+                .app_data => blk: {
+                    const r = self.appDataRoot() orelse break :blk null;
+                    defer self.alloc.free(r);
+                    break :blk alloc.dupe(u8, r) catch null;
+                },
+                .app_config => std.fmt.allocPrint(alloc, "{s}/Library/Preferences/{s}", .{ home, config.app_id }) catch null,
+                .app_cache => std.fmt.allocPrint(alloc, "{s}/Library/Caches/{s}", .{ home, config.app_id }) catch null,
+                .home => alloc.dupe(u8, home) catch null,
+                .desktop, .documents, .downloads, .pictures, .videos => blk: {
+                    const sub = fs_api.userSubdir(scope) orelse break :blk null;
+                    break :blk std.fmt.allocPrint(alloc, "{s}/{s}", .{ home, sub }) catch null;
+                },
+                .temp => blk: {
+                    const tmp_z = std.c.getenv("TMPDIR");
+                    const base = if (tmp_z) |t| std.mem.span(t) else "/tmp";
+                    break :blk std.fmt.allocPrint(alloc, "{s}/{s}", .{ base, config.app_id }) catch null;
+                },
+                .exe => blk: {
+                    const exe = std.process.executablePathAlloc(fs_shared.sharedIo(), self.alloc) catch break :blk null;
+                    defer self.alloc.free(exe);
+                    const dir = std.fs.path.dirname(exe) orelse break :blk null;
+                    break :blk alloc.dupe(u8, dir) catch null;
+                },
+            };
+        }
+
+        fn fsEnv(self: *Self) fs_shared.Env {
+            self.ensureAcl();
+            return .{
+                .alloc = self.alloc,
+                .ctx = @ptrCast(self),
+                .resolve_root = fsRoot,
+                .available = &fs_shared.desktop_scopes,
+                .acl = &self.acl,
+                .security_options = config.security,
+            };
+        }
+
         /// 原子落盘（Foundation writeToFile:atomically:，同 saveWindowState）。
         fn persistStore(self: *Self) void {
             const root = self.storage_root orelse return;
@@ -448,7 +578,661 @@ fn Backend(comptime config: Config) type {
                     try self.openShellTarget(target);
                     return .{ .ok = true };
                 },
+                // v0.10.4：运行时授权（list / grant / revoke），落盘 acl.json
+                .acl => |op| {
+                    self.ensureAcl();
+                    return self.acl.runOp(op, alloc);
+                },
+                // v0.10.4：受限文件访问（桌面 scope 全集；非私有 scope 由 ACL 把关）
+                // v0.10.6：watch/unwatch 走 kqueue 监视器（其余 op 仍由 fs_shared 统一实现）
+                .fs => |op| switch (op) {
+                    .watch => |wreq| return self.startFsWatch(window_id, wreq, alloc),
+                    .unwatch => |id| return self.stopFsWatch(id),
+                    else => return fs_shared.runOp(self.fsEnv(), op, alloc),
+                },
+                // v0.10.5：HTTP（std.http.Client + 后台线程 + httpResponse/httpChunk 事件）
+                .http => |op| return self.runHttpOp(op),
+                // v0.10.6：SQL（系统自带 libsqlite3 动态加载；与 Linux 同一份 sqlite_ffi）
+                .sql => |op| return self.runSqlOp(op, alloc),
+                // v0.10.6：WebSocket（std.http.Client 的 TLS 流 + ws.zig 协议层）
+                .ws => |op| switch (op) {
+                    .connect => |c| return self.startWs(window_id, c, alloc),
+                    .send => |s| return self.wsSend(s),
+                    .close => |c| return self.wsClose(c),
+                },
                 else => return error.SystemNotAvailable,
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.6：WebSocket（std.http.Client 的 TLS 流 + ws.zig 协议层）
+        //
+        // 事件与 Linux 对齐：`wsEvent {id, kind, data, binary, err}`，
+        // kind = open / message / close / error。连接与收发在两次线程里跑
+        // （reader 阻塞读帧、writer 消费发送队列），事件经 deliverAsync 封送。
+        const WsCtx = struct {
+            backend: *Self,
+            window_id: u32,
+        };
+
+        fn wsJsonStr(alloc: std.mem.Allocator, in: []const u8) ?[]u8 {
+            return std.json.Stringify.valueAlloc(alloc, in, .{}) catch null;
+        }
+
+        fn onWsEvent(ctx: ?*anyopaque, id: i64, ev: ws_std.Event) void {
+            const wc: *WsCtx = @ptrCast(@alignCast(ctx orelse return));
+            const b = wc.backend;
+            const kind: []const u8 = switch (ev.kind) {
+                .open => "open",
+                .message => "message",
+                .close => "close",
+                .failure => "error",
+            };
+            const data_json = wsJsonStr(b.alloc, ev.data) orelse return;
+            defer b.alloc.free(data_json);
+            const err_json = if (ev.err) |e| (wsJsonStr(b.alloc, e) orelse return) else b.alloc.dupe(u8, "null") catch return;
+            defer b.alloc.free(err_json);
+            const payload = std.fmt.allocPrint(
+                b.alloc,
+                "{{\"id\":{d},\"kind\":\"{s}\",\"data\":{s},\"binary\":{},\"code\":{d},\"err\":{s}}}",
+                .{ id, kind, data_json, ev.binary, ev.code, err_json },
+            ) catch return;
+            defer b.alloc.free(payload);
+            const msg = ipc.encodeEvent(b.alloc, "wsEvent", payload) catch return;
+            defer b.alloc.free(msg);
+            b.deliverAsync(wc.window_id, msg);
+
+            // 结束态：交给主线程 join+释放（reader 线程不能自 join）
+            if (ev.kind == .close or ev.kind == .failure) b.queueWsFree(ctx);
+        }
+
+        fn queueWsFree(self: *Self, raw_ctx: ?*anyopaque) void {
+            // ctx 与连接一一对应，用 ctx 反查连接（ctx 由 startWs 分配，连接释放时一并释放）
+            const wc: *WsCtx = @ptrCast(@alignCast(raw_ctx orelse return));
+            lockSpin(&self.ws_free_mutex);
+            defer self.ws_free_mutex.unlock();
+            var i: usize = 0;
+            while (i < self.ws_conns.items.len) : (i += 1) {
+                const c = self.ws_conns.items[i];
+                if (c.hooks.ctx != @as(?*anyopaque, @ptrCast(wc))) continue;
+                _ = self.ws_conns.swapRemove(i);
+                self.ws_pending_free.append(self.alloc, c) catch self.alloc.destroy(c);
+                return;
+            }
+        }
+
+        /// 主线程：join 已结束的连接并释放（drain 每轮调用，幂等）。
+        fn reapWs(self: *Self) void {
+            if (self.ws_pending_free.items.len == 0) return;
+            lockSpin(&self.ws_free_mutex);
+            var list: std.ArrayListUnmanaged(*ws_std.Conn) = .empty;
+            list.appendSlice(self.alloc, self.ws_pending_free.items) catch {
+                self.ws_free_mutex.unlock();
+                return;
+            };
+            self.ws_pending_free.clearRetainingCapacity();
+            self.ws_free_mutex.unlock();
+
+            for (list.items) |c| {
+                const ctx: ?*WsCtx = if (c.hooks.ctx) |p| @ptrCast(@alignCast(p)) else null;
+                ws_std.destroy(c);
+                if (ctx) |wc| self.alloc.destroy(wc);
+            }
+            list.deinit(self.alloc);
+        }
+
+        fn startWs(self: *Self, window_id: u32, req: @FieldType(system_api.WsOp, "connect"), alloc: std.mem.Allocator) !system_api.Result {
+            _ = alloc;
+            if (!self.aclAllowed("http", req.url)) {
+                log.print("[ws] denied: {s}", .{req.url});
+                return error.PermissionDenied;
+            }
+            const id = if (req.id != 0) req.id else blk: {
+                const v = self.next_ws_id_seq;
+                self.next_ws_id_seq += 1;
+                break :blk v;
+            };
+            const wc = try self.alloc.create(WsCtx);
+            wc.* = .{ .backend = self, .window_id = window_id };
+            const conn = ws_std.start(self.alloc, .{
+                .id = id,
+                .url = req.url,
+                .headers = req.headers,
+                .insecure_tls = req.insecure_tls,
+            }, .{ .ctx = @ptrCast(wc), .on_event = onWsEvent }) catch |err| {
+                self.alloc.destroy(wc);
+                log.print("[ws] start failed: {s}", .{@errorName(err)});
+                return switch (err) {
+                    error.InsecureTlsUnsupported => error.InsecureTlsUnsupported,
+                    error.InvalidUrl => error.InvalidUrl,
+                    else => error.WsUnavailable,
+                };
+            };
+            try self.ws_conns.append(self.alloc, conn);
+            log.print("[ws] connect id={d} {s}", .{ id, req.url });
+            return .{ .json = try std.fmt.allocPrint(self.alloc, "{{\"id\":{d}}}", .{id}) };
+        }
+
+        fn findWs(self: *Self, id: i64) ?*ws_std.Conn {
+            for (self.ws_conns.items) |c| {
+                if (c.id == id) return c;
+            }
+            return null;
+        }
+
+        fn wsSend(self: *Self, req: @FieldType(system_api.WsOp, "send")) !system_api.Result {
+            const c = self.findWs(req.id) orelse return error.WsNotFound;
+            if (!ws_std.send(c, req.data, false)) return error.WsSendFailed;
+            return .{ .ok = true };
+        }
+
+        fn wsClose(self: *Self, req: @FieldType(system_api.WsOp, "close")) !system_api.Result {
+            const c = self.findWs(req.id) orelse return error.WsNotFound;
+            ws_std.close(c, req.code, req.reason);
+            return .{ .ok = true };
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.6：fs.watch / unwatch（kqueue + 目录 diff）
+        //
+        // 语义与 Linux inotify 对齐：`fsEvent {id, action, path}`（action =
+        // added/modified/removed）；**不产生** renamed_old/renamed_new——kqueue
+        // 不区分 rename 与 delete+create（见 fs_watch.zig 头注释）。
+        // 事件在监视线程触发，经 deliverAsync 封送到主线程（同 http 的做法，
+        // 不走 emitWindowEvent：它会转发插件宿主，非线程安全）。
+        const FsWatchCtx = struct {
+            backend: *Self,
+            window_id: u32,
+        };
+
+        fn onFsWatchEvent(ctx: ?*anyopaque, id: i64, action: []const u8, path: []const u8) void {
+            const c: *FsWatchCtx = @ptrCast(@alignCast(ctx orelse return));
+            const payload = std.fmt.allocPrint(
+                c.backend.alloc,
+                "{{\"id\":{d},\"action\":\"{s}\",\"path\":\"{s}\"}}",
+                .{ id, action, path },
+            ) catch return;
+            defer c.backend.alloc.free(payload);
+            const msg = ipc.encodeEvent(c.backend.alloc, "fsEvent", payload) catch return;
+            defer c.backend.alloc.free(msg);
+            c.backend.deliverAsync(c.window_id, msg);
+        }
+
+        fn startFsWatch(self: *Self, window_id: u32, wreq: system_api.FsWatchReq, alloc: std.mem.Allocator) !system_api.Result {
+            const fsenv = self.fsEnv();
+            const scope = fs_shared.scopeOf(wreq.scope) catch return error.InvalidScope;
+            if (!fs_shared.allowed(fsenv, scope, wreq.path, alloc)) return error.PermissionDenied;
+            const root = fsRoot(@ptrCast(self), alloc, scope) orelse return error.ScopeUnavailable;
+            defer alloc.free(root);
+            const dir = if (wreq.path.len == 0 or std.mem.eql(u8, wreq.path, "."))
+                try alloc.dupe(u8, root)
+            else
+                try fs_shared.fs_api.joinChecked(alloc, root, wreq.path);
+            defer alloc.free(dir);
+
+            const ctx = try self.alloc.create(FsWatchCtx);
+            ctx.* = .{ .backend = self, .window_id = window_id };
+
+            const id = self.next_fs_watch_id;
+            const w = fs_watch_mod.start(self.alloc, id, dir, wreq.recursive, onFsWatchEvent, ctx) catch |err| {
+                self.alloc.destroy(ctx);
+                log.print("[fs] watch failed: {s} ({s})", .{ @errorName(err), dir });
+                return switch (err) {
+                    error.FileNotFound => error.FileNotFound,
+                    else => error.WatchFailed,
+                };
+            };
+            self.next_fs_watch_id += 1;
+            try self.fs_watches.append(self.alloc, w);
+            log.print("[fs] watch #{d} {s} recursive={}", .{ id, dir, wreq.recursive });
+            return .{ .json = try std.fmt.allocPrint(alloc, "{{\"id\":{d}}}", .{id}) };
+        }
+
+        fn stopFsWatch(self: *Self, id: i64) !system_api.Result {
+            for (self.fs_watches.items, 0..) |w, i| {
+                if (w.id != id) continue;
+                _ = self.fs_watches.swapRemove(i);
+                if (w.ctx) |c| self.alloc.destroy(@as(*FsWatchCtx, @ptrCast(@alignCast(c))));
+                fs_watch_mod.stop(w);
+                return .{ .ok = true };
+            }
+            return .{ .ok = false };
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.6：SQL（系统自带 libsqlite3）
+        //
+        // 与 Linux 共用 `src/zilt/sqlite_ffi.zig`（dlopen 候选名按平台切换）：
+        // macOS 自带 `/usr/lib/libsqlite3.dylib`，无任何外部依赖。
+        // 语义与 Linux / Windows 一致：query → 行集 JSON、execute → {changes,last_id}、
+        // migrate → 事务化到目标版本；库缺失时返回 SqliteFailed（不静默降级）。
+        fn runSqlOp(_: *Self, op: system_api.SqlOp, alloc: std.mem.Allocator) !system_api.Result {
+            if (op == .migrate) {
+                const m = op.migrate;
+                mac_sqlite.migrate(alloc, m.db, m.statements, m.version) catch |e| {
+                    log.print("[sql] migrate failed: {s} (db={s})", .{ @errorName(e), m.db });
+                    return error.SqliteFailed;
+                };
+                log.print("[sql] migrated to v{d} ({d} statements)", .{ m.version, m.statements.len });
+                return .{ .ok = true };
+            }
+            const q = switch (op) {
+                .query => |x| x,
+                .execute => |x| x,
+                .migrate => unreachable,
+            };
+            const want_rows = op == .query;
+            const out = mac_sqlite.run(alloc, q.db, q.sql, q.params, want_rows) catch |e| {
+                log.print("[sql] {s} failed: {s} (db={s})", .{ @tagName(op), @errorName(e), q.db });
+                return error.SqliteFailed;
+            };
+            return .{ .json = out };
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.5：HTTP（std.http.Client）
+        //
+        // 传输选型见 docs/ZILT.md §6.6（方案 C：桌面用
+        // `std.http.Client`，移动端走系统信任链）。请求构造与事件载荷走
+        // `http_shared`，与 Linux / Windows 逐字段同形；传输、TLS、代理是平台语义。
+        //
+        // 已知边界（刻意不做假实现，也不静默降级）：
+        //   * `insecure_tls` **不支持** → 明确返回 `InsecureTlsUnsupported`。
+        //     `std.http.Client` 没有跳过证书校验的公开开关；静默忽略会把
+        //     「不校验」变成「校验」，自签测试环境会以难排查的方式失败。
+        //   * `timeout_ms` **未强制**：`std.http.Client` 只在连接阶段有超时且
+        //     公开 API 不暴露；整请求超时需自建 watchdog，本切片不做。
+        //   * 代理：只认显式 `req.proxy` 与 `*_proxy` 环境变量；**不读 macOS
+        //     系统代理设置**（SCDynamicStore / PAC）——企业环境需显式传 proxy。
+        //   * `upload_resumable` 不做（阶段 1）→ `UploadResumableNotAvailable`。
+        //   * CA：`std.http.Client` 在 `now == null` 时自动 rescan 系统钥匙串
+        //     （SystemRootCertificates + System.keychain），故 MDM 装到 System
+        //     keychain 的企业根证书**可用**；仅装在 login keychain 的用户证书不可用。
+        // ------------------------------------------------------------------
+
+        fn runHttpOp(self: *Self, op: system_api.HttpOp) !system_api.Result {
+            const req = switch (op) {
+                .request => |r| r,
+                .upload_resumable => return error.UploadResumableNotAvailable,
+            };
+            // v0.1.21 对齐：http scope 走 ACL（含 URL 形式资源）
+            if (!self.aclAllowed("http", req.url)) {
+                log.print("[http] denied: {s}", .{req.url});
+                return error.PermissionDenied;
+            }
+            return self.httpRequestStart(req);
+        }
+
+        /// v0.10.5：HTTP 冒烟探针。未设 `ZILT_HTTP_PROBE_URL` 时什么都不做（普通冒烟
+        /// 与生产构建都不发网络请求）。固定 id 便于在 `emitHttpResponse` 里识别。
+        fn startHttpProbe(self: *Self) void {
+            const raw = std.c.getenv("ZILT_HTTP_PROBE_URL") orelse return;
+            const url = std.mem.span(raw);
+            if (url.len == 0) return;
+            const id: i64 = 0x5A17_0001;
+            self.http_probe_id = id;
+            _ = self.runHttpOp(.{ .request = .{
+                .id = id,
+                .url = url,
+                .method = "GET",
+                .timeout_ms = 8_000,
+            } }) catch |err| {
+                log.print("[macos] http ok=false err={s}", .{@errorName(err)});
+                self.http_probe_ok.store(false, .seq_cst);
+                self.http_probe_done.store(true, .seq_cst);
+                return;
+            };
+            log.print("[macos] http probe dispatched url={s}", .{url});
+        }
+
+        const HttpJob = struct {
+            backend: *Self,
+            id: i64,
+            url: []u8,
+            method: []u8,
+            headers: []u8,
+            body: []u8,
+            multipart: ?[]system_api.MultiPart,
+            proxy: ?[]u8,
+            insecure_tls: bool,
+            follow_redirects: bool,
+            stream: bool,
+            upload_progress: bool,
+
+            fn deinit(self: *HttpJob, a: std.mem.Allocator) void {
+                a.free(self.url);
+                a.free(self.method);
+                a.free(self.headers);
+                a.free(self.body);
+                if (self.proxy) |p| a.free(p);
+                if (self.multipart) |parts| {
+                    for (parts) |p| freePart(a, p);
+                    a.free(parts);
+                }
+                a.destroy(self);
+            }
+        };
+
+        fn freePart(a: std.mem.Allocator, p: system_api.MultiPart) void {
+            a.free(p.name);
+            a.free(p.data);
+            if (p.filename) |f| a.free(f);
+            if (p.content_type) |c| a.free(c);
+            a.free(p.encoding);
+        }
+
+        fn dupPart(a: std.mem.Allocator, src: system_api.MultiPart) !system_api.MultiPart {
+            const name = try a.dupe(u8, src.name);
+            errdefer a.free(name);
+            const data = try a.dupe(u8, src.data);
+            errdefer a.free(data);
+            const filename = if (src.filename) |f| try a.dupe(u8, f) else null;
+            errdefer if (filename) |f| a.free(f);
+            const content_type = if (src.content_type) |c| try a.dupe(u8, c) else null;
+            errdefer if (content_type) |c| a.free(c);
+            const encoding = try a.dupe(u8, src.encoding);
+            return .{ .name = name, .data = data, .filename = filename, .content_type = content_type, .encoding = encoding };
+        }
+
+        fn dupParts(a: std.mem.Allocator, parts: []const system_api.MultiPart) ![]system_api.MultiPart {
+            const out = try a.alloc(system_api.MultiPart, parts.len);
+            var filled: usize = 0;
+            for (parts) |src| {
+                const p = dupPart(a, src) catch |err| {
+                    for (out[0..filled]) |q| freePart(a, q);
+                    a.free(out);
+                    return err;
+                };
+                out[filled] = p;
+                filled += 1;
+            }
+            return out;
+        }
+
+        /// 派发：把所有字段深拷贝到 page_allocator（worker 线程持有所有权；
+        /// dispatch 的 per-message arena 会在消息处理结束时回收，不能跨线程借用）。
+        fn httpRequestStart(self: *Self, req: system_api.HttpRequest) !system_api.Result {
+            const a = std.heap.page_allocator;
+            const id = if (req.id != 0) req.id else blk: {
+                const v = self.next_http_id_seq;
+                self.next_http_id_seq += 1;
+                break :blk v;
+            };
+
+            const job = a.create(HttpJob) catch return error.OutOfMemory;
+            errdefer a.destroy(job);
+            const url = try a.dupe(u8, req.url);
+            errdefer a.free(url);
+            const method = try a.dupe(u8, req.method);
+            errdefer a.free(method);
+            const headers = try a.dupe(u8, req.headers);
+            errdefer a.free(headers);
+            const body = try a.dupe(u8, req.body);
+            errdefer a.free(body);
+            const proxy = if (req.proxy) |p| try a.dupe(u8, p) else null;
+            errdefer if (proxy) |p| a.free(p);
+            var multipart: ?[]system_api.MultiPart = null;
+            errdefer if (multipart) |parts| {
+                for (parts) |p| freePart(a, p);
+                a.free(parts);
+            };
+            if (req.multipart) |parts| multipart = try dupParts(a, parts);
+
+            job.* = .{
+                .backend = self,
+                .id = id,
+                .url = url,
+                .method = method,
+                .headers = headers,
+                .body = body,
+                .multipart = multipart,
+                .proxy = proxy,
+                .insecure_tls = req.insecure_tls,
+                .follow_redirects = req.follow_redirects,
+                .stream = req.stream,
+                .upload_progress = req.upload_progress,
+            };
+
+            const t = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, httpWorker, .{job}) catch {
+                job.deinit(a);
+                return error.HttpSpawnFailed;
+            };
+            t.detach();
+            return .{ .ok = true };
+        }
+
+        // ---- 事件（worker 线程安全：deliverAsync 走队列 + 主线程封送）----
+
+        fn emitHttpEvent(self: *Self, name: []const u8, payload: []const u8) void {
+            const msg = ipc.encodeEvent(self.alloc, name, payload) catch return;
+            defer self.alloc.free(msg);
+            // 不用 emitWindowEvent：它会把事件转发给插件宿主，而插件宿主不是
+            // 线程安全的（Linux 的 emitRawToWindow 同样不做插件转发）。
+            self.deliverAsync(0, msg);
+        }
+
+        fn emitHttpResponse(self: *Self, id: i64, status: u16, body: []const u8, err: ?[]const u8) void {
+            const p = http_shared.responsePayload(self.alloc, id, status, body, err) catch return;
+            defer self.alloc.free(p);
+            self.emitHttpEvent("httpResponse", p);
+
+            // 冒烟探针（CI 硬断言 `[macos] http ok=true status=200`）
+            if (self.http_probe_id != 0 and id == self.http_probe_id) {
+                const ok = err == null and status >= 200 and status < 400;
+                if (err) |e| {
+                    log.print("[macos] http ok=false err={s}", .{e});
+                } else {
+                    log.print("[macos] http ok={s} status={d} len={d}", .{ boolStr(ok), status, body.len });
+                }
+                self.http_probe_ok.store(ok, .seq_cst);
+                self.http_probe_done.store(true, .seq_cst);
+            }
+        }
+
+        fn emitHttpProgress(self: *Self, id: i64, written: u64, total: u64) void {
+            const p = http_shared.progressPayload(self.alloc, id, written, total) catch return;
+            defer self.alloc.free(p);
+            self.emitHttpEvent("httpUploadProgress", p);
+        }
+
+        // ---- 流式响应：自定义 Writer，边收边发 httpChunk（base64）----
+
+        const ChunkSink = struct {
+            writer: std.Io.Writer,
+            backend: *Self,
+            id: i64,
+            seq: u64 = 0,
+            buf: [4096]u8 = undefined,
+
+            fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+                const s: *ChunkSink = @alignCast(@fieldParentPtr("writer", w));
+                if (w.end > 0) {
+                    s.emit(w.buffer[0..w.end]);
+                    w.end = 0;
+                }
+                const slice = data[0 .. data.len - 1];
+                const pattern = data[slice.len];
+                var written: usize = 0;
+                for (slice) |bytes| {
+                    s.emit(bytes);
+                    written += bytes.len;
+                }
+                var i: usize = 0;
+                while (i < splat) : (i += 1) {
+                    s.emit(pattern);
+                    written += pattern.len;
+                }
+                return written;
+            }
+
+            fn sendFile(_: *std.Io.Writer, _: *std.Io.File.Reader, _: std.Io.Limit) std.Io.Writer.FileError!usize {
+                return error.Unimplemented;
+            }
+
+            fn emit(s: *ChunkSink, bytes: []const u8) void {
+                if (bytes.len == 0) return;
+                const p = http_shared.chunkPayload(s.backend.alloc, s.id, s.seq, bytes) catch return;
+                defer s.backend.alloc.free(p);
+                s.seq += 1;
+                s.backend.emitHttpEvent("httpChunk", p);
+            }
+        };
+
+        fn httpMethod(name: []const u8) ?std.http.Method {
+            inline for (@typeInfo(std.http.Method).@"enum".field_names) |field| {
+                if (std.ascii.eqlIgnoreCase(name, field)) return @field(std.http.Method, field);
+            }
+            return null;
+        }
+
+        /// std 的 `Request` 在 safety 构建下断言头不含 `:`（name）与 CR/LF（name/value）；
+        /// 非法头直接跳过，而不是让整个请求 panic。
+        fn headerSafe(h: http_shared.Header) bool {
+            if (h.name.len == 0) return false;
+            if (std.mem.indexOfScalar(u8, h.name, ':') != null) return false;
+            if (std.mem.findAny(u8, h.name, "\r\n") != null) return false;
+            if (std.mem.findAny(u8, h.value, "\r\n") != null) return false;
+            return true;
+        }
+
+        fn envAny(names: []const [:0]const u8) ?[]const u8 {
+            for (names) |n| {
+                const v = std.c.getenv(n.ptr) orelse continue;
+                const s = std.mem.span(v);
+                if (s.len > 0) return s;
+            }
+            return null;
+        }
+
+        fn makeProxy(a: std.mem.Allocator, raw: []const u8) ?*std.http.Client.Proxy {
+            const u = net.parseUrl(raw) catch return null;
+            // IPv6 字面量（`[::1]`）过不了 HostName 校验 → 放弃代理（不猜）
+            const host = std.Io.net.HostName.init(u.host) catch return null;
+            const px = a.create(std.http.Client.Proxy) catch return null;
+            px.* = .{
+                .protocol = if (u.secure) .tls else .plain,
+                .host = host,
+                .authorization = null,
+                .port = u.port,
+                .supports_connect = true,
+            };
+            return px;
+        }
+
+        fn httpWorker(job: *HttpJob) void {
+            const self = job.backend;
+            const a = std.heap.page_allocator;
+            defer job.deinit(a);
+            var threaded: std.Io.Threaded = .init(a, .{});
+            defer threaded.deinit();
+            const io = threaded.io();
+
+            if (job.insecure_tls) {
+                self.emitHttpResponse(job.id, 0, "", "InsecureTlsUnsupported");
+                return;
+            }
+            const method = httpMethod(job.method) orelse {
+                self.emitHttpResponse(job.id, 0, "", "UnsupportedMethod");
+                return;
+            };
+
+            const headers = http_shared.parseHeaders(a, job.headers) catch {
+                self.emitHttpResponse(job.id, 0, "", "OutOfMemory");
+                return;
+            };
+            defer a.free(headers);
+
+            // multipart 覆盖 body 并自动设置 Content-Type（与 Linux/Windows 同语义）
+            const req_view: system_api.HttpRequest = .{
+                .id = job.id,
+                .url = job.url,
+                .method = job.method,
+                .headers = job.headers,
+                .body = job.body,
+                .multipart = job.multipart,
+            };
+            var body = http_shared.buildBody(a, req_view) catch {
+                self.emitHttpResponse(job.id, 0, "", "OutOfMemory");
+                return;
+            };
+            defer body.deinit(a);
+
+            var extra: std.ArrayListUnmanaged(std.http.Header) = .empty;
+            defer extra.deinit(a);
+            for (headers) |h| {
+                // multipart 的 Content-Type 覆盖用户头
+                if (body.content_type != null and std.ascii.eqlIgnoreCase(h.name, "content-type")) continue;
+                if (!headerSafe(h)) continue;
+                extra.append(a, .{ .name = h.name, .value = h.value }) catch {
+                    self.emitHttpResponse(job.id, 0, "", "OutOfMemory");
+                    return;
+                };
+            }
+            if (body.content_type) |ct| {
+                extra.append(a, .{ .name = "Content-Type", .value = ct }) catch {
+                    self.emitHttpResponse(job.id, 0, "", "OutOfMemory");
+                    return;
+                };
+            }
+
+            // 代理：显式 req.proxy 优先，否则 `*_proxy` 环境变量（与
+            // std.http.Client.initDefaultProxies 同变量名）；不读 macOS 系统代理设置。
+            var proxy_plain: ?*std.http.Client.Proxy = null;
+            var proxy_tls: ?*std.http.Client.Proxy = null;
+            defer {
+                if (proxy_plain) |p| a.destroy(p);
+                if (proxy_tls) |p| a.destroy(p);
+            }
+            const plain_raw = job.proxy orelse envAny(&.{ "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY" });
+            const tls_raw = job.proxy orelse envAny(&.{ "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY" });
+            if (plain_raw) |raw| proxy_plain = makeProxy(a, raw);
+            if (tls_raw) |raw| proxy_tls = makeProxy(a, raw);
+
+            var client: std.http.Client = .{ .allocator = a, .io = io };
+            defer client.deinit();
+            client.http_proxy = proxy_plain;
+            client.https_proxy = proxy_tls;
+
+            // 上传进度：粗粒度（发送前 0/total、完成时 total/total）——std.http.Client
+            // 的 fetch 是整块 payload 写入，无字节级回调（与 Linux libsoup3 同限制）。
+            if (job.upload_progress) self.emitHttpProgress(job.id, 0, body.data.len);
+
+            const redirect_behavior: std.http.Client.Request.RedirectBehavior =
+                if (job.follow_redirects) .init(10) else .unhandled;
+
+            var sink: ChunkSink = .{ .backend = self, .id = job.id, .writer = undefined };
+            sink.writer = .{
+                .vtable = &.{ .drain = ChunkSink.drain, .sendFile = ChunkSink.sendFile },
+                .buffer = &sink.buf,
+            };
+            var aw: std.Io.Writer.Allocating = .init(a);
+            defer aw.deinit();
+
+            const result = client.fetch(.{
+                .location = .{ .url = job.url },
+                .method = method,
+                .payload = if (body.data.len > 0) body.data else null,
+                .extra_headers = extra.items,
+                .redirect_behavior = redirect_behavior,
+                .response_writer = if (job.stream) &sink.writer else &aw.writer,
+            }) catch |err| {
+                self.emitHttpResponse(job.id, 0, "", @errorName(err));
+                return;
+            };
+
+            if (job.upload_progress) self.emitHttpProgress(job.id, body.data.len, body.data.len);
+
+            const status: u16 = @intFromEnum(result.status);
+            if (job.stream) {
+                // 流式：body 已在 httpChunk 里发完，httpResponse 的 body 为空
+                self.emitHttpResponse(job.id, status, "", null);
+            } else {
+                const bytes = aw.toOwnedSlice() catch {
+                    self.emitHttpResponse(job.id, status, "", "OutOfMemory");
+                    return;
+                };
+                defer a.free(bytes);
+                self.emitHttpResponse(job.id, status, bytes, null);
             }
         }
 
@@ -1351,8 +2135,81 @@ fn Backend(comptime config: Config) type {
                     }
                     return error.DownloadNotFound;
                 },
+                // v0.10.6：CDP 子集——只支持 Page.captureScreenshot（与 Linux 同策略）。
+                // WKWebView 的快照 API 是 block 回调（仓库无 block 调用支持），
+                // 因此走 AppKit 的 cacheDisplayInRect:toBitmapImageRep:（纯消息、无回调）
+                // → NSBitmapImageRep PNG → base64 → webviewCdp 事件（异步契约不变）。
+                .cdp => |c| {
+                    if (!std.mem.eql(u8, c.method, "Page.captureScreenshot")) return error.NotSupported;
+                    self.capturePng(window_id, c.rid);
+                    return alloc.dupe(u8, "{}");
+                },
                 else => return error.WebViewNotAvailable,
             }
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.6：窗口快照（AppKit 路径，无 block）
+        // ------------------------------------------------------------------
+        const NsRect = extern struct {
+            origin: extern struct { x: f64, y: f64 },
+            size: extern struct { width: f64, height: f64 },
+        };
+
+        fn msgRect(comptime R: type, obj: Id, name: [*:0]const u8, rect: NsRect) R {
+            return objc.msgSend(*const fn (Id, Sel, NsRect) callconv(.c) R)(obj, objc.sel(name), rect);
+        }
+
+        fn msgRectId(comptime R: type, obj: Id, name: [*:0]const u8, rect: NsRect, second: Id) R {
+            return objc.msgSend(*const fn (Id, Sel, NsRect, Id) callconv(.c) R)(obj, objc.sel(name), rect, second);
+        }
+
+        /// 捕获 WebView 当前窗口内容为 PNG（base64）→ `webviewCdp {rid,ok,result:{data}}`。
+        /// 失败一律走 `webviewCdp {rid,ok:false,error}`，不伪装成功。
+        fn capturePng(self: *Self, window_id: u32, rid: i64) void {
+            const wv = self.webviewFor(window_id);
+            if (@intFromPtr(wv) == 0) return self.cdpFail(window_id, rid, "WebViewNotAvailable");
+
+            const bounds = structMsg(NsRect, wv, "bounds");
+            if (bounds.size.width <= 0 or bounds.size.height <= 0) return self.cdpFail(window_id, rid, "EmptyBounds");
+
+            const rep: Id = msgRect(?Id, wv, "bitmapImageRepForCachingDisplayInRect:", bounds) orelse
+                return self.cdpFail(window_id, rid, "SnapshotUnavailable");
+            msgRectId(void, wv, "cacheDisplayInRect:toBitmapImageRep:", bounds, rep);
+
+            const empty: Id = msg0(Id, objc.cls("NSDictionary"), "dictionary");
+            // NSBitmapImageFileTypePNG = 4
+            const data: Id = objc.msgSend(*const fn (Id, Sel, c_ulong, Id) callconv(.c) ?Id)(
+                rep,
+                objc.sel("representationUsingType:properties:"),
+                4,
+                empty,
+            ) orelse return self.cdpFail(window_id, rid, "EncodeFailed");
+
+            const len: c_ulong = msg0(c_ulong, data, "length");
+            const raw: ?*const anyopaque = msg0(?*const anyopaque, data, "bytes");
+            if (raw == null or len == 0) return self.cdpFail(window_id, rid, "EmptyImage");
+            const bytes: []const u8 = @as([*]const u8, @ptrCast(raw.?))[0..@intCast(len)];
+
+            const b64 = net.base64Alloc(self.alloc, bytes) catch return self.cdpFail(window_id, rid, "OutOfMemory");
+            defer self.alloc.free(b64);
+            const payload = std.fmt.allocPrint(
+                self.alloc,
+                "{{\"rid\":{d},\"ok\":true,\"result\":{{\"data\":\"{s}\"}}}}",
+                .{ rid, b64 },
+            ) catch return self.cdpFail(window_id, rid, "OutOfMemory");
+            defer self.alloc.free(payload);
+            self.emitWindowEvent(window_id, "webviewCdp", payload);
+        }
+
+        fn cdpFail(self: *Self, window_id: u32, rid: i64, message: []const u8) void {
+            const payload = std.fmt.allocPrint(
+                self.alloc,
+                "{{\"rid\":{d},\"ok\":false,\"error\":\"{s}\"}}",
+                .{ rid, message },
+            ) catch return;
+            defer self.alloc.free(payload);
+            self.emitWindowEvent(window_id, "webviewCdp", payload);
         }
 
         fn context(self: *Self, alloc: std.mem.Allocator, window_id: u32) ipc.Context {
@@ -1408,6 +2265,8 @@ fn Backend(comptime config: Config) type {
 
         /// 主线程：把队列里的消息逐条投给页面。
         fn drain(self: *Self) void {
+            // v0.10.6：回收已结束的 ws 连接（join 必须在主线程/非 reader 线程做）
+            self.reapWs();
             while (true) {
                 lockSpin(&self.out_mutex);
                 const item = if (self.out_queue.items.len > 0)
@@ -2028,6 +2887,9 @@ fn Backend(comptime config: Config) type {
                 @as(f64, @floatFromInt(self.smoke_ms)) / 1000.0,
             );
             log.print("[macos] event loop start", .{});
+            // HTTP 探针是异步的：deadline 到了但结果还没回来时，最多再泵 8s 事件
+            // （deliverAsync 靠主线程 drain，不泵就收不到 httpResponse）
+            var http_grace: f64 = 8.0;
             while (true) {
                 // v0.4.5 基建：每轮泵手动 autorelease pool——dateWithTimeIntervalSinceNow:
                 // 等返回 autoreleased 对象，不回收就是每 50ms 泄一个（长跑必泄）
@@ -2062,12 +2924,25 @@ fn Backend(comptime config: Config) type {
                     self.plugin_ok = self.runPluginProbe();
                     log.print("[macos] plugin ok={s}", .{boolStr(self.plugin_ok)});
                     self.win_ops_ok = self.win_ops_ok and self.runSystemProbe();
+                    // v0.10.5：HTTP 冒烟（仅 ZILT_HTTP_PROBE_URL 设置时）
+                    self.startHttpProbe();
                     log.print("[macos] probe sent", .{});
                 }
                 const left = msg0(f64, deadline, "timeIntervalSinceNow");
-                if (left <= 0) break;
+                if (left <= 0) {
+                    if (self.http_probe_id != 0 and
+                        !self.http_probe_done.load(.seq_cst) and
+                        http_grace > 0)
+                    {
+                        http_grace -= 0.05;
+                    } else break;
+                }
             }
             if (self.sys_probe_posted and !self.theme_logged) log.print("[macos] theme observer ok=false", .{});
+            // HTTP 探针超时（宽限窗口用尽仍未收到 httpResponse）
+            if (self.http_probe_id != 0 and !self.http_probe_done.load(.seq_cst)) {
+                log.print("[macos] http ok=false err=timeout", .{});
+            }
             var lock_path_buf: [1024]u8 = undefined;
             log.print("[macos] single lock held at exit={s} fd={d} path={s}", .{
                 boolStr(self.singleLockHeld()),

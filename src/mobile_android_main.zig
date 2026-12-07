@@ -158,6 +158,44 @@ pub export fn Java_zilt_mobile_Bridge_nativeOnBack(
     zilt.mobile_android.onBack();
 }
 
+// ---- v0.10.5：HTTP 结果回调（Kotlin OkHttp 异步线程）----
+
+pub export fn Java_zilt_mobile_Bridge_nativeOnHttpResponse(
+    env: ?*jni.Env,
+    clazz: jni.jclass,
+    json: jni.jstring,
+) callconv(.c) void {
+    _ = clazz;
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onHttpResponse(text);
+}
+
+pub export fn Java_zilt_mobile_Bridge_nativeOnHttpChunk(
+    env: ?*jni.Env,
+    clazz: jni.jclass,
+    json: jni.jstring,
+) callconv(.c) void {
+    _ = clazz;
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onHttpChunk(text);
+}
+
+pub export fn Java_zilt_mobile_Bridge_nativeOnHttpProgress(
+    env: ?*jni.Env,
+    clazz: jni.jclass,
+    json: jni.jstring,
+) callconv(.c) void {
+    _ = clazz;
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onHttpProgress(text);
+}
+
 fn mobileConfig() zilt.Config {
     return .{
         .commands = app.commands,

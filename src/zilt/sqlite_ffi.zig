@@ -1,13 +1,15 @@
-//! Linux SQLite 绑定（v0.2.3）：libsqlite3 动态加载（对齐 Windows 的
-//! `platform/windows/sqlite.zig`：运行时发现、不静态链接、缺失优雅降级）。
+//! Linux / macOS SQLite 绑定（v0.2.3 起 Linux，v0.10.6 起 macOS 复用）：
+//! libsqlite3 **动态加载**（对齐 Windows 的 `platform/windows/sqlite.zig`：
+//! 运行时发现、不静态链接、缺失优雅降级）。
 //!
-//! 查找顺序（dlopen）：ZILT_SQLITE_PATH 环境变量 → `libsqlite3.so.0`
-//! （各发行版实际 SONAME）→ `libsqlite3.so`（链接器名，需 -dev 包）。
+//! 查找顺序（dlopen）：ZILT_SQLITE_PATH 环境变量 → 平台候选名。
+//!   - Linux：`libsqlite3.so.0`（发行版 SONAME）→ `libsqlite3.so`（需 -dev 包）
+//!   - macOS：`libsqlite3.dylib`（系统自带，走 dyld 共享缓存）→ 绝对路径兜底
 //! API 表与语义和 Windows 版完全一致（行集 JSON / {changes,last_id} / 事务迁移）。
 
 const std = @import("std");
-const sql = @import("../../sql.zig");
-const log = @import("../../log.zig");
+const sql = @import("sql.zig");
+const log = @import("log.zig");
 
 pub const load_error = error{SqliteNotFound};
 
@@ -107,13 +109,17 @@ pub fn load() load_error!Lib {
     return error.SqliteNotFound;
 }
 
-/// 候选 SONAME 列表（纯逻辑）：env 覆盖 → 发行版 SONAME → 链接器名。
+/// 候选动态库名（纯逻辑）：env 覆盖 → 平台候选名。
 pub fn candidateNames() []const [:0]const u8 {
     if (std.c.getenv("ZILT_SQLITE_PATH")) |p| {
         const s = std.mem.span(p);
         if (s.len > 0) return &.{s};
     }
-    return &.{ "libsqlite3.so.0", "libsqlite3.so" };
+    return switch (@import("builtin").os.tag) {
+        // macOS：系统自带 libsqlite3（dyld 共享缓存），无需任何依赖
+        .macos => &.{ "libsqlite3.dylib", "/usr/lib/libsqlite3.dylib" },
+        else => &.{ "libsqlite3.so.0", "libsqlite3.so" },
+    };
 }
 
 pub const Opened = struct {
@@ -294,16 +300,21 @@ fn execSimple(alloc: std.mem.Allocator, db: Opened, sql_text: []const u8) !void 
 
 const testing = std.testing;
 
-test "candidateNames: env 覆盖优先，缺省含发行版 SONAME" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    try testing.expectEqual(@as(usize, 2), candidateNames().len);
-    try testing.expectEqualStrings("libsqlite3.so.0", candidateNames()[0]);
+test "candidateNames: env 覆盖优先，缺省含平台 SONAME" {
+    const os = @import("builtin").os.tag;
+    if (os != .linux and os != .macos) return error.SkipZigTest;
+    try testing.expectEqual(@as(usize, if (os == .macos) 2 else 2), candidateNames().len);
+    try testing.expectEqualStrings(
+        if (os == .macos) "libsqlite3.dylib" else "libsqlite3.so.0",
+        candidateNames()[0],
+    );
     // 有 ZILT_SQLITE_PATH 时只剩一项
     //（不在此测 env 写入——candidateNames 每次读环境，进程内写 env 不安全）
 }
 
 test "sqlite: 打开内存库并执行往返" {
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const os = @import("builtin").os.tag;
+    if (os != .linux and os != .macos) return error.SkipZigTest;
     const lib_ptr = try testing.allocator.create(Lib);
     defer testing.allocator.destroy(lib_ptr);
     lib_ptr.* = load() catch return error.SkipZigTest; // 本机无 libsqlite3 → skip

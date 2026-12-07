@@ -18,3 +18,7 @@ pub const onOrientation = backend.onOrientation;
 pub const onTheme = backend.onTheme;
 pub const onDeepLink = backend.onDeepLink;
 pub const onBack = backend.onBack;
+// v0.10.5：HTTP 结果回调（Kotlin OkHttp 异步线程）
+pub const onHttpResponse = backend.onHttpResponse;
+pub const onHttpChunk = backend.onHttpChunk;
+pub const onHttpProgress = backend.onHttpProgress;

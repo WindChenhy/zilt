@@ -10,7 +10,7 @@
 //!
 //! 这里复用同一份 `app_config`（commands/events/assets/security），但**不**带桌面上
 //! 的插件、原生菜单、全局快捷键与更新器——它们在 iOS 上无意义（见
-//! `DESIGN_v0.9-v0.10_mobile.md` §1.2）。
+//! `docs/ZILT.md` §6.3）。
 
 const std = @import("std");
 const zilt = @import("zilt");

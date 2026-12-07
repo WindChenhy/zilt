@@ -1,5 +1,5 @@
-//! v0.7.1 插件工具链（DESIGN_v0.7_plugins.md §2）+ v0.7.7 分发/运维
-//! （DESIGN_v0.7.7-v0.8.md §1）：
+//! v0.7.1 插件工具链（docs/ZILT.md §4.7）+ v0.7.7 分发/运维
+//! （docs/ZILT.md §4.7）：
 //!
 //!   `zilt plugin new <name>`     —— 脚手架：manifest + Node 入口 + 双平台 shim + README
 //!   `zilt plugin add <src>`      —— 安装：registry 短名（`name[@ver]`）/ owner/repo /

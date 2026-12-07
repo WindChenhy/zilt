@@ -1,6 +1,6 @@
 # v0.9.0：iOS 模拟器冒烟（独立 workflow——不拖慢桌面三平台矩阵）
 #
-# 验收链（DESIGN_v0.9-v0.10_mobile.md §7）：
+# 验收链（docs/ZILT.md §6.8）：
 #   zig build mobile-ios-lib → clang 链接 → .app 束 → 模拟器安装/启动 →
 #   日志断言（didFinishLaunching / webview / page loaded / 资产 200）+ 截图
 #

@@ -105,9 +105,23 @@ jobs:
         run: |
           set -euo pipefail
           rm -f smoke.log shot.png zilt.log
+          # v0.10.5：HTTP 冒烟——本机起静态 server，应用侧探针（ZILT_HTTP_PROBE_URL）
+          # 打它并断言 200 往返。不依赖外网（runner 网络抖动会让断言假失败）。
+          rm -rf http-probe && mkdir -p http-probe
+          printf 'zilt-http-probe-ok' > http-probe/ping.txt
+          python3 -m http.server 8099 --bind 127.0.0.1 --directory http-probe > http-probe.log 2>&1 &
+          probe_pid=$!
+          sleep 1
+          if ! curl -sf http://127.0.0.1:8099/ping.txt > /dev/null; then
+            echo "::error::本地 http probe server 没起来（见 http-probe.log）"
+            cat http-probe.log || true
+            kill "$probe_pid" 2>/dev/null || true
+            exit 1
+          fi
           # 15s 后退出（WebKit 冷启动 + v0.7.6 插件握手留余量）；stderr 是断言来源（std.debug.print），zilt.log 一并留档
           rm -f second.log
-          ZILT_SMOKE_TEST_MS=15000 ./zig-out/bin/zilt-app > /dev/null 2> smoke.log &
+          ZILT_HTTP_PROBE_URL=http://127.0.0.1:8099/ping.txt \
+            ZILT_SMOKE_TEST_MS=15000 ./zig-out/bin/zilt-app > /dev/null 2> smoke.log &
           pid=$!
           # v0.5.8 单实例：首实例存活期间（第 6 秒）拉起第二实例，它必须在建窗口前退出。
           # 锁是 flock、随首实例退出而释放——首实例 10 秒退出，第二实例此时必须已经跑完。
@@ -177,6 +191,10 @@ jobs:
           grep -qF "[macos] webview drop ok=true" smoke.log
           grep -qF "[macos] store ok=true" smoke.log
           grep -qF "[macos] updater ok=true" smoke.log
+          # v0.10.5：HTTP 往返（std.http.Client + 后台线程 + httpResponse 事件）
+          grep -qF "[macos] http probe dispatched" smoke.log
+          grep -qF "[macos] http ok=true status=200" smoke.log
+          kill "$probe_pid" 2>/dev/null || true
           # v0.7.6：进程外插件（demo 回环 + hostFs 允许/拒绝）
           grep -qF "[macos] plugin ok=true" smoke.log
           # v0.8.2：原生插件菜单探针（app + tray）
@@ -204,6 +222,7 @@ jobs:
             second.log
             zilt.log
             shot.png
+            http-probe.log
           if-no-files-found: warn
 
       - name: Bundle .app + DMG (hdiutil)

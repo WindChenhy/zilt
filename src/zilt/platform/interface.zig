@@ -107,6 +107,9 @@ pub const Capability = enum {
     mobile_lifecycle,
     /// 文档/照片选择（v0.10.3 统一 API：异步 `mobilePick` 事件回传）
     picker,
+    /// 移动端 JS 插件宿主（v0.10.6 选型 C：`zilt-mobile-plugin.json` + Blob URL 动态 import，
+    /// 经既有 `window.zilt.invoke("<plugin>.<cmd>")` 路由；**无进程隔离**，桌面不登记）
+    mobile_plugins,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
@@ -165,7 +168,16 @@ pub const ios_capabilities = [_]Capability{
     .ipc_events,
     // 资产经 WKURLSchemeHandler 的 zilt://app 服务（无本地端口）
     .asset_server,
+    // v0.10.4：ACL 实装（acl_store.Grants + acl.json；此前是空登记——后端 0 处强制）
     .capability_acl,
+    // v0.10.4：受限文件访问（fs_shared.runOp；仅 appData/appConfig/appCache/temp，
+    // 集合外 scope → ScopeUnavailable；watch/stream 未实装 → 不登记 .fs_watch）
+    .fs_scopes,
+    // v0.10.5：HTTP（NSURLSession + delegate → httpResponse/httpChunk/
+    // httpUploadProgress）。边界：insecure_tls 不支持（InsecureTlsUnsupported）、
+    // follow_redirects=false 不支持（FollowRedirectsUnsupported，需 block 回调）、
+    // upload_resumable 不做、ATS 拦截（-1022）事后映射为 CleartextNotAllowed。
+    .http,
     // v0.10.3：与 Android 对齐的系统集成
     .store,
     .notification,
@@ -178,8 +190,11 @@ pub const ios_capabilities = [_]Capability{
     .safe_area,
     .orientation,
     .mobile_lifecycle,
-    // 移动端标记：首版只支持首窗口，无插件/无 MCP/无 headless
+    // 移动端标记：首版只支持首窗口，无 MCP/无 headless
     .mobile,
+    // v0.10.6：JS 插件宿主（`zilt-mobile-plugin.json` 清单 + 启动脚本注入；
+    // 能力面由清单声明、ACL 由 acl_store 强制；无进程隔离，如实标注）
+    .mobile_plugins,
 };
 
 /// Android 目标能力（v0.10.0 起：JNI + WebViewAssetLoader + IPC；
@@ -189,7 +204,16 @@ pub const android_capabilities = [_]Capability{
     .ipc_events,
     // 资产经 WebViewAssetLoader 的 https://zilt.app 服务（无本地端口）
     .asset_server,
+    // v0.10.4：ACL 实装（acl_store.Grants + acl.json；此前是空登记——后端 0 处强制）
     .capability_acl,
+    // v0.10.4：受限文件访问（fs_shared.runOp；仅 appData/appConfig/appCache/temp，
+    // 集合外 scope → ScopeUnavailable；SAF 是 content:// URI，无路径模型；watch/stream 未实装）
+    .fs_scopes,
+    // v0.10.5：HTTP（JNI → Kotlin OkHttp 异步；结果回传 httpResponse/httpChunk/
+    // httpUploadProgress）。边界：insecure_tls 不支持（InsecureTlsUnsupported）、
+    // upload_resumable 不做、明文 http 先问 NetworkSecurityPolicy（不允许 →
+    // CleartextNotAllowed）、timeout_ms 经 OkHttp callTimeout 强制。
+    .http,
     .store,
     .notification,
     .clipboard,
@@ -202,12 +226,17 @@ pub const android_capabilities = [_]Capability{
     .orientation,
     .mobile_lifecycle,
     .mobile,
+    // v0.10.6：JS 插件宿主（`zilt-mobile-plugin.json` 清单 + 启动脚本注入；
+    // 能力面由清单声明、ACL 由 acl_store 强制；无进程隔离，如实标注）
+    .mobile_plugins,
 };
 
-/// macOS 目标能力（v0.4.4：窗口 + WKWebView 资产 + IPC 往返；其余分阶段补）。
+/// macOS 目标能力（v0.4.4 起：窗口 + WKWebView 资产 + IPC 往返；v0.10.4 清单审计补登）。
 /// 只登记**已实装**项——清单与实现漂移是本文件 v0.4.0 L8 专门防的形态。
-/// 其余已实装面（多窗口/窗口状态/托盘/菜单/通知/剪贴板/对话框/拖放/下载/深链/热键…）
-/// 随 v0.5.10 的清单审计逐项核对后登记，不在本切片里凭印象补。
+/// v0.10.4 审计：逐项核对 `platform/macos/backend.zig` 后补登此前「实现有、清单无」的
+/// 11 项（多窗口/窗口状态查询/透明/覆盖式标题栏/每窗 UA/开发工具/下载/托盘/菜单/
+/// 通知/剪贴板/对话框/深链/全局热键/拖入/无头模式/打包）。**只登记有实现证据的项**；
+/// 部分覆盖或存疑项刻意不登记，见下方「刻意不登记」说明。
 pub const macos_target_capabilities = [_]Capability{
     .window,
     .ipc_events,
@@ -228,7 +257,97 @@ pub const macos_target_capabilities = [_]Capability{
     .theme,
     // v0.5.4：单实例（flock）；v0.5.8 锁移到应用数据目录并先于菜单/托盘获取
     .single_instance,
+
+    // ---- v0.10.4 清单审计补登（逐项有 backend.zig 实现证据） ----
+    // v0.4.5：多窗口（spawnWindowEntry + newNSWindow + per-window webviewFor）
+    .multi_window,
+    // v0.4.5：窗口状态查询（windowQueryEntry；字段名与 Windows/Linux 对齐）
+    .window_state,
+    // v0.4.5：窗口透明（config.transparent → setOpaque:NO + 透明背景）
+    .window_transparency,
+    // v0.4.5：覆盖式标题栏（config.titlebar_overlay → setTitlebarAppearsTransparent:）
+    .titlebar_overlay,
+    // v0.4.8：每窗 UA（webviewRequest .set_user_agent → setCustomUserAgent:）
+    .per_window_user_agent,
+    // v0.4.8：开发工具（.devtools open/close/state → setInspectable:）
+    .devtools,
+    // v0.4.8：下载（WKDownload delegate + .cancel_download + downloads 记录表）
+    .downloads,
+    // v0.4.6：托盘（NSStatusItem + config.tray.menu + 插件 .tray 条目）
+    .tray,
+    // v0.4.6：菜单（NSMenu 主菜单 + config.menu + 插件 .app 条目）
+    .menu,
+    // v0.4.7：通知（notifyEntry → UNUserNotificationCenter）
+    .notification,
+    // v0.4.7：剪贴板（clipboardWrite/Read；NSPasteboard 文本面）
+    .clipboard,
+    // v0.4.7：原生对话框（NSAlert / NSOpenPanel / NSSavePanel）
+    .dialog,
+    // v0.4.9：深链（matchUrl + config.deep_link scheme 匹配 + 冷启动分发）
+    .deep_link,
+    // v0.5.0：全局热键（InstallEventHandler + Carbon RegisterEventHotKey）
+    .global_hotkey,
+    // v0.4.8：拖放（registerForDraggedTypes + onPerformDrag → filesDropped 事件）
+    .drag_drop,
+    // v0.8.4：无头/server 模式（ZILT_HEADLESS=1 → 复用 windows/headless.zig 同一实现）
+    .headless,
+    // v0.5.3：打包（pack_macos.zig：.app + DMG 脚本 + codesign/公证/Universal/MAS）
+    .packaging,
+    // v0.10.4：运行时授权（acl_store.Grants + acl.json；system_fn 接 .acl）
+    .capability_acl,
+    // v0.10.4：受限文件访问（fs_shared.runOp；system_fn 接 .fs；桌面 scope 全集，
+    // 非 app 私有 scope 由 aclAllowed 把关）。watch/stream 未实装 → 不登记 .fs_watch
+    .fs_scopes,
+    // v0.10.5：HTTP（std.http.Client + 后台线程 + httpResponse/httpChunk 事件；
+    // system_fn 接 .http，ACL 走 aclAllowed("http", url)）。
+    // 边界：insecure_tls 不支持（InsecureTlsUnsupported）、timeout_ms 未强制、
+    // upload_resumable 不做（UploadResumableNotAvailable）、代理只认显式 proxy 与
+    // `*_proxy` 环境变量（不读 macOS 系统代理设置）。详见 backend.zig 的 runHttpOp 注释。
+    .http,
+    // v0.10.6：SQL（系统自带 libsqlite3 动态加载；与 Linux 共用 sqlite_ffi.zig，
+    // system_fn 接 .sql；库缺失 → SqliteFailed，不静默降级）
+    .sql,
+    // v0.10.6：窗口快照（webview.cdp('Page.captureScreenshot') 子集；
+    // 走 AppKit cacheDisplayInRect:toBitmapImageRep: —— 无 block 回调，见 capturePng 注释）
+    .screenshot,
+    // v0.10.6：页内查找（runtime JS 的 window.find，引擎侧实现，无需后端分支）
+    .find_in_page,
+    // v0.10.6：目录监视（kqueue EVFILT_VNODE + 目录 diff；事件 fsEvent{id,action,path}，
+    // 不产生 renamed_*——kqueue 不区分 rename 与 delete+create）
+    .fs_watch,
+    // v0.10.6：WebSocket（std.http.Client 的 TLS 流 + ws.zig 协议层；
+    // 事件 wsEvent{id,kind,data,binary,code,err}；insecure_tls 不支持，无分片/压缩）
+    .websocket,
 };
+
+// ---- macOS 刻意不登记项（v0.10.4 审计结论；避免「清单有、实现无」的反向漂移） ----
+//
+// * `.window_material`：macOS 走 `config.vibrancy`（NSVisualEffectView，sidebar/hud/window），
+//   与 Windows 的 `window_material`（Mica/Acrylic）不是同一能力枚举；不混用。
+// * `.fs_watch` / `.sql` / `.websocket` /
+//   `.autostart` / `.ipc_stream` / `.binary_ipc` / `.cdp` / `.child_webview` /
+//   `.data_partition` / `.incognito` / `.custom_protocol` / `.csp` / `.mcp` / `.webdriver` /
+//   `.screenshot` / `.find_in_page` / `.real_scheme` / `.background_throttling` /
+//   `.profile_settings` / `.window_mask` / `.hide_on_focus_lost` / `.window_key_bindings` /
+//   `.resize_dragging` / `.prevent_overflow` / `.tray_attach_window` / `.per_window_proxy`：
+//   backend.zig 无对应实现（system_fn 接 .store/.updater/.info/.cursor_position/.shell/
+//   .acl/.fs/.http；其余请求降级为 SystemNotAvailable）。`.mcp` 需经 `.headless` 复用同一实现，
+//   单独不登记。`.fs_watch` / `.read_stream` 在 fs_shared 里明确返回
+//   FsWatchNotAvailable / FsStreamNotAvailable（不做假实现）。
+//   v0.10.4 起 `.capability_acl` / `.fs_scopes` 已实装并登记（见上方清单）；
+//   v0.10.5 起 `.http` 已实装并登记（`.http` 的子能力边界见清单内注释）。
+//
+// 部分覆盖但**已登记**的项（登记口径 = 能力可用，差异由文档/降级错误承担）：
+// * `.clipboard`：仅文本面（clipboard_write_fn/read_fn）；多格式
+//   （clipboard_read_data_fn/write_data_fn）未接线 → 前端拿 ClipboardNotAvailable。
+// * `.dialog`：message_box / open_file / save_file / pick_folder / pick_files 已实装；
+//   pick_color / pick_font 返回 DialogNotAvailable。
+// * `.drag_drop`：拖入（filesDropped + dragOver 事件）已实装；拖出（start_drag_fn）未接线
+//   → ctx.startDrag 返回 DragNotAvailable。
+// * `.window_state`：窗口状态**查询**（window_query_fn）已实装；**持久化**
+//   （system_fn .window_state）未实装 → 与 Linux 的 window_state.zig 语义不同。
+// * `.notification`：notify_fn 已实装；notification_show_fn/update/status（Toast 交互/进度/
+//   分组/状态查询）未接线。
 
 /// 编译期校验后端契约（`platform/mod.zig` 在本平台后端上调用一次）。
 pub fn assertBackend(comptime B: type) void {
@@ -296,7 +415,10 @@ test "v0.2.0: 能力矩阵自身合法（无重复、覆盖核心项）" {
     try check.unique(&ios_capabilities);
     try check.unique(&android_capabilities);
 
-    // v0.10.4：两端移动能力矩阵必须对齐（除平台独占项外）
+    // v0.10.4：两端移动能力矩阵必须对齐（除平台独占项外）。
+    // v0.10.5：`.http` 曾因分阶段实施（Android 先、iOS 后）临时允许单边缺失；
+    // 阶段 3 完成后两端都已实装，此处恢复严格对称——任何一端摘掉 `.http`
+    // 都会被本契约抓到。
     for (ios_capabilities) |cap| {
         if (!check.contains(&android_capabilities, cap)) {
             std.debug.print("v0.10.4 能力矩阵漂移: iOS 有 {s}，Android 缺失\n", .{@tagName(cap)});
@@ -327,6 +449,8 @@ test "v0.2.0: 能力矩阵自身合法（无重复、覆盖核心项）" {
 // v0.4.0 L8：清单 ⊆ 枚举全覆盖契约——Capability 枚举每个成员必须至少出现在
 // 一个平台清单里（防「实现完成但清单漏项」的漂移复发——window_key_bindings
 // 即此形态：v0.3.9 实装 + 单测 + 冒烟，清单漏了 5 个版本）。
+// v0.10.4：此前本契约只查 Windows/Linux/iOS/Android，**漏了 macOS**——
+// 这正是 macOS 清单能漂移 11 项直到 v0.10.4 才被审计出来的根因。补入 macOS。
 test "v0.4.0 L8: 能力清单覆盖全部枚举成员（防漂移契约）" {
     const check = struct {
         fn contains(list: []const Capability, cap: Capability) bool {
@@ -340,11 +464,188 @@ test "v0.4.0 L8: 能力清单覆盖全部枚举成员（防漂移契约）" {
         const cap: Capability = @field(Capability, name);
         const in_win = check.contains(&windows_capabilities, cap);
         const in_linux = check.contains(&linux_target_capabilities, cap);
+        const in_macos = check.contains(&macos_target_capabilities, cap);
         const in_ios = check.contains(&ios_capabilities, cap);
         const in_android = check.contains(&android_capabilities, cap);
-        if (!in_win and !in_linux and !in_ios and !in_android) {
+        if (!in_win and !in_linux and !in_macos and !in_ios and !in_android) {
             std.debug.print("L8 drift: capability '{s}' implemented (enum member) but in NO platform list\n", .{name});
             return error.CapabilityListDrift;
+        }
+    }
+}
+
+// v0.10.4：macOS 清单防漂移契约（双向）。
+// 正向：v0.10.4 审计确证的已实装项不得再从清单里消失（防「实现有、清单无」复发）。
+// 反向：backend.zig 无实现证据的项不得登记（防「清单有、实现无」的反向漂移）。
+test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
+    const check = struct {
+        fn contains(list: []const Capability, cap: Capability) bool {
+            for (list) |item| {
+                if (item == cap) return true;
+            }
+            return false;
+        }
+    };
+
+    // 正向：这些能力在 macos/backend.zig 有实现证据，清单必须登记。
+    const must_have = [_]Capability{
+        .window,          .multi_window,   .window_state,   .window_transparency,
+        .titlebar_overlay, .per_window_user_agent, .devtools, .downloads,
+        .asset_server,    .ipc_events,     .store,          .updater,
+        .sysinfo,         .monitor_current, .shell,         .power_events,
+        .theme,           .single_instance, .tray,          .menu,
+        .notification,    .clipboard,      .dialog,         .deep_link,
+        .global_hotkey,   .drag_drop,      .headless,       .packaging,
+        // v0.10.4 新增实装：ACL + 受限文件访问（system_fn 接 .acl / .fs）
+        .capability_acl,  .fs_scopes,
+        // v0.10.5 新增实装：HTTP（system_fn 接 .http；std.http.Client + 后台线程）
+        .http,
+        // v0.10.6 新增实装：SQL（sqlite_ffi）/ 快照（AppKit 无 block）/ 页内查找（runtime JS）
+        // 与 fs_watch（kqueue + diff）/ websocket（std TLS + ws.zig）
+        .sql,             .screenshot,     .find_in_page,  .fs_watch,      .websocket,
+    };
+    for (must_have) |cap| {
+        if (!check.contains(&macos_target_capabilities, cap)) {
+            std.debug.print("v0.10.4 macOS 漂移: '{s}' 已实装但未登记\n", .{@tagName(cap)});
+            return error.MacosCapabilityMissing;
+        }
+    }
+
+    // 反向：这些能力 macOS 无实现证据（system_fn 接 store/updater/info/
+    // cursor_position/shell/acl/fs/http；其余降级为 SystemNotAvailable / NotAvailable），
+    // 登记即为反向漂移。新增实装时同步从本列表移除并登记到清单。
+    const must_not_have = [_]Capability{
+        .autostart,           .ipc_stream,         .binary_ipc,         .cdp,
+        .child_webview,       .data_partition,     .incognito,          .custom_protocol,
+        .csp,                 .mcp,                .webdriver,          .real_scheme,
+        .background_throttling, .profile_settings, .window_mask,       .hide_on_focus_lost,
+        .window_mask,
+        .hide_on_focus_lost,  .window_key_bindings, .resize_dragging,   .prevent_overflow,
+        .tray_attach_window,  .per_window_proxy,   .window_material,    .taskbar,
+        .pe_resources,        .authenticode,       .msix,
+    };
+    for (must_not_have) |cap| {
+        if (check.contains(&macos_target_capabilities, cap)) {
+            std.debug.print("v0.10.4 macOS 反向漂移: '{s}' 无实现证据却已登记\n", .{@tagName(cap)});
+            return error.MacosCapabilityOverclaimed;
+        }
+    }
+}
+
+// v0.10.4：移动端清单防漂移契约（双向）。
+//
+// 背景：`.capability_acl` 长期登记在 ios/android 清单里，但两个后端**零处** ACL 强制
+// ——「清单有、实现无」的反向漂移，且被当成移动端相对优势写进差距报告。v0.10.4 补齐
+// ACL + fs 实装后，本契约把两端清单钉在实现上：
+//   正向：已实装项不得从清单消失；
+//   反向：无实现证据的项不得登记（尤其 `.dialog`——移动端 picker 是**异步**
+//   `mobilePick` 事件，而 `dialog_fn` 是同步模态契约，无法桥接，见下）。
+test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
+    const check = struct {
+        fn contains(list: []const Capability, cap: Capability) bool {
+            for (list) |item| {
+                if (item == cap) return true;
+            }
+            return false;
+        }
+    };
+
+    const must_have = [_]Capability{
+        .window,        .ipc_events,  .asset_server, .capability_acl,
+        .fs_scopes,     .store,       .notification, .clipboard,
+        .deep_link,     .sysinfo,     .share,        .haptics,
+        .picker,        .safe_area,   .orientation,  .mobile_lifecycle, .mobile_plugins,
+        .mobile,
+    };
+    // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
+    // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`
+    // 是同步模态契约（返回 DialogResponse）——阻塞 UI 线程等 delegate 会死锁，
+    // 因此不桥接、不登记，文件选择用 `window.zilt.mobile.pick`。
+    const must_not_have = [_]Capability{
+        .dialog,           .fs_watch,          .websocket,         .sql,
+        .multi_window,     .tray,              .menu,              .global_hotkey,
+        .drag_drop,        .updater,           .headless,          .mcp,
+        .webdriver,        .autostart,         .taskbar,           .window_material,
+        .msix,             .authenticode,      .pe_resources,
+    };
+
+    // v0.10.5：`.http` 两端均已实装（Android 阶段 2：JNI + OkHttp；iOS 阶段 3：
+    // NSURLSession + delegate）。按平台的附加表保留为空——两端对称后不再需要例外，
+    // 一旦某端退化（能力被摘），把对应项填进 extra_not_have 即可被契约抓到。
+    const Platform = struct {
+        name: []const u8,
+        list: []const Capability,
+        extra_have: []const Capability,
+        extra_not_have: []const Capability,
+    };
+    const platforms = [_]Platform{
+        .{
+            .name = "iOS",
+            .list = &ios_capabilities,
+            .extra_have = &.{.http},
+            .extra_not_have = &.{},
+        },
+        .{
+            .name = "Android",
+            .list = &android_capabilities,
+            .extra_have = &.{.http},
+            .extra_not_have = &.{},
+        },
+    };
+
+    for (platforms) |p| {
+        for (must_have) |cap| {
+            if (!check.contains(p.list, cap)) {
+                std.debug.print("v0.10.4 {s} 漂移: '{s}' 已实装但未登记\n", .{ p.name, @tagName(cap) });
+                return error.MobileCapabilityMissing;
+            }
+        }
+        for (p.extra_have) |cap| {
+            if (!check.contains(p.list, cap)) {
+                std.debug.print("v0.10.5 {s} 漂移: '{s}' 已实装但未登记\n", .{ p.name, @tagName(cap) });
+                return error.MobileCapabilityMissing;
+            }
+        }
+        for (must_not_have) |cap| {
+            if (check.contains(p.list, cap)) {
+                std.debug.print("v0.10.4 {s} 反向漂移: '{s}' 无实现证据却已登记\n", .{ p.name, @tagName(cap) });
+                return error.MobileCapabilityOverclaimed;
+            }
+        }
+        for (p.extra_not_have) |cap| {
+            if (check.contains(p.list, cap)) {
+                std.debug.print("v0.10.5 {s} 反向漂移: '{s}' 无实现证据却已登记\n", .{ p.name, @tagName(cap) });
+                return error.MobileCapabilityOverclaimed;
+            }
+        }
+    }
+}
+
+// v0.10.4：移动端 fs scope 边界契约——两端必须只暴露 app 私有目录 + temp。
+// 越界即视为把 Android SAF 的 content:// URI 当路径用（无路径模型），或让移动端
+// 声称能直接读写用户目录（与 picker 语义重叠且无授权模型）。
+test "v0.10.4: 移动端 fs 只暴露 app 私有 scope" {
+    const fs_shared = @import("../fs_shared.zig");
+    const expected = [_]fs_shared.fs_api.Scope{ .app_data, .app_config, .app_cache, .temp };
+    try std.testing.expectEqual(expected.len, fs_shared.mobile_scopes.len);
+    for (expected) |sc| {
+        var found = false;
+        for (fs_shared.mobile_scopes) |got| {
+            if (got == sc) found = true;
+        }
+        if (!found) {
+            std.debug.print("v0.10.4 移动端 fs 边界漂移: 缺少 scope '{s}'\n", .{sc.name()});
+            return error.MobileScopeMissing;
+        }
+    }
+    // 用户目录一律不得出现在移动端集合里
+    const forbidden = [_]fs_shared.fs_api.Scope{ .home, .desktop, .documents, .downloads, .pictures, .videos, .exe };
+    for (forbidden) |sc| {
+        for (fs_shared.mobile_scopes) |got| {
+            if (got == sc) {
+                std.debug.print("v0.10.4 移动端 fs 边界漂移: '{s}' 不应暴露（无路径模型）\n", .{sc.name()});
+                return error.MobileScopeOverclaimed;
+            }
         }
     }
 }

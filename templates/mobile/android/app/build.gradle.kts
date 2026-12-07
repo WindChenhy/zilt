@@ -57,6 +57,9 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.webkit:webkit:1.12.1")
+    // v0.10.5：HTTP 传输（OkHttp）。选它而非 HttpURLConnection 是为了给应用留
+    // CertificatePinner / 拦截器的 pinning 路径（D-0.10-9）；Zilt 自身不抽象 pinning。
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
 
 // 构建前先跑 Zig（渠道：release 变体用 ReleaseSmall，debug 用 Debug）

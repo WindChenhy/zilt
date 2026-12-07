@@ -1,4 +1,4 @@
-//! v0.7.8-c：插件开发/测试回路（DESIGN_v0.7.7-v0.8 §2.3）。
+//! v0.7.8-c：插件开发/测试回路（docs/ZILT.md §4.7）。
 //!
 //!   `zilt plugin dev <dir> [--call name=json] [--no-watch] [--json]`
 //!      独立 MCP 宿主：initialize → tools/list → 可选调用；watch manifest/入口文件，

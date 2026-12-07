@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# v0.7.7 插件分发/运维/监督 E2E（DESIGN_v0.7.7-v0.8 §1.4 验收项）。
+# v0.7.7 插件分发/运维/监督 E2E（docs/ZILT.md §4.6–§4.7）。
 #
 # 覆盖：
 #   1. add（本地 git）→ lock 生成 → verify 通过

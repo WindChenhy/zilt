@@ -1,6 +1,6 @@
 # v0.10.0：Android 构建 + 模拟器冒烟（独立 workflow——不拖慢桌面三平台矩阵）
 #
-# 验收链（DESIGN_v0.9-v0.10_mobile.md §7）：
+# 验收链（docs/ZILT.md §6.8）：
 #   zig build mobile-android-lib → gradlew assembleDebug → emulator 安装/启动 →
 #   logcat 断言（runtime/资产 200/IPC greet/store/系统集成/安全区/旋转/主题/深链）+ 截图
 name: Android
@@ -98,6 +98,31 @@ jobs:
           ZILT_ROOT="$PWD" ./zig-out/bin/zilt mobile init --platform android -d . -n "Zilt Demo"
           chmod +x android/gradlew
 
+      # v0.10.5：HTTP 冒烟需要按域名放开明文（模板默认 usesCleartextTraffic="false"）。
+      # 只放开 emulator 侧的 loopback（配合 adb reverse 到宿主机的探针 server），
+      # 其余域名仍禁明文——顺带让探针第二段能断言「未放行域名被预检拒绝」。
+      # 同时放开 localhost 与 127.0.0.1：探针走 localhost，demo 前端自身请求走 127.0.0.1
+      # （frontend/app.js 的 `http://127.0.0.1:1/`），两者都是 loopback 但属于不同 host
+      # 字面量，NetworkSecurityPolicy 按 host 判定，只放一个另一个仍会被拒。
+      - name: Allow cleartext to probe host (HTTP smoke only)
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/src/main/res/xml
+          cat > android/app/src/main/res/xml/network_security_config.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="false" />
+              <domain-config cleartextTrafficPermitted="true">
+                  <domain includeSubdomains="false">localhost</domain>
+                  <domain includeSubdomains="false">127.0.0.1</domain>
+              </domain-config>
+          </network-security-config>
+          XML
+          # networkSecurityConfig 存在时优先于 usesCleartextTraffic
+          sed -i 's|android:usesCleartextTraffic="false">|android:usesCleartextTraffic="false"\n        android:networkSecurityConfig="@xml/network_security_config">|' \
+            android/app/src/main/AndroidManifest.xml
+          grep -q 'networkSecurityConfig' android/app/src/main/AndroidManifest.xml
+
       - name: Assemble debug APK
         run: |
           set -euo pipefail
@@ -129,12 +154,48 @@ jobs:
             set -eu
             adb install -r android/app/build/outputs/apk/debug/app-debug.apk
             adb shell pm grant app.ziltdemo android.permission.POST_NOTIFICATIONS || true
+            # v0.10.6：移动 JS 插件宿主冒烟——放一个合法插件 + 一个故意非法的清单。
+            # 必须在启动应用**之前**写好：启动脚本在 install() 时扫描 `<files_dir>/plugins`，
+            # 启动后再放不会被装载（实跑踩过）。
+            # 经 stdin 写入是因为 run-as 无权读 /sdcard（scoped storage）。
+            rm -rf mobile-plugins && mkdir -p mobile-plugins/notes mobile-plugins/broken
+            cat > mobile-plugins/notes/zilt-mobile-plugin.json <<'JSON'
+            { "name": "notes", "version": "0.1.0", "description": "ci probe",
+              "entry": "index.js",
+              "provides": { "commands": ["ping"], "events": ["changed"] },
+              "permissions": { "fs": ["appData/notes/**"] } }
+            JSON
+            cat > mobile-plugins/notes/index.js <<'JS'
+            export const commands = {
+              ping: function (args) { return { pong: true, got: args === undefined ? null : args }; }
+            };
+            JS
+            cat > mobile-plugins/broken/zilt-mobile-plugin.json <<'JSON'
+            { "name": "broken", "version": "0.1.0", "entry": "i.js",
+              "provides": { "commands": ["x"] }, "nope": 1 }
+            JSON
+            adb shell "run-as app.ziltdemo sh -c 'mkdir -p files/plugins/notes files/plugins/broken'"
+            for f in notes/zilt-mobile-plugin.json notes/index.js broken/zilt-mobile-plugin.json; do
+              adb shell "run-as app.ziltdemo sh -c 'cat > files/plugins/$f'" < "mobile-plugins/$f"
+            done
+            # v0.10.5：HTTP 冒烟——宿主起静态 server，adb reverse 让设备侧 localhost
+            # 打到宿主机；探针 URL 经 intent extra 传入（未传则应用不发请求）。
+            rm -rf http-probe && mkdir -p http-probe
+            printf 'zilt-http-probe-ok' > http-probe/ping.txt
+            python3 -m http.server 8099 --bind 127.0.0.1 --directory http-probe > http-probe.log 2>&1 &
+            probe_pid=$!
+            sleep 1
+            curl -sf http://127.0.0.1:8099/ping.txt > /dev/null || {
+              echo "::error::宿主 http probe server 没起来"; cat http-probe.log || true; exit 1; }
+            adb reverse tcp:8099 tcp:8099
             adb logcat -c
-            adb shell am start -n app.ziltdemo/zilt.mobile.MainActivity
+            adb shell am start -n app.ziltdemo/zilt.mobile.MainActivity \
+              --es ziltHttpProbeUrl "http://localhost:8099/ping.txt"
             sleep 20
             adb logcat -d -s Zilt:I > android-run.log || true
             adb exec-out screencap -p > android-shot.png || true
             tail -120 android-run.log
+            kill "$probe_pid" 2>/dev/null || true
 
             # 深链（应用已在前台，走 onNewIntent）
             adb shell am start -a android.intent.action.VIEW -d "zilt://app/cold?from=ci" || true
@@ -156,6 +217,15 @@ jobs:
             grep -qE "\[android\] orientation (portrait|landscape)" android-run.log
             grep -qE "\[android\] theme dark=(true|false)" android-run.log
             grep -qF "[android] hapticOk=true notifOk=true" android-run.log
+            # v0.10.5：HTTP 往返（JNI + OkHttp 异步 → httpResponse 事件）+ 明文预检
+            grep -qF "[android] http probe dispatched" android-run.log
+            grep -qF "[android] http ok=true status=200" android-run.log
+            grep -qF "[android] http cleartext denied=true" android-run.log
+            # v0.10.6：JS 插件宿主——装载 1 个、坏清单被拒、且实际调用一次成功
+            grep -qF "[mobile-plugins] rejected broken: UnknownField" android-run.log
+            grep -qF "[android] mobilePlugins count=1" android-run.log
+            grep -qF "[android] plugin catalog rawLen=1 parseErr=null" android-run.log
+            grep -qF '"pong":true' android-run.log
             grep -qF "deeplink zilt://app/cold?from=ci" android-deeplink.log || \
               echo "::warning::深链 onNewIntent 未在 logcat 命中（待人工复核）"
             echo "Android 启动链 + IPC + store + 系统集成断言通过"
@@ -167,6 +237,8 @@ jobs:
           name: android-emulator-evidence
           path: |
             android-run.log
+            mobile-plugins
             android-deeplink.log
             android-shot.png
+            http-probe.log
           if-no-files-found: warn

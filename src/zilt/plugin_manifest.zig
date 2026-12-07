@@ -1,10 +1,10 @@
-//! v0.7.0 插件 manifest（`zilt-plugin.json`）解析与校验（ADR_v0.7_plugin_loading.md）。
+//! v0.7.0 插件 manifest（`zilt-plugin.json`）解析与校验（docs/ZILT.md §4）。
 //!
 //! 纯逻辑（无 IO）：JSON 文本 → Manifest 结构 + 校验错误集。未知字段报错（防漂移）；
 //! 语义校验（name 正则 / semver / platforms / entry 覆盖声明平台 / permissions scope
 //! 语法）在 parse 内一次完成——装载方（plugin_host）拿到的 Manifest 恒为已校验态。
 //!
-//! ACL 三层（DESIGN_v0.7_plugins.md §1.3）的第一层在这里落地：
+//! ACL 三层（docs/ZILT.md §4.1）的第一层在这里落地：
 //!   - `validateAgainstDeny`：provides 与应用 deny 名单冲突 → 拒绝装载。
 
 const std = @import("std");

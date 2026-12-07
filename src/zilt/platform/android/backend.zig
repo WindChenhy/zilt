@@ -1,6 +1,6 @@
 //! v0.10.0：Android 后端（JNI + WebView + WebViewAssetLoader，单窗口首版）。
 //!
-//! 与 iOS/macOS 共用 IPC 约定（`DESIGN_v0.9-v0.10_mobile.md` §2.3/§2.4）：
+//! 与 iOS/macOS 共用 IPC 约定（`docs/ZILT.md` §1.2/§6.3）：
 //!   - 上行：Kotlin 注入 `window.ziltWebView`（WebMessageListener）或
 //!     `window.ziltAndroid`（addJavascriptInterface）→ `nativePostMessage(json)`；
 //!   - 下行：Zig 调 Kotlin `Bridge.evaluateJs` → UI 线程
@@ -21,6 +21,12 @@ const notification = @import("../../notification.zig");
 const system_api = @import("../../system_api.zig");
 const mobile_store = @import("../../mobile_store.zig");
 const store_mod = @import("../../store.zig");
+const security = @import("../../security.zig");
+const acl_store = @import("../../acl_store.zig");
+const fs_shared = @import("../../fs_shared.zig");
+const mobile_plugins = @import("../../mobile_plugins.zig");
+const http_shared = @import("../../http_shared.zig");
+const net = @import("../../net.zig");
 const Config = @import("../../config.zig").Config;
 const jni = @import("jni.zig");
 
@@ -59,6 +65,12 @@ var g_orientation: ?*const fn (orientation: []const u8) void = null;
 var g_theme: ?*const fn (dark: bool) void = null;
 var g_deeplink: ?*const fn (url: []const u8) void = null;
 var g_back: ?*const fn () void = null;
+// v0.10.5：HTTP 结果回调（Kotlin OkHttp 异步线程 → Zig → httpResponse/httpChunk/
+// httpUploadProgress 事件）。OkHttp 的 enqueue 回调不在主线程，jni.acquire 会
+// AttachCurrentThread，deliver 也经 Kotlin `evaluateJs` 的 main.post 封送。
+var g_http_response: ?*const fn (json: []const u8) void = null;
+var g_http_chunk: ?*const fn (json: []const u8) void = null;
+var g_http_progress: ?*const fn (json: []const u8) void = null;
 
 pub fn run(comptime config: Config) !void {
     const B = Backend(config);
@@ -116,6 +128,18 @@ pub fn onBack() void {
     if (g_back) |f| f();
 }
 
+pub fn onHttpResponse(json: []const u8) void {
+    if (g_http_response) |f| f(json);
+}
+
+pub fn onHttpChunk(json: []const u8) void {
+    if (g_http_chunk) |f| f(json);
+}
+
+pub fn onHttpProgress(json: []const u8) void {
+    if (g_http_progress) |f| f(json);
+}
+
 // ---------------------------------------------------------------------------
 // Backend
 // ---------------------------------------------------------------------------
@@ -138,9 +162,19 @@ fn Backend(comptime config: Config) type {
         last_deeplink_at: i64 = 0,
         page_loaded: bool = false,
         last_safe_area: [4]i32 = .{ 0, 0, 0, 0 },
+        /// v0.10.4：ACL 运行时授权表（`{files_dir}/acl.json`；与 Linux/Windows 同语义）。
+        /// `install()` 里 init（path=null），`startImpl()` 拿到 files_dir 后补 path。
+        /// 此前 `.capability_acl` 属空登记——本字段让登记名副其实。
+        acl: acl_store.Grants = undefined,
+        /// v0.10.5：HTTP 冒烟探针（仅当 intent extra `ziltHttpProbeUrl` 存在时触发）。
+        /// 结果由 OkHttp 回调线程写、主线程读 → 用 atomic。
+        http_probe_id: i64 = 0,
+        http_probe_done: std.atomic.Value(bool) = .init(false),
+        http_probe_ok: std.atomic.Value(bool) = .init(false),
 
         fn install() void {
             inst = .{ .alloc = std.heap.page_allocator };
+            inst.acl = acl_store.Grants.init(inst.alloc, aclIo(), null);
             g_start = &startImpl;
             g_post = &postImpl;
             g_page_finished = &pageFinishedImpl;
@@ -152,6 +186,9 @@ fn Backend(comptime config: Config) type {
             g_theme = &themeImpl;
             g_deeplink = &deeplinkImpl;
             g_back = &backImpl;
+            g_http_response = &httpResponseImpl;
+            g_http_chunk = &httpChunkImpl;
+            g_http_progress = &httpProgressImpl;
         }
 
         // ------------------------------------------------------------------
@@ -197,7 +234,78 @@ fn Backend(comptime config: Config) type {
                 alog("[android] store ready (encrypted={s})", .{if (secret_ops != null) "true" else "false"});
             }
 
+            // v0.10.4：ACL 授权表（与 store.json 同根）。载入失败 → 空表，启用 ACL 时
+            // fail-closed（与 Linux/Windows 载入失败同结果），不会因存储异常放开权限。
+            if (std.fmt.allocPrint(inst.alloc, "{s}/acl.json", .{files_dir})) |acl_path| {
+                inst.acl.path = acl_path;
+                inst.acl.ensureLoaded();
+            } else |_| {}
+
+            // v0.10.4：fs scope 根目录（shared_prefs / cache 不会自动存在）
+            fs_shared.ensureRoots(fsEnv());
+
             return bootJs();
+        }
+
+        /// v0.10.4：ACL 授权表 IO（复用 store 的沙盒文件读写）。
+        fn aclIo() acl_store.Io {
+            return .{ .ctx = @ptrCast(&inst), .read_fn = readFile, .write_fn = writeFile };
+        }
+
+        /// v0.10.4：与 Linux / Windows 的 `aclAllowed` 同语义（委托 security.scopeAllowedWith）。
+        fn aclAllowed(kind: []const u8, resource: []const u8) bool {
+            return inst.acl.allowed(config.security, kind, resource);
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.4：受限文件访问（`.fs`；此前 Android 无任何 fs 分支）
+        // ------------------------------------------------------------------
+
+        /// 移动端 scope → 沙盒绝对路径（v0.10.4 决策：仅 app 私有目录 + temp）。
+        ///
+        /// `files_dir` 由 Kotlin 传 `filesDir.absolutePath`（= `<data>/<pkg>/files`）。
+        /// 目录布局符合该约定时用 Android 规范位置（`<pkg>/shared_prefs`、
+        /// `<pkg>/cache`——后者可被系统按需回收）；不符合时退回 `files_dir` 下的
+        /// 子目录，保证始终落在应用沙盒内、不依赖上层目录结构。
+        ///   appData   → files_dir              （与 store.json 同根）
+        ///   appConfig → <pkg>/shared_prefs
+        ///   appCache  → <pkg>/cache
+        ///   temp      → <appCache>/tmp
+        /// 集合外 scope（documents/downloads/…）由 `fs_shared.mobile_scopes` 拦下，
+        /// 返回 ScopeUnavailable——SAF 是 content:// URI，没有路径模型；走 picker。
+        fn fsRoot(_: *anyopaque, alloc: std.mem.Allocator, scope: fs_shared.fs_api.Scope) ?[]u8 {
+            const files = inst.files_dir;
+            if (files.len == 0) return null;
+            const canonical = std.fs.path.basename(files).len == 5 and
+                std.mem.eql(u8, std.fs.path.basename(files), "files");
+            const parent = if (canonical) std.fs.path.dirname(files) else null;
+            return switch (scope) {
+                .app_data => alloc.dupe(u8, files) catch null,
+                .app_config => if (parent) |p|
+                    std.fmt.allocPrint(alloc, "{s}/shared_prefs", .{p}) catch null
+                else
+                    std.fmt.allocPrint(alloc, "{s}/config", .{files}) catch null,
+                .app_cache => if (parent) |p|
+                    std.fmt.allocPrint(alloc, "{s}/cache", .{p}) catch null
+                else
+                    std.fmt.allocPrint(alloc, "{s}/cache", .{files}) catch null,
+                .temp => if (parent) |p|
+                    std.fmt.allocPrint(alloc, "{s}/cache/tmp", .{p}) catch null
+                else
+                    std.fmt.allocPrint(alloc, "{s}/cache/tmp", .{files}) catch null,
+                else => null,
+            };
+        }
+
+        fn fsEnv() fs_shared.Env {
+            return .{
+                .alloc = inst.alloc,
+                .ctx = @ptrCast(&inst),
+                .resolve_root = fsRoot,
+                .available = &fs_shared.mobile_scopes,
+                .acl = &inst.acl,
+                .security_options = config.security,
+            };
         }
 
         fn releaseRefs(env: ?*jni.Env) void {
@@ -226,6 +334,21 @@ fn Backend(comptime config: Config) type {
         }
 
         /// Android 传输 shim + 同一份 runtime.js + 应用 init_scripts。
+        /// v0.10.6：移动 JS 插件宿主启动脚本。返回 null 表示生成失败（已记日志），
+        /// 此时页面照常工作，只是 `window.zilt.mobilePlugins` 不存在。
+        fn pluginBootScript() ?[]u8 {
+            const root = std.fmt.allocPrint(inst.alloc, "{s}/plugins", .{inst.files_dir}) catch return null;
+            defer inst.alloc.free(root);
+            return mobile_plugins.bootScript(fs_shared.sharedIo(), inst.alloc, root, pluginLog) catch |e| {
+                alog("[android] plugin boot script failed: {s}", .{@errorName(e)});
+                return null;
+            };
+        }
+
+        fn pluginLog(msg: []const u8) void {
+            alog("{s}", .{msg});
+        }
+
         fn bootJs() ![]u8 {
             var out: std.ArrayListUnmanaged(u8) = .empty;
             errdefer out.deinit(inst.alloc);
@@ -250,6 +373,13 @@ fn Backend(comptime config: Config) type {
                 \\
             );
             try out.appendSlice(inst.alloc, ipc.runtime_js);
+            // v0.10.6：移动 JS 插件宿主（选型 C，见 docs/ZILT.md §6.9）。
+            // 必须排在 runtime_js 之后——它要给 window.zilt.invoke 挂插件路由。
+            // 插件目录 `<files_dir>/plugins/*/zilt-mobile-plugin.json`；目录不存在时是空清单。
+            if (pluginBootScript()) |src| {
+                defer inst.alloc.free(src);
+                try out.appendSlice(inst.alloc, src);
+            }
             for (config.init_scripts) |script| {
                 try out.append(inst.alloc, '\n');
                 try out.appendSlice(inst.alloc, script);
@@ -401,6 +531,8 @@ fn Backend(comptime config: Config) type {
             var g = jni.acquire() orelse return;
             defer g.deinit();
             _ = jni.callWithString(g.env, "evaluateJs", "(Ljava/lang/String;)V", probe_js, false);
+            // v0.10.5：HTTP 冒烟（仅 intent extra 存在时）
+            startHttpProbe();
         }
 
         fn onProbe(payload: []const u8) void {
@@ -427,6 +559,16 @@ fn Backend(comptime config: Config) type {
             alog("[android] theme dark={s}", .{jsonField(payload, "dark")});
             alog("[android] hapticOk={s} notifOk={s}", .{
                 jsonField(payload, "hapticOk"), jsonField(payload, "notifOk"),
+            });
+            // v0.10.6：JS 插件宿主（-1 = runtime 未注入 window.zilt.mobilePlugins）
+            alog("[android] mobilePlugins count={s} names={s}", .{
+                jsonField(payload, "pluginCount"), jsonField(payload, "pluginNames"),
+            });
+            alog("[android] plugin invoke={s} err={s}", .{
+                jsonField(payload, "pluginInvoke"), jsonField(payload, "pluginErr"),
+            });
+            alog("[android] plugin catalog rawLen={s} parseErr={s}", .{
+                jsonField(payload, "pluginCatLen"), jsonField(payload, "pluginCatErr"),
             });
         }
 
@@ -663,8 +805,286 @@ fn Backend(comptime config: Config) type {
                     const session = if (inst.store) |*s| s else return error.StoreNotAvailable;
                     return session.handle(op, alloc);
                 },
+                // v0.10.4：运行时授权（list / grant / revoke），落盘 acl.json
+                .acl => |op| return inst.acl.runOp(op, alloc),
+                // v0.10.4：受限文件访问（仅 app 私有 scope；集合外 → ScopeUnavailable）
+                .fs => |op| return fs_shared.runOp(fsEnv(), op, alloc),
+                // v0.10.5：HTTP（JNI → Kotlin OkHttp 异步；结果回传 httpResponse/httpChunk）
+                .http => |op| return runHttpOp(op, alloc),
                 else => return error.SystemNotAvailable,
             }
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.5：HTTP（JNI + Kotlin OkHttp）
+        //
+        // 传输在 Kotlin（OkHttp 异步 enqueue），Zig 只负责：ACL 把关、明文预检、
+        // 请求构造（http_shared，与桌面同形）、把结果转成事件。
+        //
+        // 选 OkHttp 而非 HttpURLConnection（D-0.10-9）：OkHttp 有 CertificatePinner
+        // 与拦截器，用户要自行加 pinning 时有路可走；HttpURLConnection 做 pinning
+        // 需自定义 TrustManager 并绕过系统校验。
+        //
+        // 边界（刻意不做假实现）：
+        //   * `insecure_tls` **不支持** → `InsecureTlsUnsupported`（移动端 TLS 信任链
+        //     归系统；绕过校验等于削弱平台安全策略）。
+        //   * `upload_resumable` 不做 → `UploadResumableNotAvailable`。
+        //   * 明文 http：先问 `NetworkSecurityPolicy.isCleartextTrafficPermitted(host)`
+        //     （API 23+，minSdk 26），不允许就同步返回 `CleartextNotAllowed`，
+        //     而不是让请求在平台层以模糊错误失败（D-0.10-8）。
+        // ------------------------------------------------------------------
+
+        fn runHttpOp(op: system_api.HttpOp, alloc: std.mem.Allocator) !system_api.Result {
+            const req = switch (op) {
+                .request => |r| r,
+                .upload_resumable => return error.UploadResumableNotAvailable,
+            };
+            if (!aclAllowed("http", req.url)) {
+                alog("[http] denied: {s}", .{req.url});
+                return error.PermissionDenied;
+            }
+            if (req.insecure_tls) return error.InsecureTlsUnsupported;
+            if (http_shared.isCleartext(req.url)) {
+                const host = http_shared.hostOf(req.url) orelse return error.InvalidUrl;
+                if (!cleartextPermitted(host)) {
+                    alog("[http] cleartext denied by platform: {s}", .{host});
+                    return error.CleartextNotAllowed;
+                }
+            }
+            return httpDispatch(req, alloc);
+        }
+
+        /// `Bridge.cleartextPermitted(host)` → "true"/"false"（用 String 避免 Boolean 拆箱）。
+        fn cleartextPermitted(host: []const u8) bool {
+            var g = jni.acquire() orelse return false;
+            defer g.deinit();
+            const h = jni.newString(g.env, host) orelse return false;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, h);
+            var args = [_]jni.jvalue{.{ .l = h }};
+            const out = jni.callStaticObject(g.env, "cleartextPermitted", "(Ljava/lang/String;)Ljava/lang/String;", &args) orelse
+                return false;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+            const text = jni.stringToUtf8(g.env, inst.alloc, out) orelse return false;
+            defer inst.alloc.free(text);
+            return std.mem.eql(u8, text, "true");
+        }
+
+        fn jsonStr(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
+            return std.json.Stringify.valueAlloc(alloc, s, .{});
+        }
+
+        /// 派发：把请求序列化成 JSON 交给 `Bridge.httpRequest`（OkHttp 异步）。
+        /// body 走 base64（含 multipart 整体），Content-Type 由 Zig 侧定（与桌面同语义）。
+        /// `Bridge.httpProbeUrl()` → intent extra `ziltHttpProbeUrl`（CI 传入；未传则不跑探针）
+        fn probeUrlFromIntent() ?[]u8 {
+            var g = jni.acquire() orelse return null;
+            defer g.deinit();
+            const out = jni.callStaticObject(g.env, "httpProbeUrl", "()Ljava/lang/String;", null) orelse return null;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+            return jni.stringToUtf8(g.env, inst.alloc, out);
+        }
+
+        /// 探针 URL → ACL 授权 pattern（`scheme://host:port/*`）。
+        /// demo 配置只声明 `http:http://127.0.0.1:*`，而探针走 `localhost`
+        /// （配合 `adb reverse`），所以冒烟必须先做运行时授权——顺带覆盖 grant 路径。
+        fn probeGrantPattern(alloc: std.mem.Allocator, url: []const u8) ?[]u8 {
+            const slash = std.mem.lastIndexOfScalar(u8, url, '/') orelse return null;
+            return std.fmt.allocPrint(alloc, "{s}*", .{url[0 .. slash + 1]}) catch null;
+        }
+
+        /// v0.10.5：HTTP 冒烟探针（两段）：
+        ///   1. 放行域名（CI 用 `network_security_config` 放开）→ 期望 200 往返；
+        ///   2. 未放行域名的明文 → 期望被 `NetworkSecurityPolicy` 预检同步拒绝
+        ///      （`CleartextNotAllowed`），验证 D-0.10-15 的预检路径。
+        /// 未设 intent extra 时什么都不做（生产构建不发网络请求）。
+        fn startHttpProbe() void {
+            const url = probeUrlFromIntent() orelse return;
+            defer inst.alloc.free(url);
+            if (url.len == 0) return;
+
+            const denied_url = "http://zilt-probe-denied.invalid/ping";
+            if (probeGrantPattern(inst.alloc, url)) |pat| {
+                defer inst.alloc.free(pat);
+                _ = inst.acl.runOp(.{ .grant = .{ .kind = "http", .pattern = pat } }, inst.alloc) catch {};
+            }
+            if (probeGrantPattern(inst.alloc, denied_url)) |pat| {
+                defer inst.alloc.free(pat);
+                _ = inst.acl.runOp(.{ .grant = .{ .kind = "http", .pattern = pat } }, inst.alloc) catch {};
+            }
+
+            const id: i64 = 0x5A17_0001;
+            inst.http_probe_id = id;
+            _ = runHttpOp(.{ .request = .{
+                .id = id,
+                .url = url,
+                .method = "GET",
+                .timeout_ms = 8_000,
+            } }, inst.alloc) catch |err| {
+                alog("[android] http ok=false err={s}", .{@errorName(err)});
+                inst.http_probe_ok.store(false, .seq_cst);
+                inst.http_probe_done.store(true, .seq_cst);
+                return;
+            };
+            alog("[android] http probe dispatched url={s}", .{url});
+
+            if (runHttpOp(.{ .request = .{
+                .id = id + 1,
+                .url = denied_url,
+                .method = "GET",
+                .timeout_ms = 8_000,
+            } }, inst.alloc)) |_| {
+                alog("[android] http cleartext denied=false", .{});
+            } else |err| {
+                alog("[android] http cleartext denied={s}", .{
+                    if (err == error.CleartextNotAllowed) "true" else "false",
+                });
+            }
+        }
+
+        fn httpDispatch(req: system_api.HttpRequest, alloc: std.mem.Allocator) !system_api.Result {
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+
+            const headers = try http_shared.parseHeaders(alloc, req.headers);
+            defer alloc.free(headers);
+            var body = try http_shared.buildBody(alloc, req);
+            defer body.deinit(alloc);
+
+            var hj: std.ArrayListUnmanaged(u8) = .empty;
+            defer hj.deinit(alloc);
+            try hj.appendSlice(alloc, "[");
+            var first = true;
+            for (headers) |h| {
+                // multipart 的 Content-Type 覆盖用户头
+                if (body.content_type != null and std.ascii.eqlIgnoreCase(h.name, "content-type")) continue;
+                if (h.name.len == 0) continue;
+                if (std.mem.findAny(u8, h.name, "\r\n") != null) continue;
+                if (std.mem.findAny(u8, h.value, "\r\n") != null) continue;
+                if (!first) try hj.appendSlice(alloc, ",");
+                first = false;
+                const n = try jsonStr(alloc, h.name);
+                defer alloc.free(n);
+                const v = try jsonStr(alloc, h.value);
+                defer alloc.free(v);
+                // Kotlin 侧按 `[{name,value}]` 数组解析（optJSONArray）——这里必须是数组，
+                // 写成对象会让所有用户头在 Android 被静默丢弃（v0.10.5 实跑发现）。
+                const item = try std.fmt.allocPrint(alloc, "{{\"name\":{s},\"value\":{s}}}", .{ n, v });
+                defer alloc.free(item);
+                try hj.appendSlice(alloc, item);
+            }
+            try hj.appendSlice(alloc, "]");
+
+            const url_json = try jsonStr(alloc, req.url);
+            defer alloc.free(url_json);
+            const method_json = try jsonStr(alloc, req.method);
+            defer alloc.free(method_json);
+            const body_b64 = if (body.data.len > 0) try net.base64Alloc(alloc, body.data) else null;
+            defer if (body_b64) |b| alloc.free(b);
+            const body_json = if (body_b64) |b| try jsonStr(alloc, b) else try alloc.dupe(u8, "null");
+            defer alloc.free(body_json);
+            const ct_json = if (body.content_type) |ct| try jsonStr(alloc, ct) else try alloc.dupe(u8, "null");
+            defer alloc.free(ct_json);
+
+            const json = try std.fmt.allocPrint(
+                alloc,
+                "{{\"id\":{d},\"url\":{s},\"method\":{s},\"headers\":{s},\"bodyBase64\":{s},\"contentType\":{s},\"timeoutMs\":{d},\"followRedirects\":{s},\"stream\":{s},\"uploadProgress\":{s}}}",
+                .{
+                    req.id,
+                    url_json,
+                    method_json,
+                    hj.items,
+                    body_json,
+                    ct_json,
+                    req.timeout_ms,
+                    if (req.follow_redirects) "true" else "false",
+                    if (req.stream) "true" else "false",
+                    if (req.upload_progress) "true" else "false",
+                },
+            );
+            defer alloc.free(json);
+
+            const j = jni.newString(g.env, json) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, j);
+            var args = [_]jni.jvalue{.{ .l = j }};
+            const out = jni.callStaticObject(g.env, "httpRequest", "(Ljava/lang/String;)Ljava/lang/String;", &args) orelse
+                return error.HttpDispatchFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+            const status = jni.stringToUtf8(g.env, alloc, out) orelse return error.HttpDispatchFailed;
+            defer alloc.free(status);
+            if (!std.mem.eql(u8, status, "ok")) {
+                // 只记长度与状态：请求体可能含 Authorization 等敏感头，不落日志
+                alog("[http] dispatch failed: {s} json.len={d}", .{ status, json.len });
+                return error.HttpDispatchFailed;
+            }
+            return .{ .ok = true };
+        }
+
+        // ---- 结果回调（Kotlin OkHttp 线程 → 事件）----
+
+        const HttpResponseMsg = struct {
+            id: i64 = 0,
+            status: u16 = 0,
+            bodyBase64: ?[]const u8 = null,
+            err: ?[]const u8 = null,
+        };
+
+        const HttpChunkMsg = struct {
+            id: i64 = 0,
+            seq: u64 = 0,
+            data: []const u8 = "",
+        };
+
+        const HttpProgressMsg = struct {
+            id: i64 = 0,
+            written: u64 = 0,
+            total: u64 = 0,
+        };
+
+        fn httpResponseImpl(json: []const u8) void {
+            const parsed = std.json.parseFromSlice(HttpResponseMsg, inst.alloc, json, .{ .ignore_unknown_fields = true }) catch return;
+            defer parsed.deinit();
+            const m = parsed.value;
+            var decoded: ?[]u8 = null;
+            defer if (decoded) |d| inst.alloc.free(d);
+            if (m.bodyBase64) |b64| {
+                decoded = net.base64DecodeAlloc(inst.alloc, b64) catch null;
+            }
+            const body: []const u8 = decoded orelse "";
+            const payload = http_shared.responsePayload(inst.alloc, m.id, m.status, body, m.err) catch return;
+            defer inst.alloc.free(payload);
+            emitEvent("httpResponse", payload);
+
+            // 冒烟探针（CI 硬断言 `[android] http ok=true status=200`）
+            if (inst.http_probe_id != 0 and m.id == inst.http_probe_id) {
+                const ok = m.err == null and m.status >= 200 and m.status < 400;
+                if (m.err) |e| {
+                    alog("[android] http ok=false err={s}", .{e});
+                } else {
+                    alog("[android] http ok={s} status={d} len={d}", .{ boolStr(ok), m.status, body.len });
+                }
+                inst.http_probe_ok.store(ok, .seq_cst);
+                inst.http_probe_done.store(true, .seq_cst);
+            }
+        }
+
+        fn httpChunkImpl(json: []const u8) void {
+            const parsed = std.json.parseFromSlice(HttpChunkMsg, inst.alloc, json, .{ .ignore_unknown_fields = true }) catch return;
+            defer parsed.deinit();
+            const m = parsed.value;
+            const decoded = net.base64DecodeAlloc(inst.alloc, m.data) catch return;
+            defer inst.alloc.free(decoded);
+            const payload = http_shared.chunkPayload(inst.alloc, m.id, m.seq, decoded) catch return;
+            defer inst.alloc.free(payload);
+            emitEvent("httpChunk", payload);
+        }
+
+        fn httpProgressImpl(json: []const u8) void {
+            const parsed = std.json.parseFromSlice(HttpProgressMsg, inst.alloc, json, .{ .ignore_unknown_fields = true }) catch return;
+            defer parsed.deinit();
+            const m = parsed.value;
+            const payload = http_shared.progressPayload(inst.alloc, m.id, m.written, m.total) catch return;
+            defer inst.alloc.free(payload);
+            emitEvent("httpUploadProgress", payload);
         }
 
         /// Kotlin `Bridge.systemInfoJson(kind)` 返回 JSON（含 battery/network/permissions）。
@@ -860,6 +1280,27 @@ const probe_js =
     \\  try { info = await window.zilt.system.info("os"); } catch (e) { info = null; }
     \\  try { hapticOk = (await window.zilt.mobile.haptic("medium")).ok === true; } catch (e) {}
     \\  try { await window.zilt.notification.show({ title: "Zilt Android", body: "hello" }); notifOk = true; } catch (e) {}
+    \\  // v0.10.6：移动 JS 插件宿主探测（window.zilt.mobilePlugins 是否注入 + 实际调用一次）
+    \\  let pluginCount = -1, pluginNames = null, pluginInvoke = null, pluginErr = null;
+    \\  let pluginCatErr = null, pluginCatLen = -1;
+    \\  try {
+    \\    const mp = window.zilt && window.zilt.mobilePlugins;
+    \\    if (mp) {
+    \\      pluginCatErr = mp.catalogError ? mp.catalogError() : null;
+    \\      pluginCatLen = mp.catalogRawLen ? mp.catalogRawLen() : -1;
+    \\      const l = mp.list();
+    \\      pluginCount = l.length;
+    \\      pluginNames = l.map(function (d) {
+    \\        return d.name + ':' + d.commands.join('|') + ':' + d.state;
+    \\      }).join(',');
+    \\      if (l.length > 0) {
+    \\        try {
+    \\          const r = await mp.invoke(l[0].name + '.' + l[0].commands[0], {});
+    \\          pluginInvoke = JSON.stringify(r === undefined ? null : r);
+    \\        } catch (e) { pluginErr = String(e); }
+    \\      }
+    \\    }
+    \\  } catch (e) { pluginErr = String(e); }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -876,7 +1317,10 @@ const probe_js =
     \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
     \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches),
     \\             safeTop: sa.top, safeBottom: sa.bottom,
-    \\             hapticOk: hapticOk, notifOk: notifOk}});
+    \\             hapticOk: hapticOk, notifOk: notifOk,
+    \\             pluginCount: pluginCount, pluginNames: pluginNames,
+    \\             pluginInvoke: pluginInvoke, pluginErr: pluginErr,
+    \\             pluginCatErr: pluginCatErr, pluginCatLen: pluginCatLen}});
     \\})();
 ;
 

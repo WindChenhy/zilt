@@ -1,5 +1,5 @@
 //! v0.7.0 demo 插件——MCP stdio 服务器子集（进程外插件的最小可用实现，
-//! ADR_v0.7_plugin_loading.md）。行协议：一行一条 JSON-RPC（与宿主 plugin_host 对齐）。
+//! docs/ZILT.md §4）。行协议：一行一条 JSON-RPC（与宿主 plugin_host 对齐）。
 //!
 //! 工具面（与 plugins/demo/zilt-plugin.json 的 provides 一致）：
 //!   echo   —— arguments 原样回显：result.content[0].text = {"echo":<arguments>}

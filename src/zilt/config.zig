@@ -78,7 +78,7 @@ pub const Config = struct {
     dev: Dev = .{},
     /// CSP / 导航白名单 / capability ACL / 远程内容边界（v0.1.8 + v0.1.11）
     security: @import("security.zig").Options = .{},
-    /// v0.7.0：进程外插件来源（ADR_v0.7_plugin_loading.md）。path 指向插件根
+    /// v0.7.0：进程外插件来源（docs/ZILT.md §4）。path 指向插件根
     /// （含 zilt-plugin.json + entry 可执行）；"git:*" 来源经 v0.7.1 `zilt add`
     /// 落地为磁盘路径后配置。装载校验/deny 冲突在 plugin_host（deny 优先）。
     plugins: []const @import("plugin_host.zig").Source = &.{},

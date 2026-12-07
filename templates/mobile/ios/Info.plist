@@ -66,5 +66,25 @@
 			</array>
 		</dict>
 	</array>
+	<!-- v0.10.4：文件关联（与 Android 的 VIEW intent-filter 对齐）。
+	     按需裁剪 LSItemContentTypes；`public.data` 会让本应用出现在几乎所有文件的打开列表里。
+	     CFBundleTypeRole=Editor 表示可编辑并保存；只读预览用 Viewer。
+	     关联域（Universal Links）不在这里——见 ZiltApp.entitlements。 -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Zilt Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+				<string>public.plain-text</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

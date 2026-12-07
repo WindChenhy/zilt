@@ -39,12 +39,27 @@
             </intent-filter>
 
             <!-- App Links（https://zilt.app/...）：需要站点放置 assetlinks.json 才自动校验。
-                 未放置时系统仍可作为普通 VIEW 打开（由用户选择）。 -->
+                 未放置时系统仍可作为普通 VIEW 打开（由用户选择）。
+                 部署 assetlinks.json（模板见 templates/mobile/android/assetlinks.json，
+                 填发布证书 SHA-256 指纹）后把 autoVerify 改为 true。 -->
             <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="zilt.app" />
+            </intent-filter>
+
+            <!-- 文件关联（v0.10.4）：以 VIEW + 扩展名/通配打开文件。
+                 按需裁剪 mimeType；`*/*` 会让本应用出现在几乎所有文件的打开列表里。
+                 与 iOS 的 CFBundleDocumentTypes 对齐（同一组 UTI）。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
     </application>

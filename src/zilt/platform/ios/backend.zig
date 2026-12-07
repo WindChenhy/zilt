@@ -1,6 +1,6 @@
 //! v0.9.0：iOS 后端（UIKit + WKWebView，单窗口首版）。
 //!
-//! 与 macOS 共用传输约定（`DESIGN_v0.9-v0.10_mobile.md` §2.2）：
+//! 与 macOS 共用传输约定（`docs/ZILT.md` §6.3）：
 //!   - 上行：`window.webkit.messageHandlers.zilt.postMessage({...})`
 //!   - 下行：`window.__ziltDeliver({...})`（`ipc.runtime_js` 原样注入，不改 runtime）
 //!   - 资产：`zilt://app/*`（WKURLSchemeHandler，无本地端口）
@@ -25,6 +25,11 @@ const system_api = @import("../../system_api.zig");
 const notification = @import("../../notification.zig");
 const mobile_store = @import("../../mobile_store.zig");
 const store_mod = @import("../../store.zig");
+const security = @import("../../security.zig");
+const acl_store = @import("../../acl_store.zig");
+const fs_shared = @import("../../fs_shared.zig");
+const mobile_plugins = @import("../../mobile_plugins.zig");
+const http_shared = @import("../../http_shared.zig");
 const Config = @import("../../config.zig").Config;
 const objc = @import("../macos/objc.zig");
 const keychain = @import("keychain.zig");
@@ -114,9 +119,20 @@ fn Backend(comptime config: Config) type {
         image_picker_delegate: ?Id = null,
         pending_pick_id: ?[]u8 = null,
         pick_seq: u32 = 0,
+        /// v0.10.4：ACL 运行时授权表（`{storage_root}/acl.json`；与 Linux/Windows 同语义）。
+        /// `main()` 里 init（path=null），`initStorage()` 补 path 后 ensureLoaded。
+        /// 此前 `.capability_acl` 属空登记——本字段让登记名副其实。
+        acl: acl_store.Grants = undefined,
+        /// v0.10.5：HTTP（NSURLSession + delegate；回调走 mainQueue）。
+        /// session 惰性创建并复用；ctxs 按 task 指针索引（回调都在主线程，无需加锁）。
+        http_session: ?Id = null,
+        http_delegate: ?Id = null,
+        http_ctxs: std.ArrayListUnmanaged(HttpCtx) = .empty,
+        next_http_id_seq: i64 = 1,
 
         fn main() !void {
             inst = .{ .alloc = std.heap.page_allocator };
+            inst.acl = acl_store.Grants.init(inst.alloc, aclIo(), null);
             registerClasses();
             initStorage();
             ilog("[ios] starting (app_id={s}, assets={d})", .{ config.app_id, config.assets.len });
@@ -166,11 +182,36 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "imagePickerController:didFinishPickingMediaWithInfo:", .imp = imp(&onImagePicked), .types = "v@:@@" },
                 .{ .name = "imagePickerControllerDidCancel:", .imp = imp(&onImagePickerCancelled), .types = "v@:@" },
             });
+            // v0.10.5：NSURLSession delegate（不用 block：仓库刻意不依赖 block ABI）。
+            // delegateQueue 传 mainQueue → 回调都在主线程，状态表无需加锁。
+            _ = objc.defineSubclass("ZiltHttpSessionDelegate", "NSObject", &.{"NSURLSessionDataDelegate"}, &.{
+                .{ .name = "URLSession:dataTask:didReceiveData:", .imp = imp(&onHttpData), .types = "v@:@@@" },
+                .{ .name = "URLSession:task:didCompleteWithError:", .imp = imp(&onHttpComplete), .types = "v@:@@@" },
+                .{ .name = "URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:", .imp = imp(&onHttpProgress), .types = "v@:@@qqq" },
+            });
         }
 
         // ------------------------------------------------------------------
         // v0.10.3：Keychain 加密 store（与 Android Keystore 对等）
         // ------------------------------------------------------------------
+        /// v0.10.6：移动 JS 插件宿主启动脚本。返回 null 表示生成失败（已记日志），
+        /// 此时页面照常工作，只是 `window.zilt.mobilePlugins` 不存在。
+        fn pluginBootScript() ?[]u8 {
+            const home_ns = NSHomeDirectory();
+            const home = nsToUtf8(inst.alloc, home_ns) catch return null;
+            defer inst.alloc.free(home);
+            const root = std.fmt.allocPrint(inst.alloc, "{s}/Documents/{s}/plugins", .{ home, config.app_id }) catch return null;
+            defer inst.alloc.free(root);
+            return mobile_plugins.bootScript(fs_shared.sharedIo(), inst.alloc, root, pluginLog) catch |e| {
+                ilog("[ios] plugin boot script failed: {s}", .{@errorName(e)});
+                return null;
+            };
+        }
+
+        fn pluginLog(msg: []const u8) void {
+            ilog("{s}", .{msg});
+        }
+
         fn initStorage() void {
             const home_ns = NSHomeDirectory();
             const home = nsToUtf8(inst.alloc, home_ns) catch return;
@@ -190,6 +231,61 @@ fn Backend(comptime config: Config) type {
             if (inst.store != null) {
                 ilog("[ios] store ready (encrypted={s})", .{boolStr(secret_ops != null)});
             }
+
+            // v0.10.4：ACL 授权表（与 store.json 同根）。载入失败 → 空表，启用 ACL 时
+            // fail-closed（与 Linux/Windows 载入失败同结果），不会因存储异常放开权限。
+            if (std.fmt.allocPrint(inst.alloc, "{s}/acl.json", .{root})) |acl_path| {
+                inst.acl.path = acl_path;
+                inst.acl.ensureLoaded();
+            } else |_| {}
+
+            // v0.10.4：fs scope 根目录（Library/Caches、tmp 等不会自动存在）
+            fs_shared.ensureRoots(fsEnv());
+        }
+
+        /// v0.10.4：ACL 授权表 IO（复用 store 的 Foundation 文本读写）。
+        fn aclIo() acl_store.Io {
+            return .{ .ctx = @ptrCast(&inst), .read_fn = readFile, .write_fn = writeFile };
+        }
+
+        /// v0.10.4：与 Linux / Windows 的 `aclAllowed` 同语义（委托 security.scopeAllowedWith）。
+        fn aclAllowed(kind: []const u8, resource: []const u8) bool {
+            return inst.acl.allowed(config.security, kind, resource);
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.4：受限文件访问（`.fs`；此前 iOS 无任何 fs 分支）
+        // ------------------------------------------------------------------
+
+        /// 移动端 scope → 沙盒绝对路径（v0.10.4 决策：仅 app 私有目录 + temp）。
+        ///   appData   → Documents/<app_id>      （与 store.json 同根）
+        ///   appConfig → Library/Preferences/<app_id>
+        ///   appCache  → Library/Caches/<app_id>
+        ///   temp      → tmp/<app_id>
+        /// 集合外 scope（documents/downloads/…）由 `fs_shared.mobile_scopes` 拦下，
+        /// 返回 ScopeUnavailable——用户文件访问走 picker。
+        fn fsRoot(_: *anyopaque, alloc: std.mem.Allocator, scope: fs_shared.fs_api.Scope) ?[]u8 {
+            const home_ns = NSHomeDirectory();
+            const home = nsToUtf8(alloc, home_ns) catch return null;
+            defer alloc.free(home);
+            return switch (scope) {
+                .app_data => std.fmt.allocPrint(alloc, "{s}/Documents/{s}", .{ home, config.app_id }) catch null,
+                .app_config => std.fmt.allocPrint(alloc, "{s}/Library/Preferences/{s}", .{ home, config.app_id }) catch null,
+                .app_cache => std.fmt.allocPrint(alloc, "{s}/Library/Caches/{s}", .{ home, config.app_id }) catch null,
+                .temp => std.fmt.allocPrint(alloc, "{s}/tmp/{s}", .{ home, config.app_id }) catch null,
+                else => null,
+            };
+        }
+
+        fn fsEnv() fs_shared.Env {
+            return .{
+                .alloc = inst.alloc,
+                .ctx = @ptrCast(&inst),
+                .resolve_root = fsRoot,
+                .available = &fs_shared.mobile_scopes,
+                .acl = &inst.acl,
+                .security_options = config.security,
+            };
         }
 
         fn fileOps() mobile_store.FileOps {
@@ -295,6 +391,22 @@ fn Backend(comptime config: Config) type {
                 false,
             );
             _ = msg1(void, ucc, "addUserScript:", us);
+
+            // v0.10.6：移动 JS 插件宿主（选型 C，见 docs/ZILT.md §6.9）。
+            // 必须在 runtime_js 之后注入——它要给 window.zilt.invoke 挂插件路由。
+            // 插件目录 `<appData>/plugins/*/zilt-mobile-plugin.json`；目录不存在时是空清单。
+            if (pluginBootScript()) |src| {
+                defer inst.alloc.free(src);
+                const us2 = objc.msgSend(*const fn (Id, Sel, Id, c_long, bool) callconv(.c) Id)(
+                    msg0(Id, objc.cls("WKUserScript"), "alloc"),
+                    objc.sel("initWithSource:injectionTime:forMainFrameOnly:"),
+                    objc.nsString(src.ptr, src.len),
+                    0, // AtDocumentStart
+                    false,
+                );
+                _ = msg1(void, ucc, "addUserScript:", us2);
+            }
+
             _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
                 ucc,
                 objc.sel("addScriptMessageHandler:name:"),
@@ -1047,7 +1159,240 @@ fn Backend(comptime config: Config) type {
                     const session = if (inst.store) |*s| s else return error.StoreNotAvailable;
                     return session.handle(op, alloc);
                 },
+                // v0.10.4：运行时授权（list / grant / revoke），落盘 acl.json
+                .acl => |op| return inst.acl.runOp(op, alloc),
+                // v0.10.4：受限文件访问（仅 app 私有 scope；集合外 → ScopeUnavailable）
+                .fs => |op| return fs_shared.runOp(fsEnv(), op, alloc),
+                // v0.10.5：HTTP（NSURLSession + delegate → httpResponse/httpChunk 事件）
+                .http => |op| return runHttpOp(op, alloc),
                 else => return error.SystemNotAvailable,
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.5：HTTP（NSURLSession）
+        //
+        // 用 delegate 而非 block：仓库刻意不依赖 block ABI（macOS 侧同样用
+        // performSelectorOnMainThread 做 marshal）。delegateQueue 传 mainQueue，
+        // 于是 didReceiveData / didCompleteWithError 都在主线程，状态表无需加锁。
+        //
+        // 边界（刻意不做假实现）：
+        //   * `insecure_tls` **不支持** → `InsecureTlsUnsupported`（ATS 归系统）。
+        //   * `upload_resumable` 不做 → `UploadResumableNotAvailable`。
+        //   * `follow_redirects = false` **不支持** → `FollowRedirectsUnsupported`。
+        //     不跟随重定向要在 `willPerformHTTPRedirection:` 里回调 completionHandler(nil)，
+        //     而那是 block 调用——本仓库没有 block 调用支持，且无法在本机验证 ABI。
+        //     静默跟随等于把「不跟随」变成「跟随」，故显式拒绝。
+        //   * 明文 http：iOS 没有 `NetworkSecurityPolicy` 那样的运行时查询接口，
+        //     只能事后映射——ATS 拦截（NSURLError -1022）转成 `CleartextNotAllowed`，
+        //     避免用户看到无法定位的失败。
+        // ------------------------------------------------------------------
+
+        const HttpCtx = struct {
+            task: Id,
+            id: i64,
+            stream: bool,
+            seq: u64 = 0,
+            buf: std.ArrayListUnmanaged(u8) = .empty,
+        };
+
+        fn runHttpOp(op: system_api.HttpOp, alloc: std.mem.Allocator) !system_api.Result {
+            const req = switch (op) {
+                .request => |r| r,
+                .upload_resumable => return error.UploadResumableNotAvailable,
+            };
+            if (!aclAllowed("http", req.url)) {
+                ilog("[http] denied: {s}", .{req.url});
+                return error.PermissionDenied;
+            }
+            if (req.insecure_tls) return error.InsecureTlsUnsupported;
+            if (!req.follow_redirects) return error.FollowRedirectsUnsupported;
+            return httpDispatch(req, alloc);
+        }
+
+        fn httpSession() ?Id {
+            if (inst.http_session) |s| return s;
+            const cfg = msg0(Id, objc.cls("NSURLSessionConfiguration"), "defaultSessionConfiguration");
+            const delegate = inst.http_delegate orelse blk: {
+                const d = objc.allocInit(objc.cls("ZiltHttpSessionDelegate"));
+                inst.http_delegate = d;
+                break :blk d;
+            };
+            const main_queue = msg0(Id, objc.cls("NSOperationQueue"), "mainQueue");
+            const session = objc.msgSend(*const fn (Id, Sel, Id, Id, Id) callconv(.c) Id)(
+                objc.cls("NSURLSession"),
+                objc.sel("sessionWithConfiguration:delegate:delegateQueue:"),
+                cfg,
+                delegate,
+                main_queue,
+            );
+            inst.http_session = session;
+            return session;
+        }
+
+        fn httpDispatch(req: system_api.HttpRequest, alloc: std.mem.Allocator) !system_api.Result {
+            const session = httpSession() orelse return error.HttpNotAvailable;
+
+            const url_str = objc.nsString(req.url.ptr, req.url.len);
+            const url = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                objc.cls("NSURL"),
+                objc.sel("URLWithString:"),
+                url_str,
+            );
+            if (@intFromPtr(url) == 0) return error.InvalidUrl;
+            const nsreq = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                objc.cls("NSMutableURLRequest"),
+                objc.sel("requestWithURL:"),
+                url,
+            );
+            if (@intFromPtr(nsreq) == 0) return error.HttpNotAvailable;
+
+            _ = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) void)(
+                nsreq,
+                objc.sel("setHTTPMethod:"),
+                objc.nsString(req.method.ptr, req.method.len),
+            );
+            // 资源超时（NSURLSession 的 timeoutInterval 覆盖整请求）
+            objc.msgSend(*const fn (Id, Sel, f64) callconv(.c) void)(
+                nsreq,
+                objc.sel("setTimeoutInterval:"),
+                @as(f64, @floatFromInt(req.timeout_ms)) / 1000.0,
+            );
+
+            const headers = try http_shared.parseHeaders(alloc, req.headers);
+            defer alloc.free(headers);
+            var body = try http_shared.buildBody(alloc, req);
+            defer body.deinit(alloc);
+
+            for (headers) |h| {
+                // multipart 的 Content-Type 覆盖用户头
+                if (body.content_type != null and std.ascii.eqlIgnoreCase(h.name, "content-type")) continue;
+                if (h.name.len == 0) continue;
+                if (std.mem.findAny(u8, h.name, "\r\n") != null) continue;
+                if (std.mem.findAny(u8, h.value, "\r\n") != null) continue;
+                objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                    nsreq,
+                    objc.sel("setValue:forHTTPHeaderField:"),
+                    objc.nsString(h.value.ptr, h.value.len),
+                    objc.nsString(h.name.ptr, h.name.len),
+                );
+            }
+            if (body.content_type) |ct| {
+                objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                    nsreq,
+                    objc.sel("setValue:forHTTPHeaderField:"),
+                    objc.nsString(ct.ptr, ct.len),
+                    objc.nsStringZ("Content-Type"),
+                );
+            }
+            if (body.data.len > 0) {
+                _ = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) void)(
+                    nsreq,
+                    objc.sel("setHTTPBody:"),
+                    objc.nsData(body.data.ptr, body.data.len),
+                );
+            }
+
+            const id = if (req.id != 0) req.id else blk: {
+                const v = inst.next_http_id_seq;
+                inst.next_http_id_seq += 1;
+                break :blk v;
+            };
+            const task = msg1(Id, session, "dataTaskWithRequest:", nsreq);
+            if (@intFromPtr(task) == 0) return error.HttpNotAvailable;
+
+            inst.http_ctxs.append(inst.alloc, .{
+                .task = task,
+                .id = id,
+                .stream = req.stream,
+            }) catch return error.OutOfMemory;
+            if (req.upload_progress) {
+                const total: u64 = body.data.len;
+                emitHttpProgress(id, 0, total);
+            }
+            _ = msg0(void, task, "resume");
+            return .{ .ok = true };
+        }
+
+        fn httpCtxFind(task: Id) ?*HttpCtx {
+            for (inst.http_ctxs.items) |*c| {
+                if (c.task == task) return c;
+            }
+            return null;
+        }
+
+        fn httpCtxTake(task: Id) ?HttpCtx {
+            for (inst.http_ctxs.items, 0..) |*c, i| {
+                if (c.task == task) return inst.http_ctxs.orderedRemove(i);
+            }
+            return null;
+        }
+
+        fn emitHttpProgress(id: i64, written: u64, total: u64) void {
+            const p = http_shared.progressPayload(inst.alloc, id, written, total) catch return;
+            defer inst.alloc.free(p);
+            emitEvent("httpUploadProgress", p);
+        }
+
+        fn emitHttpResponse(id: i64, status: u16, body: []const u8, err: ?[]const u8) void {
+            const p = http_shared.responsePayload(inst.alloc, id, status, body, err) catch return;
+            defer inst.alloc.free(p);
+            emitEvent("httpResponse", p);
+        }
+
+        /// `URLSession:dataTask:didReceiveData:`（主线程）
+        fn onHttpData(_: Id, _: Sel, _: Id, task: Id, data: Id) callconv(.c) void {
+            const ctx = httpCtxFind(task) orelse return;
+            const len: c_ulong = msg0(c_ulong, data, "length");
+            if (len == 0) return;
+            const bytes = msg0(?[*]const u8, data, "bytes") orelse return;
+            const chunk = bytes[0..@intCast(len)];
+            if (ctx.stream) {
+                const p = http_shared.chunkPayload(inst.alloc, ctx.id, ctx.seq, chunk) catch return;
+                defer inst.alloc.free(p);
+                ctx.seq += 1;
+                emitEvent("httpChunk", p);
+            } else {
+                ctx.buf.appendSlice(inst.alloc, chunk) catch {
+                    emitHttpResponse(ctx.id, 0, "", "OutOfMemory");
+                    _ = httpCtxTake(task);
+                    return;
+                };
+            }
+        }
+
+        /// `URLSession:task:didSendBodyData:totalBytesSent:totalBytesExpectedToSend:`（主线程）
+        fn onHttpProgress(_: Id, _: Sel, _: Id, task: Id, _: i64, sent: i64, expected: i64) callconv(.c) void {
+            const ctx = httpCtxFind(task) orelse return;
+            if (sent < 0) return;
+            emitHttpProgress(ctx.id, @intCast(sent), if (expected > 0) @intCast(expected) else @intCast(sent));
+        }
+
+        /// `URLSession:task:didCompleteWithError:`（主线程）
+        fn onHttpComplete(_: Id, _: Sel, _: Id, task: Id, err: Id) callconv(.c) void {
+            var ctx = httpCtxTake(task) orelse return;
+            defer ctx.buf.deinit(inst.alloc);
+
+            if (@intFromPtr(err) != 0) {
+                // ATS 拦截（NSURLErrorAppTransportSecurityRequiresSecureConnection = -1022）
+                // → 映射成可诊断的 CleartextNotAllowed（D-0.10-8）
+                const code: c_long = msg0(c_long, err, "code");
+                const name: []const u8 = if (code == -1022) "CleartextNotAllowed" else "HttpFailed";
+                emitHttpResponse(ctx.id, 0, "", name);
+                return;
+            }
+
+            var status: u16 = 0;
+            const resp = msg0(Id, task, "response");
+            if (@intFromPtr(resp) != 0) {
+                const code: c_long = msg0(c_long, resp, "statusCode");
+                if (code > 0 and code < 65536) status = @intCast(code);
+            }
+            if (ctx.stream) {
+                // 流式：body 已在 httpChunk 里发完，httpResponse 的 body 为空
+                emitHttpResponse(ctx.id, status, "", null);
+            } else {
+                emitHttpResponse(ctx.id, status, ctx.buf.items, null);
             }
         }
 

@@ -1,4 +1,4 @@
-//! v0.8.0：插件沙箱策略（DESIGN_v0.7.7-v0.8.md §3.1）。
+//! v0.8.0：插件沙箱策略（docs/ZILT.md §4.9）。
 //!
 //! 三档模式（`Config.plugin_sandbox`）：
 //!   - `off`  ：legacy 协作模式（仅 ACL，v0.7 行为）
@@ -49,7 +49,7 @@ pub const Requirement = enum {
 
 /// 实际生效的隔离手段（`sandboxMode` 的上报值）。
 pub const Kind = enum {
-    /// 仅 ACL（协作式边界，THREAT_MODEL R-8）
+    /// 仅 ACL（协作式边界，docs/ZILT.md §3.4 R-8）
     cooperative,
     /// Windows Job Object：内存上限 / 活动进程数 / 随宿主退出 kill
     job,

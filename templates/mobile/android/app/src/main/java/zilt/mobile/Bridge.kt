@@ -7,7 +7,24 @@ package zilt.mobile
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
+import android.security.NetworkSecurityPolicy
+import android.util.Base64
 import android.webkit.WebView
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.Buffer
+import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 object Bridge {
     init {
@@ -60,6 +77,17 @@ object Bridge {
 
     @JvmStatic
     external fun nativeOnBack()
+
+    // ---- v0.10.5：HTTP 结果回调（OkHttp 异步线程 → Zig → httpResponse/httpChunk/
+    //      httpUploadProgress 事件）----
+    @JvmStatic
+    external fun nativeOnHttpResponse(json: String)
+
+    @JvmStatic
+    external fun nativeOnHttpChunk(json: String)
+
+    @JvmStatic
+    external fun nativeOnHttpProgress(json: String)
 
     // ---- Zig 调用的 helper（全部经 main 线程）----
     @JvmStatic
@@ -117,4 +145,171 @@ object Bridge {
 
     @JvmStatic
     fun decrypt(value: String): String? = StoreCrypto.decrypt(value)
+
+    // ---- v0.10.5：HTTP（OkHttp 异步；Zig 侧已做 ACL / 明文预检 / 请求构造）----
+    //
+    // 选 OkHttp 而非 HttpURLConnection（D-0.10-9）：OkHttp 有 CertificatePinner 与
+    // 拦截器，需要 pinning 的应用可在原生层自行实现；Zilt 不抽象 pinning。
+    // `insecure_tls` 在 Zig 侧直接拒绝（InsecureTlsUnsupported）——移动端 TLS 信任链
+    // 归系统，绕过校验等于削弱平台安全策略。
+
+    private val baseHttp: OkHttpClient by lazy { OkHttpClient.Builder().build() }
+
+    /** v0.10.5：HTTP 冒烟探针 URL（CI 通过 intent extra 传入；未传则不跑探针，
+     *  生产构建不会因此发网络请求）。 */
+    @JvmStatic
+    fun httpProbeUrl(): String? = activity?.intent?.getStringExtra("ziltHttpProbeUrl")
+
+    /** 明文预检：平台是否允许该 host 走 cleartext（API 23+；minSdk 26）。
+     *  返回 String 而非 Boolean，避免 JNI 侧拆箱。 */
+    @JvmStatic
+    fun cleartextPermitted(host: String): String =
+        if (NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)) "true" else "false"
+
+    private fun httpError(id: Long, err: String): String =
+        JSONObject().put("id", id).put("status", 0).put("err", err).toString()
+
+    /** Zig → Kotlin：派发一次 HTTP 请求。返回 "ok" 表示已入队（结果走 nativeOnHttp*），
+     *  否则返回 "error:<原因>"（Zig 侧转成 HttpDispatchFailed）。 */
+    @JvmStatic
+    fun httpRequest(json: String): String {
+        val req = try {
+            JSONObject(json)
+        } catch (e: Exception) {
+            return "error:InvalidJson"
+        }
+        val id = req.optLong("id", 0L)
+        val url = req.optString("url", "")
+        if (url.isEmpty()) {
+            nativeOnHttpResponse(httpError(id, "InvalidUrl"))
+            return "error:InvalidUrl"
+        }
+        val method = req.optString("method", "GET").uppercase()
+        val timeoutMs = req.optLong("timeoutMs", 30_000L).coerceAtLeast(1L)
+        val follow = req.optBoolean("followRedirects", true)
+        val stream = req.optBoolean("stream", false)
+        val uploadProgress = req.optBoolean("uploadProgress", false)
+
+        val builder = Request.Builder().url(url)
+        val headers = req.optJSONArray("headers")
+        if (headers != null) {
+            for (i in 0 until headers.length()) {
+                val h = headers.getJSONObject(i)
+                val name = h.optString("name", "")
+                if (name.isEmpty()) continue
+                builder.addHeader(name, h.optString("value", ""))
+            }
+        }
+
+        val bodyB64 = if (req.isNull("bodyBase64")) "" else req.optString("bodyBase64", "")
+        val contentType = if (req.isNull("contentType")) "" else req.optString("contentType", "")
+        val media = if (contentType.isEmpty()) null else contentType.toMediaTypeOrNull()
+        val body: RequestBody? = when {
+            bodyB64.isNotEmpty() -> {
+                val bytes = Base64.decode(bodyB64, Base64.DEFAULT)
+                val base = bytes.toRequestBody(media)
+                if (uploadProgress) ProgressBody(base, id) else base
+            }
+            // 需要 body 的方法补空体，避免服务端 411
+            method == "POST" || method == "PUT" || method == "PATCH" ->
+                ByteArray(0).toRequestBody(media)
+            else -> null
+        }
+        builder.method(method, body)
+
+        val client = baseHttp.newBuilder()
+            .followRedirects(follow)
+            .followSslRedirects(follow)
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+
+        client.newCall(builder.build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                nativeOnHttpResponse(httpError(id, e.javaClass.simpleName))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { r ->
+                    val status = r.code
+                    try {
+                        if (stream) {
+                            // 流式：边读边发 httpChunk（base64），httpResponse 的 body 为空
+                            val source = r.body?.source()
+                            val buf = ByteArray(8 * 1024)
+                            var seq = 0L
+                            while (true) {
+                                val n = source?.read(buf) ?: -1
+                                if (n <= 0) break
+                                val b64 = Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)
+                                nativeOnHttpChunk(
+                                    JSONObject().put("id", id).put("seq", seq).put("data", b64).toString(),
+                                )
+                                seq++
+                            }
+                            nativeOnHttpResponse(
+                                JSONObject().put("id", id).put("status", status).toString(),
+                            )
+                        } else {
+                            val bytes = r.body?.bytes() ?: ByteArray(0)
+                            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                            nativeOnHttpResponse(
+                                JSONObject()
+                                    .put("id", id)
+                                    .put("status", status)
+                                    .put("bodyBase64", b64)
+                                    .toString(),
+                            )
+                        }
+                    } catch (e: Exception) {
+                        nativeOnHttpResponse(httpError(id, e.javaClass.simpleName))
+                    }
+                }
+            }
+        })
+        return "ok"
+    }
+
+    /** 上传进度：包一层计数 Sink，~10Hz 节流回调 nativeOnHttpProgress
+     *  （与 Windows WinHTTP 的节流粒度对齐；结束必发一帧 written == total）。 */
+    private class ProgressBody(
+        private val delegate: RequestBody,
+        private val id: Long,
+    ) : RequestBody() {
+        override fun contentType() = delegate.contentType()
+
+        override fun contentLength() = delegate.contentLength()
+
+        override fun writeTo(sink: BufferedSink) {
+            val total = contentLength()
+            var last = 0L
+            var written = 0L
+            val counting = object : ForwardingSink(sink) {
+                override fun write(source: Buffer, byteCount: Long) {
+                    super.write(source, byteCount)
+                    written += byteCount
+                    val now = System.currentTimeMillis()
+                    if (now - last >= 100) {
+                        last = now
+                        nativeOnHttpProgress(
+                            JSONObject()
+                                .put("id", id)
+                                .put("written", written)
+                                .put("total", if (total >= 0) total else written)
+                                .toString(),
+                        )
+                    }
+                }
+            }
+            val buffered = counting.buffer()
+            delegate.writeTo(buffered)
+            buffered.flush()
+            val finalTotal = if (total >= 0) total else written
+            nativeOnHttpProgress(
+                JSONObject().put("id", id).put("written", finalTotal).put("total", finalTotal).toString(),
+            )
+        }
+    }
 }
