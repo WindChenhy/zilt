@@ -170,8 +170,7 @@ jobs:
             # 打到宿主机；探针 URL 经 intent extra 传入（未传则应用不发请求）。
             rm -rf http-probe && mkdir -p http-probe
             printf 'zilt-http-probe-ok' > http-probe/ping.txt
-            python3 -m http.server 8099 --bind 127.0.0.1 --directory http-probe > http-probe.log 2>&1 &
-            probe_pid=$!
+            nohup python3 -m http.server 8099 --bind 127.0.0.1 --directory http-probe > http-probe.log 2>&1 &
             sleep 1
             curl -sf http://127.0.0.1:8099/ping.txt > /dev/null || (echo "::error::宿主 http probe server 没起来"; cat http-probe.log || true; exit 1)
             adb reverse tcp:8099 tcp:8099
@@ -181,7 +180,7 @@ jobs:
             adb logcat -d -s Zilt:I > android-run.log || true
             adb exec-out screencap -p > android-shot.png || true
             tail -120 android-run.log
-            kill "$probe_pid" 2>/dev/null || true
+            pkill -f "http.server 8099" 2>/dev/null || true
 
             # 深链（应用已在前台，走 onNewIntent）
             adb shell am start -a android.intent.action.VIEW -d "zilt://app/cold?from=ci" || true
