@@ -322,14 +322,24 @@ pub const macos_target_capabilities = [_]Capability{
     // completionHandler 是 block ABI，本项目不引入 block——脚本包一层后经
     // postMessage 回传 __zilt.macosEvalResult，再唤醒 completion。
     .webview_eval,
+    // v0.10.7：CSP / security.headers（NSHTTPURLResponse headerFields；资产与
+    // 自定义协议响应统一带）
+    .csp,
+    // v0.10.7：自定义协议（Config.protocols → setURLSchemeHandler:forURLScheme:）。
+    // 边界：WKURLSchemeTask 不暴露请求体 → body 恒 null（GET 语义；POST 不支持）
+    .custom_protocol,
+    // v0.10.7：无痕（WKWebsiteDataStore.nonPersistentDataStore；关闭即消失）
+    .incognito,
+    // v0.10.7：IPC 流式 channel（ctx.channelSend → __zilt.channel；冒烟 chOk）
+    .ipc_stream,
 };
 
 // ---- macOS 刻意不登记项（v0.10.4 审计结论；避免「清单有、实现无」的反向漂移） ----
 //
 // * `.window_material`：macOS 走 `config.vibrancy`（NSVisualEffectView，sidebar/hud/window），
 //   与 Windows 的 `window_material`（Mica/Acrylic）不是同一能力枚举；不混用。
-// * 仍不登记：`.autostart` / `.ipc_stream` / `.binary_ipc` / `.cdp` / `.child_webview` /
-//   `.data_partition` / `.incognito` / `.custom_protocol` / `.csp` / `.mcp` / `.webdriver` /
+// * 仍不登记：`.autostart` / `.binary_ipc` / `.cdp` / `.child_webview` /
+//   `.data_partition` / `.mcp` / `.webdriver` /
 //   `.real_scheme` / `.background_throttling` / `.profile_settings` / `.window_mask` /
 //   `.hide_on_focus_lost` / `.window_key_bindings` / `.resize_dragging` / `.prevent_overflow` /
 //   `.tray_attach_window` / `.per_window_proxy`：backend.zig 无对应实现（system_fn 接
@@ -340,7 +350,8 @@ pub const macos_target_capabilities = [_]Capability{
 //   FsStreamNotAvailable（不做假实现）。
 //   v0.10.4 起 `.capability_acl` / `.fs_scopes` 已实装并登记（见上方清单）；
 //   v0.10.5 起 `.http` 已实装；v0.10.6 起 `.sql` / `.screenshot` / `.find_in_page` /
-//   `.fs_watch` / `.websocket` 已实装；v0.10.7 起 `.webview_eval` 已实装。
+//   `.fs_watch` / `.websocket` 已实装；v0.10.7 起 `.webview_eval` / `.csp` /
+//   `.custom_protocol` / `.incognito` / `.ipc_stream` 已实装。
 //
 // 部分覆盖但**已登记**的项（登记口径 = 能力可用，差异由文档/降级错误承担）：
 // * `.clipboard`：仅文本面（clipboard_write_fn/read_fn）；多格式
@@ -510,6 +521,8 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
         .sql,             .screenshot,     .find_in_page,  .fs_watch,      .websocket,
         // v0.10.7：window.zilt.eval（eval_async_fn + postMessage 回包）
         .webview_eval,
+        // v0.10.7：CSP / 自定义协议 / 无痕 / IPC channel
+        .csp,             .custom_protocol, .incognito, .ipc_stream,
     };
     for (must_have) |cap| {
         if (!check.contains(&macos_target_capabilities, cap)) {
@@ -522,12 +535,10 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
     // cursor_position/shell/acl/fs/http；其余降级为 SystemNotAvailable / NotAvailable），
     // 登记即为反向漂移。新增实装时同步从本列表移除并登记到清单。
     const must_not_have = [_]Capability{
-        .autostart,           .ipc_stream,         .binary_ipc,         .cdp,
-        .child_webview,       .data_partition,     .incognito,          .custom_protocol,
-        .csp,                 .mcp,                .webdriver,          .real_scheme,
+        .autostart,           .binary_ipc,         .cdp,                .child_webview,
+        .data_partition,      .mcp,                .webdriver,          .real_scheme,
         .background_throttling, .profile_settings, .window_mask,       .hide_on_focus_lost,
-        .window_mask,
-        .hide_on_focus_lost,  .window_key_bindings, .resize_dragging,   .prevent_overflow,
+        .window_key_bindings, .resize_dragging,    .prevent_overflow,
         .tray_attach_window,  .per_window_proxy,   .window_material,    .taskbar,
         .pe_resources,        .authenticode,       .msix,
     };

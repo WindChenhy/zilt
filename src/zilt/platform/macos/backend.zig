@@ -14,6 +14,7 @@ const sys = @import("../../sys.zig");
 const ipc = @import("../../ipc.zig");
 const webview = @import("../../webview.zig");
 const asset_routes = @import("../../asset_routes.zig");
+const protocol = @import("../../protocol.zig");
 const inflate = @import("../../inflate.zig");
 const builtin_cmds = @import("../../builtin.zig");
 const Config = @import("../../config.zig").Config;
@@ -56,15 +57,34 @@ const scheme_host = "app";
 /// 冒烟探针：页面加载完成后注入，验证 runtime 注入 + JS→Zig 传输。
 const probe_js =
     \\(async () => {
-    \\  let greet = null, err = null, eval2 = null, evalErr = null;
+    \\  let greet = null, err = null, eval2 = null, evalErr = null, protoOk = false, protoErr = null;
     \\  try { greet = await window.zilt.invoke("greet", { name: "macos" }); }
     \\  catch (e) { err = String(e); }
     \\  try { eval2 = await window.zilt.eval("1+1"); }
     \\  catch (e) { evalErr = String(e); }
+    \\  try {
+    \\    const r = await fetch("json://probe");
+    \\    const t = await r.text();
+    \\    protoOk = r.status === 201 && t.indexOf('"proto":true') >= 0;
+    \\  } catch (e) { protoErr = String(e); }
+    \\  let chOk = false, chN = 0;
+    \\  try {
+    \\    await Promise.race([
+    \\      new Promise(function(resolve) {
+    \\        const ch = window.zilt.channel.create({
+    \\          onmessage: function() { chN++; },
+    \\          onclose: function(e) { chOk = (e == null) && chN === 3; resolve(true); },
+    \\        });
+    \\        window.zilt.invoke("streamDemo", { id: ch.id, count: 3 }).catch(function() { resolve(false); });
+    \\      }),
+    \\      new Promise(function(resolve) { setTimeout(function() { resolve(false); }, 2000); }),
+    \\    ]);
+    \\  } catch (e) { chOk = false; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.macosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
-    \\             err: err, eval2: eval2, evalErr: evalErr, title: document.title, href: location.href}});
+    \\             err: err, eval2: eval2, evalErr: evalErr, protoOk: protoOk, protoErr: protoErr,
+    \\             chOk: chOk, title: document.title, href: location.href}});
     \\})();
 ;
 
@@ -1879,7 +1899,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn createWebView(self: *Self) !void {
-            self.webview = try self.makeWebView(config.width, config.height);
+            self.webview = try self.makeWebView(config.width, config.height, false);
             _ = msg1(void, self.window, "setContentView:", self.webview);
             log.print("[macos] webview created", .{});
             try self.loadUrlIn(self.webview, null);
@@ -1887,8 +1907,13 @@ fn Backend(comptime config: Config) type {
         }
 
         /// 为一个 NSWindow 建 WKWebView：配置 + runtime 注入 + 消息/导航 delegate + scheme handler
-        fn makeWebView(_: *Self, width: u32, height: u32) !Id {
+        fn makeWebView(self: *Self, width: u32, height: u32, incognito: bool) !Id {
             const cfg = objc.allocInit(objc.cls("WKWebViewConfiguration"));
+            // v0.10.7：无痕（cookie/localStorage/缓存不落盘；关闭即消失）
+            if (incognito) {
+                const store = msg0(Id, objc.cls("WKWebsiteDataStore"), "nonPersistentDataStore");
+                _ = msg1(void, cfg, "setWebsiteDataStore:", store);
+            }
             const ucc = objc.allocInit(objc.cls("WKUserContentController"));
             _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
                 ucc,
@@ -1912,6 +1937,20 @@ fn Backend(comptime config: Config) type {
                 msg0(Id, objc.cls("ZiltSchemeHandler"), "new"),
                 objc.nsStringZ(scheme),
             );
+            // v0.10.7：应用自定义协议（`<name>://…`）。scheme 必须在建 WebView 前注册。
+            for (config.protocols) |p| {
+                if (std.mem.eql(u8, p.name, scheme)) continue;
+                const name_z = self.alloc.allocSentinel(u8, p.name.len, 0) catch continue;
+                defer self.alloc.free(name_z);
+                @memcpy(name_z[0..p.name.len], p.name);
+                _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                    cfg,
+                    objc.sel("setURLSchemeHandler:forURLScheme:"),
+                    msg0(Id, objc.cls("ZiltSchemeHandler"), "new"),
+                    objc.nsStringZ(name_z.ptr),
+                );
+                log.print("[proto] scheme '{s}' registered", .{p.name});
+            }
             const sub_cls = objc.cls("ZiltWebView");
             const wv_cls = if (@intFromPtr(sub_cls) != 0) sub_cls else objc.cls("WKWebView");
             const wv_raw = msg0(Id, wv_cls, "alloc");
@@ -1955,28 +1994,105 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // 资产服务（WKURLSchemeHandler）
         // ------------------------------------------------------------------
+        const HeaderKV = struct { name: []const u8, value: []const u8 };
+
         fn serveTask(self: *Self, task: Id) void {
             const req = msg0(Id, task, "request");
             const url = msg0(Id, req, "URL");
             const abs = msg0(Id, url, "absoluteString");
             const cstr = objc.msgSend(*const fn (Id, Sel) callconv(.c) [*:0]const u8)(abs, objc.sel("UTF8String"));
             const raw_url = std.mem.span(cstr);
+
+            // v0.10.7：`zilt://` 走资产；其余 scheme 走 Config.protocols（真 scheme 式）
+            const sep = std.mem.indexOf(u8, raw_url, "://") orelse {
+                self.respondFull(task, url, 400, "text/plain; charset=utf-8", "bad uri", &.{});
+                return;
+            };
+            const raw_scheme = raw_url[0..sep];
+            if (!std.mem.eql(u8, raw_scheme, scheme)) {
+                self.serveProtocol(task, req, url, raw_url, sep);
+                return;
+            }
+
             const raw_path = asset_routes.pathFromCustomScheme(raw_url, scheme) orelse "/index.html";
             const path = asset_routes.decodePath(self.alloc, raw_path) catch {
-                self.respond(task, url, "text/plain; charset=utf-8", "bad request path");
+                self.respondFull(task, url, 400, "text/plain; charset=utf-8", "bad request path", &.{});
                 return;
             };
             defer self.alloc.free(path);
+
+            var headers: std.ArrayListUnmanaged(HeaderKV) = .empty;
+            defer headers.deinit(self.alloc);
+            if (config.security.csp) |csp| {
+                headers.append(self.alloc, .{ .name = "Content-Security-Policy", .value = csp }) catch {};
+            }
+            for (config.security.headers) |h| {
+                headers.append(self.alloc, .{ .name = h.name, .value = h.value }) catch {};
+            }
 
             if (self.findAsset(path)) |body| {
                 log.print("[assets] {s} -> 200 ({s}) {d} bytes", .{
                     path, asset_routes.contentTypeOf(path), body.len,
                 });
-                self.respond(task, url, asset_routes.contentTypeOf(path), body);
+                self.respondFull(task, url, 200, asset_routes.contentTypeOf(path), body, headers.items);
             } else {
                 log.print("[assets] {s} -> 404", .{path});
-                self.respond(task, url, "text/plain; charset=utf-8", "not found");
+                self.respondFull(task, url, 404, "text/plain; charset=utf-8", "not found", headers.items);
             }
+        }
+
+        /// 自定义协议：`<name>://<path>?<query>`。WKURLSchemeTask 不暴露请求体，
+        /// 因此 body 恒 null（GET 语义；POST 的自定义协议在 macOS 上不支持——如实标注）。
+        fn serveProtocol(self: *Self, task: Id, req: Id, url: Id, raw_url: []const u8, sep: usize) void {
+            const name = raw_url[0..sep];
+            const p = protocol.find(config.protocols, name) orelse {
+                log.print("[proto] '{s}' 未注册 <- {s}", .{ name, raw_url });
+                self.respondFull(task, url, 404, "text/plain; charset=utf-8", "unknown protocol", &.{});
+                return;
+            };
+
+            var rest: []const u8 = raw_url[sep + 3 ..];
+            if (rest.len > 0 and rest[0] == '/') rest = rest[1..];
+            var path: []const u8 = rest;
+            var query: []const u8 = "";
+            if (std.mem.indexOfScalar(u8, rest, '?')) |q| {
+                path = rest[0..q];
+                query = rest[q + 1 ..];
+            }
+
+            const method_ptr = msg0(?[*:0]const u8, req, "HTTPMethod");
+            const method: []const u8 = if (method_ptr) |m| std.mem.span(m) else "GET";
+            const ua_ptr = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) ?[*:0]const u8)(
+                req,
+                objc.sel("valueForHTTPHeaderField:"),
+                objc.nsStringZ("User-Agent"),
+            );
+            const ua: ?[]const u8 = if (ua_ptr) |u| std.mem.span(u) else null;
+
+            const resp = p.handle(.{
+                .name = name,
+                .path = path,
+                .query = query,
+                .method = method,
+                .user_agent = ua,
+                .body = null,
+                .url = raw_url,
+            }, self.alloc) catch {
+                log.print("[proto] '{s}' handler failed", .{name});
+                self.respondFull(task, url, 500, "text/plain; charset=utf-8", "protocol handler error", &.{});
+                return;
+            };
+            defer if (resp.owned) self.alloc.free(resp.body);
+
+            var headers: std.ArrayListUnmanaged(HeaderKV) = .empty;
+            defer headers.deinit(self.alloc);
+            for (resp.headers) |h| {
+                headers.append(self.alloc, .{ .name = h.name, .value = h.value }) catch {};
+            }
+            log.print("[proto] {s} {s} -> {d} ({s}) {d} bytes", .{
+                method, raw_url, resp.status, resp.content_type, resp.body.len,
+            });
+            self.respondFull(task, url, resp.status, resp.content_type, resp.body, headers.items);
         }
 
         fn findAsset(self: *Self, path: []const u8) ?[]const u8 {
@@ -2010,20 +2126,45 @@ fn Backend(comptime config: Config) type {
             return raw;
         }
 
-        fn respond(self: *Self, task: Id, url: Id, content_type: []const u8, body: []const u8) void {
-            _ = self;
-            const resp_raw = msg0(Id, objc.cls("NSURLResponse"), "alloc");
-            const resp = objc.msgSend(*const fn (Id, Sel, Id, Id, c_long, ?Id) callconv(.c) Id)(
+        fn respondFull(self: *Self, task: Id, url: Id, status: u16, content_type: []const u8, body: []const u8, extra: []const HeaderKV) void {
+            // v0.10.7：改用 NSHTTPURLResponse，CSP/security.headers 与自定义协议响应头
+            // 才有地方落（NSURLResponse 不支持 headerFields）。
+            const dict = msg0(Id, objc.cls("NSMutableDictionary"), "new");
+            defer msg0(void, dict, "release");
+            self.dictSet(dict, "Content-Type", content_type);
+            var lenbuf: [24]u8 = undefined;
+            const len = std.fmt.bufPrint(&lenbuf, "{d}", .{body.len}) catch "0";
+            self.dictSet(dict, "Content-Length", len);
+            for (extra) |h| self.dictSet(dict, h.name, h.value);
+
+            const resp_raw = msg0(Id, objc.cls("NSHTTPURLResponse"), "alloc");
+            const resp = objc.msgSend(*const fn (Id, Sel, Id, c_long, Id, Id) callconv(.c) Id)(
                 resp_raw,
-                objc.sel("initWithURL:MIMEType:expectedContentLength:textEncodingName:"),
+                objc.sel("initWithURL:statusCode:HTTPVersion:headerFields:"),
                 url,
-                objc.nsString(content_type.ptr, content_type.len),
-                @as(c_long, @intCast(body.len)),
-                @as(?Id, null),
+                @as(c_long, @intCast(status)),
+                objc.nsStringZ("HTTP/1.1"),
+                dict,
             );
+            if (@intFromPtr(resp) == 0) {
+                // NSHTTPURLResponse 初始化失败（极端 OOM）：结束任务，避免 scheme task 悬挂
+                msg0(void, task, "didFinish");
+                return;
+            }
             _ = msg1(void, task, "didReceiveResponse:", resp);
-            _ = msg1(void, task, "didReceiveData:", objc.nsData(body.ptr, body.len));
+            if (body.len > 0) _ = msg1(void, task, "didReceiveData:", objc.nsData(body.ptr, body.len));
             msg0(void, task, "didFinish");
+            _ = msg0(void, resp, "release");
+        }
+
+        fn dictSet(self: *Self, dict: Id, name: []const u8, value: []const u8) void {
+            _ = self;
+            _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                dict,
+                objc.sel("setObject:forKey:"),
+                objc.nsString(value.ptr, value.len),
+                objc.nsString(name.ptr, name.len),
+            );
         }
 
         // ------------------------------------------------------------------
@@ -2067,7 +2208,9 @@ fn Backend(comptime config: Config) type {
                         self.ipc_seen = true;
                         // 真实往返断言：greet 的返回必须回到页面（Zig→JS deliver → Promise）
                         self.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, macos!") != null and
-                            std.mem.indexOf(u8, ev.payload_json, "\"eval2\":2") != null;
+                            std.mem.indexOf(u8, ev.payload_json, "\"eval2\":2") != null and
+                            std.mem.indexOf(u8, ev.payload_json, "\"protoOk\":true") != null and
+                            std.mem.indexOf(u8, ev.payload_json, "\"chOk\":true") != null;
                         log.print("[macos] ipc roundtrip greet={s} {s}", .{
                             boolStr(self.ipc_ok), ev.payload_json,
                         });
@@ -3263,7 +3406,7 @@ fn Backend(comptime config: Config) type {
                 return null;
             }
             const win = self.newNSWindow(opts.title, opts.width, opts.height, opts.resizable) catch return null;
-            const wv = self.makeWebView(opts.width, opts.height) catch return null;
+            const wv = self.makeWebView(opts.width, opts.height, opts.incognito) catch return null;
             _ = msg1(void, wv, "setAccessibilityLabel:", objc.nsString(opts.title.ptr, opts.title.len));
             _ = msg1(void, win, "setContentView:", wv);
             self.loadUrlIn(wv, opts.url) catch {};

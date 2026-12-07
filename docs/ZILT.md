@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （71 项 × 5 平台；Windows 63 / macOS 37 / Linux 54 / iOS 19 / Android 19）。
+> （71 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 19 / Android 19）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -130,10 +130,10 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | `screenshot` 截图 | ✅ | ✅ | ✅ | — | — |
 | `cdp` Chrome DevTools 协议 | ✅ | — | — | — | — |
 | `find_in_page` 页内查找 | ✅ | ✅ | ✅ | — | — |
-| `custom_protocol` 自定义协议 | ✅ | — | ✅ | — | — |
-| `csp` 内容安全策略 | ✅ | — | ✅ | — | — |
+| `custom_protocol` 自定义协议 | ✅ | ✅ | ✅ | — | — |
+| `csp` 内容安全策略 | ✅ | ✅ | ✅ | — | — |
 | `real_scheme` 真实 scheme 资产 | ✅ | — | ✅ | — | — |
-| `incognito` 无痕 | ✅ | — | ✅ | — | — |
+| `incognito` 无痕 | ✅ | ✅ | ✅ | — | — |
 | `background_throttling` 后台节流设置 | ✅ | — | — | — | — |
 | `profile_settings` 配置档设置 | ✅ | — | — | — | — |
 | `per_window_proxy` 每窗代理 | ✅ | — | ✅ | — | — |
@@ -145,7 +145,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 |---|:-:|:-:|:-:|:-:|:-:|
 | `ipc_events` IPC/事件 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `asset_server` 资产服务 | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `ipc_stream` 流式 channel | ✅ | — | ✅ | — | — |
+| `ipc_stream` 流式 channel | ✅ | ✅ | ✅ | — | — |
 | `binary_ipc` 二进制 IPC（SharedBuffer） | ✅ | — | — | — | — |
 
 > Linux/iOS/Android 无 SharedBuffer 语义，二进制通道走 evaluate（base64）路径。
@@ -656,11 +656,17 @@ zilt plugin test my-plugin       # 跑 zilt-plugin.test.json；失败 exit 1
   `src/zilt/sqlite_ffi.zig`）、`screenshot`（`webview.cdp('Page.captureScreenshot')` 子集，走 AppKit
   `cacheDisplayInRect:toBitmapImageRep:` + `representationUsingType:properties:`——**无 block 回调**）、
   `find_in_page`（runtime JS 的 `window.find`，引擎侧实现，无后端分支）。
+- **v0.10.7 补齐**：`webview_eval`（脚本包一层经 `postMessage` 回包，绕开 block ABI）、
+  `csp`/security.headers（`NSHTTPURLResponse` headerFields，资产与自定义协议响应统一带）、
+  `custom_protocol`（`Config.protocols` → `setURLSchemeHandler:forURLScheme:`；WKURLSchemeTask
+  不暴露请求体，body 恒 null，POST 不支持）、`incognito`（`nonPersistentDataStore`）、
+  `ipc_stream`（`ctx.channelSend` → `__zilt.channel`，冒烟 `chOk` 断言）；以及窗口命令
+  从 15/42 提升到 35/42（7 项无 AppKit 等价，明确返回 false）。
 - **仍不登记**（无实现证据，降级 `SystemNotAvailable`）：`window_material`（走 `config.vibrancy`，
   不是同一枚举）、`cdp`（除前述截图子集）、`child_webview`/`data_partition`/
-  `incognito`/`custom_protocol`/`csp`/`mcp`/`webdriver`/`real_scheme`/`background_throttling`/
+  `mcp`/`webdriver`/`real_scheme`/`background_throttling`/
   `profile_settings`/`window_mask`/`hide_on_focus_lost`/`window_key_bindings`/`resize_dragging`/
-  `prevent_overflow`/`tray_attach_window`/`per_window_proxy`/`autostart`/`ipc_stream`/`binary_ipc`。
+  `prevent_overflow`/`tray_attach_window`/`per_window_proxy`/`autostart`/`binary_ipc`。
   `fs_watch` 用 kqueue + 目录 diff（不产生 `renamed_*`）；`websocket` 用
   `std.http.Client` 的 TLS 流 + `ws.zig` 协议层（`src/zilt/ws_std.zig`，reader/writer 双线程 +
   发送队列，`insecure_tls` 不支持、无分片/压缩）。
