@@ -425,6 +425,8 @@ test "fs_watch(macos): diff 产出 added/modified/removed" {
     try testing.expectEqual(@as(usize, 2), out.items.len);
 
     // 第二次：a 改 mtime、b 消失、c 新增
+    // clearRetainingCapacity 只清长度不释放元素，先逐条 free 再复用容量。
+    for (out.items) |s| testing.allocator.free(s);
     out.clearRetainingCapacity();
     var second = [_]ScanEntry{ scan("a.txt", 101, 10), scan("c.txt", 300, 30) };
     try testDiff(&snap, testing.allocator, "", &second, &out);
@@ -441,6 +443,7 @@ test "fs_watch(macos): diff 产出 added/modified/removed" {
     try testing.expect(has_mod and has_added and has_removed);
 
     // 子目录条目不参与父目录的删除判定
+    for (out.items) |s| testing.allocator.free(s);
     out.clearRetainingCapacity();
     var third = [_]ScanEntry{scan("sub/x.txt", 400, 40)};
     try testDiff(&snap, testing.allocator, "sub", &third, &out);
