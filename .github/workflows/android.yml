@@ -180,7 +180,7 @@ jobs:
             adb logcat -d -s Zilt:I > android-run.log || true
             adb exec-out screencap -p > android-shot.png || true
             tail -120 android-run.log
-            pkill -f "http.server 8099" 2>/dev/null || true
+            pkill -f "[h]ttp.server 8099" 2>/dev/null || true
 
             # 深链（应用已在前台，走 onNewIntent）
             adb shell am start -a android.intent.action.VIEW -d "zilt://app/cold?from=ci" || true
