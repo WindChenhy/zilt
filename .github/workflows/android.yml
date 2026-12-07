@@ -211,7 +211,7 @@ jobs:
             grep -qF "[mobile-plugins] rejected broken: UnknownField" android-run.log
             grep -qF "[android] mobilePlugins count=1" android-run.log
             grep -qF "[android] plugin catalog rawLen=1 parseErr=null" android-run.log
-            grep -qF '"pong":true' android-run.log
+            grep -qF 'pong\":true' android-run.log
             grep -qF "deeplink zilt://app/cold?from=ci" android-deeplink.log || echo "::warning::深链 onNewIntent 未在 logcat 命中（待人工复核）"
             echo "Android 启动链 + IPC + store + 系统集成断言通过"
 
