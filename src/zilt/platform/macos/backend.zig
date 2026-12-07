@@ -63,9 +63,25 @@ const probe_js =
     \\  try { eval2 = await window.zilt.eval("1+1"); }
     \\  catch (e) { evalErr = String(e); }
     \\  try {
-    \\    const r = await fetch("json://probe");
-    \\    const t = await r.text();
-    \\    protoOk = r.status === 201 && t.indexOf('"proto":true') >= 0;
+    \\    // WKWebView 不允许页面 fetch 跨自定义 scheme（实测 TypeError: Load failed），
+    \\    // 改用 iframe 导航；状态码/内容类型由 Zig 侧 [proto] 日志断言。
+    \\    await new Promise(function(resolve) {
+    \\      const f = document.createElement("iframe");
+    \\      f.style.display = "none";
+    \\      let done = false;
+    \\      const finish = function(ok) {
+    \\        if (done) return;
+    \\        done = true;
+    \\        protoOk = ok;
+    \\        if (f.parentNode) f.parentNode.removeChild(f);
+    \\        resolve();
+    \\      };
+    \\      f.onload = function() { finish(true); };
+    \\      f.onerror = function() { finish(false); };
+    \\      f.src = "json://probe";
+    \\      document.body.appendChild(f);
+    \\      setTimeout(function() { finish(false); }, 1500);
+    \\    });
     \\  } catch (e) { protoErr = String(e); }
     \\  let chOk = false, chN = 0;
     \\  try {

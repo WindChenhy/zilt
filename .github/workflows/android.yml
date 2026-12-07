@@ -185,8 +185,11 @@ jobs:
             python3 -m http.server 8099 --bind 127.0.0.1 --directory http-probe > http-probe.log 2>&1 &
             probe_pid=$!
             sleep 1
-            curl -sf http://127.0.0.1:8099/ping.txt > /dev/null || {
-              echo "::error::宿主 http probe server 没起来"; cat http-probe.log || true; exit 1; }
+            if ! curl -sf http://127.0.0.1:8099/ping.txt > /dev/null; then
+              echo "::error::宿主 http probe server 没起来"
+              cat http-probe.log || true
+              exit 1
+            fi
             adb reverse tcp:8099 tcp:8099
             adb logcat -c
             adb shell am start -n app.ziltdemo/zilt.mobile.MainActivity \

@@ -163,7 +163,11 @@ jobs:
           grep -q "\[macos\] page loaded" smoke.log
           grep -q "\[macos\] ipc roundtrip greet=true" smoke.log
           grep -qF "[macos] window ops ok=true" smoke.log
+          grep -qF "[macos] window cmds ok=true" smoke.log
           grep -qF "[macos] window spawn ok=true" smoke.log
+          # v0.10.7：自定义协议（iframe 导航；状态码由 Zig 侧日志断言）
+          grep -qF "[proto] scheme 'json' registered" smoke.log
+          grep -qF "[proto] GET json://probe -> 201" smoke.log
           grep -qF "[macos] appearance ok=true" smoke.log
           grep -qF "[macos] window events ok=true" smoke.log
           grep -qF "[macos] theme ok=true" smoke.log
