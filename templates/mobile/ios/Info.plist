@@ -54,6 +54,9 @@
 	<string>__APP_NAME__ 需要使用麦克风。</string>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>__APP_NAME__ 需要访问文稿以导入文件。</string>
+	<!-- v0.10.7：定位（mobile.location；仅前台单次定位） -->
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>__APP_NAME__ 需要获取当前位置。</string>
 	<!-- v0.9.4：深链 scheme（`xcrun simctl openurl booted "zilt://app/…"`） -->
 	<key>CFBundleURLTypes</key>
 	<array>

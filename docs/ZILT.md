@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （71 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 19 / Android 19）。
+> （72 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 20 / Android 20）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -205,7 +205,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 > macOS 有 `headless` 但无独立 `mcp`：MCP 面经 headless 复用同一实现，单独不登记。
 > 移动端不做应用内更新（走 App Store / Play），也不做 headless/MCP/server。
 
-### 2.7 移动端专属（7）
+### 2.7 移动端专属（8）
 
 | 能力 | iOS | Android |
 |---|:-:|:-:|
@@ -216,6 +216,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `orientation` 方向 | ✅ | ✅ |
 | `mobile_lifecycle` 生命周期 | ✅ | ✅ |
 | `picker` 文档/照片选择 | ✅ | ✅ |
+| `geolocation` 单次定位 | ✅ | ✅ |
 
 ### 2.8 已登记但子能力受限
 
@@ -228,6 +229,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.clipboard`（移动端） | 仅 `text`；图片/HTML/文件多格式未接线 | — |
 | `.mobile_plugins`（移动端） | **无进程隔离**（与页面同一 JS 上下文，不宣称沙箱）；只支持内置/预置插件，不支持运行时安装；entry 必须是自包含单文件（Blob URL 下相对 import 不可解析）；启动时全量载入内存，单插件源码 ≤512 KiB；插件能力 = `window.zilt.*` 面，无桌面那种反向 RPC 宿主代理 | 重计算/语言无关需求走后续 WASM 宿主评估（§6.9 方案 A） |
 | `.picker`（移动端） | 异步；`kind` 仅 `image` 或文档；**无保存对话框、无文件夹选择**；单飞（并发第二个 `PickInProgress`） | — |
+| `.geolocation`（移动端） | 仅**前台单次**（`requestLocation`）；无后台/持续定位；权限拒绝返回 `PermissionDenied`，超时 15s；并发第二个返回 `LocationInProgress` | Android `requestPermission('location')`；iOS 首次调用弹系统授权 |
 | `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick`（见 §6.5） |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |

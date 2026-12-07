@@ -78,6 +78,10 @@ object Bridge {
     @JvmStatic
     external fun nativeOnBack()
 
+    // v0.10.7：定位结果（LocationManager 回调 → Zig → mobileLocation 事件）
+    @JvmStatic
+    external fun nativeOnLocationResult(json: String)
+
     // ---- v0.10.5：HTTP 结果回调（OkHttp 异步线程 → Zig → httpResponse/httpChunk/
     //      httpUploadProgress 事件）----
     @JvmStatic
@@ -108,6 +112,12 @@ object Bridge {
     @JvmStatic
     fun presentPicker(requestId: String, kind: String, multiple: Boolean) {
         activity?.presentPicker(requestId, kind, multiple)
+    }
+
+    // v0.10.7：单次定位（结果走 nativeOnLocationResult）
+    @JvmStatic
+    fun requestLocation(requestId: String) {
+        activity?.requestLocation(requestId)
     }
 
     @JvmStatic

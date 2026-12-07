@@ -26,6 +26,7 @@ targets:
       - framework: CoreFoundation.framework
       - framework: CoreGraphics.framework
       - framework: Security.framework
+      - framework: CoreLocation.framework
     # libzilt.a 由 `zig build mobile-ios-lib` 产出，链接时按目标 ABI 选择：
     #   ios-arm64 / ios-sim-arm64 / ios-sim-x64
     preBuildScripts:

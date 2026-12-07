@@ -19,12 +19,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -80,6 +85,12 @@ class MainActivity : ComponentActivity() {
     // 权限请求状态
     private var pendingPermissionKind: String? = null
 
+    // v0.10.7：定位状态
+    private var pendingLocationId: String? = null
+    private var locationListener: LocationListener? = null
+    private var locationTimeout: Runnable? = null
+    private val locationHandler = Handler(Looper.getMainLooper())
+
     private val pickDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         finishPick(listOfNotNull(uri))
     }
@@ -98,6 +109,14 @@ class MainActivity : ComponentActivity() {
         val kind = pendingPermissionKind
         pendingPermissionKind = null
         if (kind != null) Bridge.nativeOnPermissionResult(kind, granted)
+        if (kind == "location") {
+            val rid = pendingLocationId
+            pendingLocationId = null
+            if (rid != null) {
+                if (granted) startLocation(rid)
+                else Bridge.nativeOnLocationResult(locationError(rid, "PermissionDenied"))
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -556,6 +575,113 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // v0.10.7：单次定位（权限 → LocationManager → nativeOnLocationResult）
+    fun requestLocation(requestId: String) {
+        runOnUiThread {
+            val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (fine || coarse) {
+                startLocation(requestId)
+                return@runOnUiThread
+            }
+            if (pendingLocationId != null) {
+                Bridge.nativeOnLocationResult(locationError(requestId, "LocationInProgress"))
+                return@runOnUiThread
+            }
+            pendingLocationId = requestId
+            pendingPermissionKind = "location"
+            try {
+                requestPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+            } catch (e: Exception) {
+                pendingPermissionKind = null
+                pendingLocationId = null
+                Bridge.nativeOnLocationResult(locationError(requestId, "PermissionRequestFailed"))
+            }
+        }
+    }
+
+    private fun startLocation(requestId: String) {
+        if (locationListener != null) {
+            Bridge.nativeOnLocationResult(locationError(requestId, "LocationInProgress"))
+            return
+        }
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (lm == null) {
+            Bridge.nativeOnLocationResult(locationError(requestId, "LocationUnavailable"))
+            return
+        }
+        var delivered = false
+        fun stop() {
+            locationTimeout?.let { locationHandler.removeCallbacks(it) }
+            locationTimeout = null
+            locationListener?.let { l ->
+                try {
+                    lm.removeUpdates(l)
+                } catch (_: Exception) {
+                }
+            }
+            locationListener = null
+        }
+        fun finish(json: String) {
+            if (delivered) return
+            delivered = true
+            stop()
+            Bridge.nativeOnLocationResult(json)
+        }
+        val last = try {
+            lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        } catch (_: SecurityException) {
+            null
+        }
+        if (last != null) {
+            finish(locationJson(requestId, last))
+            return
+        }
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                finish(locationJson(requestId, location))
+            }
+
+            override fun onProviderDisabled(provider: String) {
+                finish(locationError(requestId, "ProviderDisabled"))
+            }
+
+            override fun onProviderEnabled(provider: String) {}
+
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+        }
+        locationListener = listener
+        try {
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, listener, Looper.getMainLooper())
+        } catch (e: Exception) {
+            finish(locationError(requestId, "LocationUnavailable"))
+            return
+        }
+        val timeout = Runnable { finish(locationError(requestId, "Timeout")) }
+        locationTimeout = timeout
+        locationHandler.postDelayed(timeout, 15_000L)
+    }
+
+    private fun locationJson(rid: String, loc: Location): String = JSONObject()
+        .put("ok", true)
+        .put("requestId", rid)
+        .put("latitude", loc.latitude)
+        .put("longitude", loc.longitude)
+        .put("accuracy", loc.accuracy.toDouble())
+        .put("altitude", loc.altitude.toDouble())
+        .put("heading", loc.bearing.toDouble())
+        .put("speed", loc.speed.toDouble())
+        .put("timestamp", loc.time)
+        .toString()
+
+    private fun locationError(rid: String, err: String): String = JSONObject()
+        .put("ok", false)
+        .put("requestId", rid)
+        .put("error", err)
+        .toString()
+
     fun permissionStatus(kind: String): String {
         val permission = permissionName(kind) ?: return "granted"
         return if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
@@ -590,6 +716,7 @@ class MainActivity : ComponentActivity() {
         "camera" -> Manifest.permission.CAMERA
         "microphone" -> Manifest.permission.RECORD_AUDIO
         "notifications" -> if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
+        "location" -> Manifest.permission.ACCESS_FINE_LOCATION
         else -> null
     }
 

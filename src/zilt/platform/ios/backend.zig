@@ -68,6 +68,9 @@ const probe_js =
     \\  catch (e) { haptic = "ERR:" + String(e); }
     \\  try { notif = await window.zilt.invoke("__zilt.notification", { action: "show", title: "Zilt iOS", body: "hello" }); }
     \\  catch (e) { notif = "ERR:" + String(e); }
+    \\  let geoWired = false;
+    \\  try { await window.zilt.invoke("__zilt.mobile", { action: "location" }); }
+    \\  catch (e) { geoWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -82,7 +85,7 @@ const probe_js =
     \\             safeTop: (window.__ziltSafeArea || {}).top,
     \\             safeBottom: (window.__ziltSafeArea || {}).bottom,
     \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
-    \\             notifOk: notif !== null && String(notif) !== "null"}});
+    \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -118,6 +121,10 @@ fn Backend(comptime config: Config) type {
         doc_picker_delegate: ?Id = null,
         image_picker_delegate: ?Id = null,
         pending_pick_id: ?[]u8 = null,
+        /// v0.10.7：定位（CLLocationManager 单次 requestLocation；delegate 回调）
+        location_manager: ?Id = null,
+        location_delegate: ?Id = null,
+        pending_location_id: ?[]u8 = null,
         pick_seq: u32 = 0,
         /// v0.10.4：ACL 运行时授权表（`{storage_root}/acl.json`；与 Linux/Windows 同语义）。
         /// `main()` 里 init（path=null），`initStorage()` 补 path 后 ensureLoaded。
@@ -181,6 +188,12 @@ fn Backend(comptime config: Config) type {
             _ = objc.defineSubclass("ZiltImagePickerDelegate", "NSObject", &.{ "UIImagePickerControllerDelegate", "UINavigationControllerDelegate" }, &.{
                 .{ .name = "imagePickerController:didFinishPickingMediaWithInfo:", .imp = imp(&onImagePicked), .types = "v@:@@" },
                 .{ .name = "imagePickerControllerDidCancel:", .imp = imp(&onImagePickerCancelled), .types = "v@:@" },
+            });
+            // v0.10.7：定位（CLLocationManagerDelegate；不用 block）
+            _ = objc.defineSubclass("ZiltLocationDelegate", "NSObject", &.{"CLLocationManagerDelegate"}, &.{
+                .{ .name = "locationManager:didUpdateLocations:", .imp = imp(&onLocationUpdate), .types = "v@:@@" },
+                .{ .name = "locationManager:didFailWithError:", .imp = imp(&onLocationFail), .types = "v@:@@" },
+                .{ .name = "locationManagerDidChangeAuthorization:", .imp = imp(&onLocationAuth), .types = "v@:@" },
             });
             // v0.10.5：NSURLSession delegate（不用 block：仓库刻意不依赖 block ABI）。
             // delegateQueue 传 mainQueue → 回调都在主线程，状态表无需加锁。
@@ -760,6 +773,7 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "safeTop"),
                             jsonField(ev.payload_json, "safeBottom"),
                         });
+                        ilog("[ios] geoWired={s}", .{jsonField(ev.payload_json, "geoWired")});
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
                             jsonField(ev.payload_json, "shareOk"),
                             jsonField(ev.payload_json, "hapticOk"),
@@ -844,7 +858,104 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "share")) return shareSheet(alloc, a.text, a.url, a.title);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
             if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a);
+            if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a);
             return error.UnknownMobileAction;
+        }
+
+        // ------------------------------------------------------------------
+        // v0.10.7：定位（CLLocationManager 单次 requestLocation）
+        // ------------------------------------------------------------------
+
+        const Coord = extern struct { latitude: f64, longitude: f64 };
+
+        fn locationManager() ?Id {
+            if (inst.location_manager) |m| return m;
+            const m = objc.allocInit(objc.cls("CLLocationManager"));
+            if (@intFromPtr(m) == 0) return null;
+            if (inst.location_delegate == null) {
+                inst.location_delegate = objc.allocInit(objc.cls("ZiltLocationDelegate"));
+            }
+            _ = msg1(void, m, "setDelegate:", inst.location_delegate orelse return null);
+            // kCLLocationAccuracyBest = -1.0
+            _ = objc.msgSend(*const fn (Id, Sel, f64) callconv(.c) void)(m, objc.sel("setDesiredAccuracy:"), -1.0);
+            inst.location_manager = m;
+            return m;
+        }
+
+        fn requestLocation(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.pending_location_id != null) return error.LocationInProgress;
+            const m = locationManager() orelse return error.LocationUnavailable;
+            inst.pending_location_id = try inst.alloc.dupe(u8, a.request_id);
+
+            const status: c_long = msg0(c_long, objc.cls("CLLocationManager"), "authorizationStatus");
+            if (status == 0) {
+                // notDetermined → 系统弹窗；授权结果走 locationManagerDidChangeAuthorization
+                msg0(void, m, "requestWhenInUseAuthorization");
+            } else if (status == 1 or status == 2) {
+                finishLocationError("PermissionDenied");
+            } else {
+                msg0(void, m, "requestLocation");
+            }
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn onLocationUpdate(_: Id, _: Sel, _: Id, locations: Id) callconv(.c) void {
+            const n: c_ulong = msg0(c_ulong, locations, "count");
+            if (n == 0) return finishLocationError("LocationUnavailable");
+            const loc = msg1(Id, locations, "objectAtIndex:", n - 1);
+            const c = objc.msgSend(*const fn (Id, Sel) callconv(.c) Coord)(loc, objc.sel("coordinate"));
+            const alt: f64 = msg0(f64, loc, "altitude");
+            const acc: f64 = msg0(f64, loc, "horizontalAccuracy");
+            const speed: f64 = msg0(f64, loc, "speed");
+            const course: f64 = msg0(f64, loc, "course");
+            const ts_obj = msg0(Id, loc, "timestamp");
+            const ts: f64 = msg0(f64, ts_obj, "timeIntervalSince1970");
+            finishLocation(true, c.latitude, c.longitude, acc, alt, course, speed, ts, null);
+        }
+
+        fn onLocationFail(_: Id, _: Sel, _: Id, err: Id) callconv(.c) void {
+            const code: c_long = msg0(c_long, err, "code");
+            var buf: [48]u8 = undefined;
+            const name = std.fmt.bufPrint(&buf, "LocationFailed({d})", .{code}) catch "LocationFailed";
+            finishLocationError(name);
+        }
+
+        fn onLocationAuth(_: Id, _: Sel, _: Id) callconv(.c) void {
+            if (inst.pending_location_id == null) return;
+            const status: c_long = msg0(c_long, objc.cls("CLLocationManager"), "authorizationStatus");
+            if (status == 3 or status == 4) {
+                if (inst.location_manager) |m| msg0(void, m, "requestLocation");
+            } else if (status == 1 or status == 2) {
+                finishLocationError("PermissionDenied");
+            }
+        }
+
+        fn finishLocationError(name: []const u8) void {
+            finishLocation(false, 0, 0, 0, 0, 0, 0, 0, name);
+        }
+
+        fn finishLocation(ok: bool, lat: f64, lon: f64, acc: f64, alt: f64, heading: f64, speed: f64, ts: f64, err: ?[]const u8) void {
+            const rid = inst.pending_location_id orelse return;
+            inst.pending_location_id = null;
+            defer inst.alloc.free(rid);
+            const payload = if (ok)
+                std.fmt.allocPrint(inst.alloc,
+                    "{{\"ok\":true,\"requestId\":{f},\"latitude\":{d},\"longitude\":{d},\"accuracy\":{d},\"altitude\":{d},\"heading\":{d},\"speed\":{d},\"timestamp\":{d}}}",
+                    .{ std.json.fmt(rid, .{}), lat, lon, acc, alt, heading, speed, ts },
+                ) catch return
+            else
+                std.fmt.allocPrint(inst.alloc,
+                    "{{\"ok\":false,\"requestId\":{f},\"error\":{f}}}",
+                    .{ std.json.fmt(rid, .{}), std.json.fmt(err orelse "LocationFailed", .{}) },
+                ) catch return;
+            defer inst.alloc.free(payload);
+            emitEvent("mobileLocation", payload);
+            ilog("[ios] location ok={s} lat={d} lon={d} err={s}", .{
+                boolStr(ok), lat, lon, err orelse "",
+            });
         }
 
         // ------------------------------------------------------------------

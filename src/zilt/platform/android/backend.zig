@@ -58,6 +58,8 @@ var g_start: ?StartFn = null;
 var g_post: ?*const fn (json: []const u8) void = null;
 var g_page_finished: ?*const fn () void = null;
 var g_pick_result: ?*const fn (json: []const u8) void = null;
+/// v0.10.7：定位结果（LocationManager 回调 → mobileLocation 事件）
+var g_location_result: ?*const fn (json: []const u8) void = null;
 var g_permission_result: ?*const fn (kind: []const u8, granted: bool) void = null;
 var g_lifecycle: ?*const fn (event: []const u8) void = null;
 var g_safe_area: ?*const fn (top: i32, right: i32, bottom: i32, left: i32) void = null;
@@ -98,6 +100,10 @@ pub fn onPageFinished() void {
 
 pub fn onPickResult(json: []const u8) void {
     if (g_pick_result) |f| f(json);
+}
+
+pub fn onLocationResult(json: []const u8) void {
+    if (g_location_result) |f| f(json);
 }
 
 pub fn onPermissionResult(kind: []const u8, granted: bool) void {
@@ -179,6 +185,7 @@ fn Backend(comptime config: Config) type {
             g_post = &postImpl;
             g_page_finished = &pageFinishedImpl;
             g_pick_result = &pickResultImpl;
+            g_location_result = &locationResultImpl;
             g_permission_result = &permissionResultImpl;
             g_lifecycle = &lifecycleImpl;
             g_safe_area = &safeAreaImpl;
@@ -560,6 +567,7 @@ fn Backend(comptime config: Config) type {
             alog("[android] hapticOk={s} notifOk={s}", .{
                 jsonField(payload, "hapticOk"), jsonField(payload, "notifOk"),
             });
+            alog("[android] geoWired={s}", .{jsonField(payload, "geoWired")});
             // v0.10.6：JS 插件宿主（-1 = runtime 未注入 window.zilt.mobilePlugins）
             alog("[android] mobilePlugins count={s} names={s}", .{
                 jsonField(payload, "pluginCount"), jsonField(payload, "pluginNames"),
@@ -652,6 +660,11 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // v0.10.3：picker（Kotlin ActivityResult / SAF 异步回传）
         // ------------------------------------------------------------------
+        fn locationResultImpl(json: []const u8) void {
+            alog("[android] location result {s}", .{json});
+            emitEvent("mobileLocation", json);
+        }
+
         fn pickResultImpl(json: []const u8) void {
             alog("[android] pick result {s}", .{json});
             emitEvent("mobilePick", json);
@@ -679,6 +692,7 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "share")) return share(alloc, a.text, a.url, a.title);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
             if (std.mem.eql(u8, action, "pick")) return pick(alloc, a);
+            if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a);
             if (std.mem.eql(u8, action, "permissionStatus")) return permissionStatus(alloc, a.kind);
             if (std.mem.eql(u8, action, "requestPermission")) return requestPermission(alloc, a.kind);
             return error.UnknownMobileAction;
@@ -728,6 +742,20 @@ fn Backend(comptime config: Config) type {
             alog("[android] pick presented kind={s} multiple={s} id={s}", .{
                 a.kind, boolStr(a.multiple), a.request_id,
             });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn requestLocation(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+            const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+            var args = [_]jni.jvalue{.{ .l = rid }};
+            _ = jni.callStaticVoid(g.env, "requestLocation", "(Ljava/lang/String;)V", &args);
+            alog("[android] location requested id={s}", .{a.request_id});
             return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
                 std.json.fmt(a.request_id, .{}),
             });
@@ -1301,6 +1329,9 @@ const probe_js =
     \\      }
     \\    }
     \\  } catch (e) { pluginErr = String(e); }
+    \\  let geoWired = false;
+    \\  try { await window.zilt.invoke("__zilt.mobile", { action: "location" }); }
+    \\  catch (e) { geoWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -1315,7 +1346,7 @@ const probe_js =
     \\             cameraPerm: info && info.permissions && info.permissions.camera,
     \\             micPerm: info && info.permissions && info.permissions.microphone,
     \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
-    \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches),
+    \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches), geoWired: geoWired,
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,

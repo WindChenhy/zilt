@@ -83,12 +83,12 @@ zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / �
 | Windows | 10 / 11 | WebView2（四供应模式：download / embed / offline / skip） | 63 |
 | Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 54 |
 | macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 41 |
-| iOS / iPadOS | 15.0+ | WKWebView | 19 |
-| Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 19 |
+| iOS / iPadOS | 15.0+ | WKWebView | 20 |
+| Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 20 |
 
 ## 已实现能力
 
-> 能力清单的唯一来源是 `src/zilt/platform/interface.zig`：**71 项 × 5 平台**，两个双向防漂移契约在
+> 能力清单的唯一来源是 `src/zilt/platform/interface.zig`：**72 项 × 5 平台**，两个双向防漂移契约在
 > `zig build test` 里强制——已实装必须在清单里（防漏登记），无实现证据不得登记（防虚报）。
 
 | 能力组 | 项数 | Win | Linux | macOS | iOS | Android |
@@ -99,16 +99,16 @@ zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / �
 | 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 4/7 | 4/7 |
 | 系统集成 | 17 | 17/17 | 16/17 | 14/17 | 4/17 | 4/17 |
 | 运行 / 更新 / 分发 | 8 | 8/8 | 5/8 | 3/8 | 0/8 | 0/8 |
-| 移动专属 | 8 | 0/8 | 0/8 | 0/8 | 8/8 | 8/8 |
+| 移动专属 | 9 | 0/9 | 0/9 | 0/9 | 9/9 | 9/9 |
 
 **桌面共有面**：窗口 / 多窗口 / 窗口状态 / 透明 / 覆盖式标题栏 / 每窗 UA、`devtools`、下载、资产服务、
 IPC + 事件、capability ACL、受限 fs、`store`（可加密）、`http`、`sql`、
 托盘 / 菜单 / 通知 / 剪贴板 / 拖放 / 对话框、深链 / 单实例（HMAC 密封）/ 全局快捷键 / shell / sysinfo / 主题、
 headless / MCP / server、更新器、打包。
 
-**移动端（两端对等 18 项）**：单窗口 WebView、资产服务、IPC / 事件、capability ACL、受限 fs（仅 app 私有目录）、
+**移动端（两端对等 19 项）**：单窗口 WebView、资产服务、IPC / 事件、capability ACL、受限 fs（仅 app 私有目录）、
 `store`（Keychain / Keystore）、`http`、通知 / 剪贴板 / 深链 / sysinfo、`share` / `haptics` / `safe_area` /
-`orientation` / `mobile_lifecycle` / `picker`。
+`orientation` / `mobile_lifecycle` / `picker` / `geolocation`。
 
 **相对 Tauri 2 / Wails 3 的不同**：差分更新 + 健康回滚；AppImage 自包含 WebKit；Wayland 全局快捷键双路
 （portal + X11）；窗口形状 mask / 子 WebView；MCP（resources / prompts / 工具级 ACL）；Windows `printToPdf`；

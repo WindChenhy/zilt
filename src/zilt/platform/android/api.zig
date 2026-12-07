@@ -11,6 +11,8 @@ pub const start = backend.start;
 pub const postMessage = backend.postMessage;
 pub const onPageFinished = backend.onPageFinished;
 pub const onPickResult = backend.onPickResult;
+// v0.10.7：定位结果（LocationManager → mobileLocation）
+pub const onLocationResult = backend.onLocationResult;
 pub const onPermissionResult = backend.onPermissionResult;
 pub const onLifecycle = backend.onLifecycle;
 pub const onSafeArea = backend.onSafeArea;

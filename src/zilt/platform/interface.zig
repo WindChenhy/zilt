@@ -110,6 +110,9 @@ pub const Capability = enum {
     /// 移动端 JS 插件宿主（v0.10.6 选型 C：`zilt-mobile-plugin.json` + Blob URL 动态 import，
     /// 经既有 `window.zilt.invoke("<plugin>.<cmd>")` 路由；**无进程隔离**，桌面不登记）
     mobile_plugins,
+    /// v0.10.7：移动端单次定位（iOS CLLocationManager / Android LocationManager；
+    /// `window.zilt.mobile.location()` → `mobileLocation` 事件）
+    geolocation,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
@@ -187,6 +190,8 @@ pub const ios_capabilities = [_]Capability{
     .share,
     .haptics,
     .picker,
+    // v0.10.7：单次定位（CLLocationManager / LocationManager）
+    .geolocation,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -222,6 +227,8 @@ pub const android_capabilities = [_]Capability{
     .share,
     .haptics,
     .picker,
+    // v0.10.7：单次定位（CLLocationManager / LocationManager）
+    .geolocation,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -573,7 +580,7 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         .fs_scopes,     .store,       .notification, .clipboard,
         .deep_link,     .sysinfo,     .share,        .haptics,
         .picker,        .safe_area,   .orientation,  .mobile_lifecycle, .mobile_plugins,
-        .mobile,
+        .mobile,        .geolocation,
     };
     // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`

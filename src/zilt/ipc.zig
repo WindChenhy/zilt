@@ -1611,6 +1611,25 @@ const runtime_js_head =
     \\          mime_types: Array.isArray(o.mimeTypes) ? o.mimeTypes : [],
     \\        }).catch((e) => finish({ ok: false, cancelled: false, files: [], error: String(e) }));
     \\      }),
+    \\      // v0.10.7：定位（异步 delegate/回调 → `mobileLocation` 事件）。
+    \\      // 返回 {ok, requestId, latitude, longitude, accuracy, altitude?, heading?, speed?, timestamp?}
+    \\      // 或 {ok:false, requestId, error}。
+    \\      location: (opts) => new Promise((resolve) => {
+    \\        const requestId = 'loc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('mobileLocation', (p) => {
+    \\          if (!p || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.mobile', { action: 'location', request_id: requestId })
+    \\          .catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
+    \\      }),
     \\    },
     \\    notification: {
     \\      show: (opts) => builtin('__zilt.notification', Object.assign({ action: 'show' }, opts ?? {})),
