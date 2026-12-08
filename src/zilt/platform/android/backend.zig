@@ -192,6 +192,7 @@ fn Backend(comptime config: Config) type {
         wins: [8]?WinRow = @splat(null),
         win_count: usize = 0,
         handles: [8]?WinHandle = @splat(null),
+        handle_count: usize = 0,
         current_window: u32 = 1,
         /// v0.10.4：ACL 运行时授权表（`{files_dir}/acl.json`；与 Linux/Windows 同语义）。
         /// `install()` 里 init（path=null），`startImpl()` 拿到 files_dir 后补 path。
@@ -336,7 +337,7 @@ fn Backend(comptime config: Config) type {
         const WinHandle = struct { id: u32, activity: jni.jobject, webview: jni.jobject, loaded: bool };
 
         fn registerHandle(self: *Self, id: u32, activity: jni.jobject, webview: jni.jobject) void {
-            for (self.handles[0..self.win_count]) |*maybe| {
+            for (self.handles[0..self.handle_count]) |*maybe| {
                 if (maybe.*) |*h| {
                     if (h.id == id) {
                         h.activity = activity;
@@ -346,17 +347,18 @@ fn Backend(comptime config: Config) type {
                     }
                 }
             }
-            if (self.win_count >= self.handles.len) return;
-            self.handles[self.win_count] = .{
+            if (self.handle_count >= self.handles.len) return;
+            self.handles[self.handle_count] = .{
                 .id = id,
                 .activity = activity,
                 .webview = webview,
                 .loaded = false,
             };
+            self.handle_count += 1;
         }
 
         fn findHandle(self: *Self, id: u32) ?*WinHandle {
-            for (self.handles[0..self.win_count]) |*maybe| {
+            for (self.handles[0..self.handle_count]) |*maybe| {
                 if (maybe.*) |*h| {
                     if (h.id == id) return h;
                 }
