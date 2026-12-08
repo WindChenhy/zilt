@@ -76,12 +76,13 @@ const probe_js =
     \\  try { await window.zilt.invoke("__zilt.mobile", { action: "biometric" }); }
     \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
-    \\  let nativeOk = false, nativeList = null;
+    \\  let nativeOk = false, nativeList = null, nativeErr = null;
     \\  try {
     \\    nativeList = await window.zilt.nativePlugins.list();
     \\    const r = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 });
     \\    nativeOk = nativeList.length > 0 && r && r.n === 7;
-    \\  } catch (e) { nativeOk = false; }
+    \\    if (!nativeOk) nativeErr = r && (r.error || JSON.stringify(r));
+    \\  } catch (e) { nativeOk = false; nativeErr = String(e); }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -97,7 +98,7 @@ const probe_js =
     \\             safeBottom: (window.__ziltSafeArea || {}).bottom,
     \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
     \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired,
-    \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList}});
+    \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList, nativeErr: nativeErr}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -222,6 +223,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn pluginEmit(message_json: []const u8) void {
+            ilog("[ios] nativePluginResult {s}", .{message_json});
             const ev = ipc.encodeEvent(inst.alloc, "nativePluginResult", message_json) catch return;
             defer inst.alloc.free(ev);
             deliver(ev);
@@ -241,7 +243,15 @@ fn Backend(comptime config: Config) type {
             defer parsed.deinit();
             const a = parsed.value;
             if (std.mem.eql(u8, action, "list")) return native_plugins.list(alloc);
-            if (std.mem.eql(u8, action, "invoke")) return native_plugins.invoke(alloc, a.plugin, a.command, a.payload, a.request_id);
+            if (std.mem.eql(u8, action, "invoke")) {
+                ilog("[ios] nativePlugin invoke plugin={s} cmd={s} id={s}", .{ a.plugin, a.command, a.request_id });
+                const res = native_plugins.invoke(alloc, a.plugin, a.command, a.payload, a.request_id) catch |e| {
+                    ilog("[ios] nativePlugin invoke failed: {s}", .{@errorName(e)});
+                    return e;
+                };
+                ilog("[ios] nativePlugin dispatched id={s}", .{a.request_id});
+                return res;
+            }
             return error.UnknownNativePluginAction;
         }
 
@@ -818,8 +828,9 @@ fn Backend(comptime config: Config) type {
                         ilog("[ios] bioWired={s} bioAvail={s}", .{
                             jsonField(ev.payload_json, "bioWired"), jsonField(ev.payload_json, "bioAvail"),
                         });
-                        ilog("[ios] nativeOk={s} nativeList={s}", .{
+                        ilog("[ios] nativeOk={s} nativeList={s} nativeErr={s}", .{
                             jsonField(ev.payload_json, "nativeOk"), jsonField(ev.payload_json, "nativeList"),
+                            jsonField(ev.payload_json, "nativeErr"),
                         });
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
                             jsonField(ev.payload_json, "shareOk"),

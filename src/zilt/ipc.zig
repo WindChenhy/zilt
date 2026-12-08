@@ -1674,7 +1674,7 @@ const runtime_js_head =
     \\        };
     \\        const off = window.zilt.on('nativePluginResult', (p) => {
     \\          if (!p || p.requestId !== requestId) return;
-    \\          finish(p);
+    \\          finish(p.ok ? p.result : p);
     \\        });
     \\        builtin('__zilt.nativePlugins', {
     \\          action: 'invoke', plugin: String(plugin), command: String(command),
