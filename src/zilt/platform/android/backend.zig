@@ -62,6 +62,8 @@ var g_pick_result: ?*const fn (json: []const u8) void = null;
 var g_location_result: ?*const fn (json: []const u8) void = null;
 /// v0.10.7：生物识别结果（BiometricPrompt → mobileBiometric）
 var g_biometric_result: ?*const fn (json: []const u8) void = null;
+/// v0.10.7：原生插件结果（Kotlin → nativePluginResult）
+var g_native_plugin_result: ?*const fn (request_id: []const u8, ok: bool, json: []const u8) void = null;
 var g_permission_result: ?*const fn (kind: []const u8, granted: bool) void = null;
 var g_lifecycle: ?*const fn (event: []const u8) void = null;
 var g_safe_area: ?*const fn (top: i32, right: i32, bottom: i32, left: i32) void = null;
@@ -110,6 +112,10 @@ pub fn onLocationResult(json: []const u8) void {
 
 pub fn onBiometricResult(json: []const u8) void {
     if (g_biometric_result) |f| f(json);
+}
+
+pub fn onNativePluginResult(request_id: []const u8, ok: bool, json: []const u8) void {
+    if (g_native_plugin_result) |f| f(request_id, ok, json);
 }
 
 pub fn onPermissionResult(kind: []const u8, granted: bool) void {
@@ -193,6 +199,7 @@ fn Backend(comptime config: Config) type {
             g_pick_result = &pickResultImpl;
             g_location_result = &locationResultImpl;
             g_biometric_result = &biometricResultImpl;
+            g_native_plugin_result = &nativePluginResultImpl;
             g_permission_result = &permissionResultImpl;
             g_lifecycle = &lifecycleImpl;
             g_safe_area = &safeAreaImpl;
@@ -465,6 +472,7 @@ fn Backend(comptime config: Config) type {
                 .clipboard_write_data_fn = clipWriteData,
                 .system_fn = systemEntry,
                 .mobile_fn = mobileEntry,
+                .native_plugin_fn = nativePluginEntry,
                 .notification_show_fn = notifShow,
             };
         }
@@ -578,6 +586,9 @@ fn Backend(comptime config: Config) type {
             alog("[android] bioWired={s} bioAvail={s}", .{
                 jsonField(payload, "bioWired"), jsonField(payload, "bioAvail"),
             });
+            alog("[android] nativeOk={s} nativeList={s}", .{
+                jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
+            });
             // v0.10.6：JS 插件宿主（-1 = runtime 未注入 window.zilt.mobilePlugins）
             alog("[android] mobilePlugins count={s} names={s}", .{
                 jsonField(payload, "pluginCount"), jsonField(payload, "pluginNames"),
@@ -673,6 +684,64 @@ fn Backend(comptime config: Config) type {
         fn locationResultImpl(json: []const u8) void {
             alog("[android] location result {s}", .{json});
             emitEvent("mobileLocation", json);
+        }
+
+        const NativePluginArgs = struct {
+            plugin: []const u8 = "",
+            command: []const u8 = "",
+            request_id: []const u8 = "",
+            payload: []const u8 = "null",
+        };
+
+        fn nativePluginEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
+            if (std.mem.eql(u8, action, "list")) {
+                var g = jni.acquire() orelse return error.MobileNotAvailable;
+                defer g.deinit();
+                const s = jni.callStaticObject(g.env, "nativePluginsList", "()Ljava/lang/String;", null) orelse
+                    return error.JniStringFailed;
+                defer if (g.env.*.DeleteLocalRef) |del| del(g.env, s);
+                return jni.stringToUtf8(g.env, alloc, s) orelse error.JniStringFailed;
+            }
+            if (std.mem.eql(u8, action, "invoke")) {
+                const parsed = std.json.parseFromSlice(NativePluginArgs, alloc, args_json, .{ .ignore_unknown_fields = true }) catch
+                    return error.InvalidArgs;
+                defer parsed.deinit();
+                const a = parsed.value;
+                if (a.request_id.len == 0) return error.MissingRequestId;
+                var g = jni.acquire() orelse return error.MobileNotAvailable;
+                defer g.deinit();
+                const plugin = jni.newString(g.env, a.plugin) orelse return error.JniStringFailed;
+                defer if (g.env.*.DeleteLocalRef) |del| del(g.env, plugin);
+                const command = jni.newString(g.env, a.command) orelse return error.JniStringFailed;
+                defer if (g.env.*.DeleteLocalRef) |del| del(g.env, command);
+                const payload = jni.newString(g.env, a.payload) orelse return error.JniStringFailed;
+                defer if (g.env.*.DeleteLocalRef) |del| del(g.env, payload);
+                const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
+                defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+                var args = [_]jni.jvalue{
+                    .{ .l = plugin }, .{ .l = command }, .{ .l = payload }, .{ .l = rid },
+                };
+                _ = jni.callStaticVoid(g.env, "invokeNativePlugin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &args);
+                return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                    std.json.fmt(a.request_id, .{}),
+                });
+            }
+            return error.UnknownNativePluginAction;
+        }
+
+        fn nativePluginResultImpl(request_id: []const u8, ok: bool, json: []const u8) void {
+            const payload = if (ok)
+                std.fmt.allocPrint(inst.alloc,
+                    "{{\"requestId\":{f},\"ok\":true,\"result\":{s}}}", .{
+                        std.json.fmt(request_id, .{}), json,
+                    }) catch return
+            else
+                std.fmt.allocPrint(inst.alloc,
+                    "{{\"requestId\":{f},\"ok\":false,\"error\":{f}}}", .{
+                        std.json.fmt(request_id, .{}), std.json.fmt(json, .{}),
+                    }) catch return;
+            defer inst.alloc.free(payload);
+            emitEvent("nativePluginResult", payload);
         }
 
         fn biometricResultImpl(json: []const u8) void {
@@ -1379,6 +1448,12 @@ const probe_js =
     \\  try { await window.zilt.invoke("__zilt.mobile", { action: "biometric" }); }
     \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
+    \\  let nativeOk = false, nativeList = null;
+    \\  try {
+    \\    nativeList = await window.zilt.nativePlugins.list();
+    \\    const r = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 });
+    \\    nativeOk = nativeList.length > 0 && r && r.n === 7;
+    \\  } catch (e) { nativeOk = false; }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -1394,7 +1469,7 @@ const probe_js =
     \\             micPerm: info && info.permissions && info.permissions.microphone,
     \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
     \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches), geoWired: geoWired,
-    \\             bioWired: bioWired, bioAvail: bioAvail,
+    \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList,
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,

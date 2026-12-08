@@ -70,6 +70,9 @@ pub const mobile_android = if (builtin.os.tag == .linux and builtin.abi == .andr
 else
     struct {};
 
+/// v0.10.7：iOS 原生插件 C 注册表（仅 iOS 入口使用）
+pub const mobile_ios_native_plugins = @import("platform/ios/native_plugins.zig");
+
 /// 运行应用（入口）。config 为编译期值（commands 等类型字段要求）。
 /// 平台选择与契约校验在 `platform/mod.zig`，本函数只做转发。
 pub fn run(comptime config: Config) !void {

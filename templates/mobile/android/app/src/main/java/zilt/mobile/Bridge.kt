@@ -86,6 +86,10 @@ object Bridge {
     @JvmStatic
     external fun nativeOnBiometricResult(json: String)
 
+    // v0.10.7：原生插件结果（Kotlin 插件 → Zig → nativePluginResult 事件）
+    @JvmStatic
+    external fun nativeOnNativePluginResult(requestId: String, ok: Boolean, json: String)
+
     // ---- v0.10.5：HTTP 结果回调（OkHttp 异步线程 → Zig → httpResponse/httpChunk/
     //      httpUploadProgress 事件）----
     @JvmStatic
@@ -122,6 +126,51 @@ object Bridge {
     @JvmStatic
     fun requestLocation(requestId: String) {
         activity?.requestLocation(requestId)
+    }
+
+    // v0.10.7：原生插件注册表（应用在启动时注册；同一进程，无沙箱）
+    interface NativePlugin {
+        val name: String
+        val commands: List<String>
+        fun invoke(command: String, argsJson: String): String
+    }
+
+    private val nativePlugins = LinkedHashMap<String, NativePlugin>()
+
+    @JvmStatic
+    fun registerNativePlugin(plugin: NativePlugin) {
+        nativePlugins[plugin.name] = plugin
+    }
+
+    @JvmStatic
+    fun nativePluginsList(): String {
+        val arr = org.json.JSONArray()
+        for (p in nativePlugins.values) {
+            arr.put(
+                JSONObject()
+                    .put("name", p.name)
+                    .put("commands", org.json.JSONArray(p.commands)),
+            )
+        }
+        return arr.toString()
+    }
+
+    @JvmStatic
+    fun invokeNativePlugin(plugin: String, command: String, argsJson: String, requestId: String) {
+        val p = nativePlugins[plugin]
+        if (p == null) {
+            nativeOnNativePluginResult(requestId, false, "UnknownPlugin")
+            return
+        }
+        if (!p.commands.contains(command)) {
+            nativeOnNativePluginResult(requestId, false, "UnknownCommand")
+            return
+        }
+        try {
+            nativeOnNativePluginResult(requestId, true, p.invoke(command, argsJson))
+        } catch (e: Exception) {
+            nativeOnNativePluginResult(requestId, false, e.message ?: e.javaClass.simpleName)
+        }
     }
 
     // v0.10.7：生物识别（结果走 nativeOnBiometricResult）

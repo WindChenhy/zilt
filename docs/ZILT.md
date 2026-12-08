@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （73 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 21 / Android 21）。
+> （74 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 22 / Android 22）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -205,7 +205,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 > macOS 有 `headless` 但无独立 `mcp`：MCP 面经 headless 复用同一实现，单独不登记。
 > 移动端不做应用内更新（走 App Store / Play），也不做 headless/MCP/server。
 
-### 2.7 移动端专属（9）
+### 2.7 移动端专属（10）
 
 | 能力 | iOS | Android |
 |---|:-:|:-:|
@@ -218,6 +218,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `picker` 文档/照片选择 | ✅ | ✅ |
 | `geolocation` 单次定位 | ✅ | ✅ |
 | `biometrics` 生物识别 | ✅ | ✅ |
+| `native_plugins` 原生插件 | ✅ | ✅ |
 
 ### 2.8 已登记但子能力受限
 
@@ -232,6 +233,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.picker`（移动端） | 异步；`kind` 仅 `image` 或文档；**无保存对话框、无文件夹选择**；单飞（并发第二个 `PickInProgress`） | — |
 | `.geolocation`（移动端） | 仅**前台单次**（`requestLocation`）；无后台/持续定位；权限拒绝返回 `PermissionDenied`，超时 15s；并发第二个返回 `LocationInProgress` | Android `requestPermission('location')`；iOS 首次调用弹系统授权 |
 | `.biometrics`（移动端） | 仅**生物特征**（iOS `deviceOwnerAuthenticationWithBiometrics`；Android `BIOMETRIC_WEAK`）；无设备密码回退；`available()` 同步，`authenticate()` 异步；错误码透传（iOS LAError / Android BiometricPrompt code） | — |
+| `.native_plugins`（移动端） | 原生插件与应用同进程、同权限，**无沙箱**；插件必须在原生侧注册，命令同步返回 JSON；与 JS 插件宿主（`mobile_plugins`）是两套注册表 | iOS C ABI `zilt_native_plugin_register/resolve`；Android `Bridge.registerNativePlugin` |
 | `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick`（见 §6.5） |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |

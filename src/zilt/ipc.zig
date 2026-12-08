@@ -375,6 +375,8 @@ pub const Context = struct {
     /// v0.9.3：移动端专属动作（`__zilt.mobile`：share / haptic）。
     /// action + args_json 原样透传给后端；null = 平台不支持（桌面端不实现）。
     mobile_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 = null,
+    /// v0.10.7：原生插件（iOS C 注册表 / Android Kotlin 注册表）
+    native_plugin_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 = null,
     /// v0.7.7/v0.8.1：插件运行时 API（`__zilt.plugins`：status/restart/permissions.*）。
     /// args_json 为动作参数对象（可能为 null）。返回 allocator 分配的 JSON。
     plugins_key_fn: ?*const fn (backend: *anyopaque, alloc: std.mem.Allocator, action: []const u8, args_json: ?[]const u8) anyerror![]u8 = null,
@@ -420,6 +422,10 @@ pub const Context = struct {
     /// v0.9.3：移动端动作（返回 allocator 拥有的 JSON）。
     pub fn mobileAction(self: Context, action: []const u8, args_json: []const u8) ![]u8 {
         return (self.mobile_fn orelse return error.MobileNotAvailable)(self.backend, self.window_id, self.allocator, action, args_json);
+    }
+
+    pub fn nativePluginAction(self: Context, action: []const u8, args_json: []const u8) ![]u8 {
+        return (self.native_plugin_fn orelse return error.NativePluginsNotAvailable)(self.backend, self.window_id, self.allocator, action, args_json);
     }
 
     pub fn notificationShow(self: Context, options: notification.Options) !void {
@@ -1653,6 +1659,28 @@ const runtime_js_head =
     \\          }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
     \\        }),
     \\      },
+    \\    },
+    \\    // v0.10.7：原生插件（iOS/Android；注册表在原生侧）
+    \\    nativePlugins: {
+    \\      list: () => builtin('__zilt.nativePlugins', { action: 'list' }),
+    \\      invoke: (plugin, command, args) => new Promise((resolve) => {
+    \\        const requestId = 'np-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('nativePluginResult', (p) => {
+    \\          if (!p || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.nativePlugins', {
+    \\          action: 'invoke', plugin: String(plugin), command: String(command),
+    \\          request_id: requestId, payload: JSON.stringify(args === undefined ? null : args),
+    \\        }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
+    \\      }),
     \\    },
     \\    notification: {
     \\      show: (opts) => builtin('__zilt.notification', Object.assign({ action: 'show' }, opts ?? {})),

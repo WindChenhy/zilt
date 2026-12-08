@@ -33,6 +33,7 @@ const http_shared = @import("../../http_shared.zig");
 const Config = @import("../../config.zig").Config;
 const objc = @import("../macos/objc.zig");
 const keychain = @import("keychain.zig");
+const native_plugins = @import("native_plugins.zig");
 
 pub const platform_name = "ios";
 
@@ -75,6 +76,12 @@ const probe_js =
     \\  try { await window.zilt.invoke("__zilt.mobile", { action: "biometric" }); }
     \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
+    \\  let nativeOk = false, nativeList = null;
+    \\  try {
+    \\    nativeList = await window.zilt.nativePlugins.list();
+    \\    const r = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 });
+    \\    nativeOk = nativeList.length > 0 && r && r.n === 7;
+    \\  } catch (e) { nativeOk = false; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -90,7 +97,7 @@ const probe_js =
     \\             safeBottom: (window.__ziltSafeArea || {}).bottom,
     \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
     \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired,
-    \\             bioWired: bioWired, bioAvail: bioAvail}});
+    \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -211,6 +218,31 @@ fn Backend(comptime config: Config) type {
             });
             // v0.10.7：LAContext reply 是 block；用 global block（无捕获）
             biometric_block.isa = @ptrCast(&_NSConcreteGlobalBlock);
+            native_plugins.setEmitter(&pluginEmit);
+        }
+
+        fn pluginEmit(message_json: []const u8) void {
+            const ev = ipc.encodeEvent(inst.alloc, "nativePluginResult", message_json) catch return;
+            defer inst.alloc.free(ev);
+            deliver(ev);
+        }
+
+        const NativePluginArgs = struct {
+            action: []const u8 = "",
+            plugin: []const u8 = "",
+            command: []const u8 = "",
+            request_id: []const u8 = "",
+            payload: []const u8 = "null",
+        };
+
+        fn nativePluginEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
+            const parsed = std.json.parseFromSlice(NativePluginArgs, alloc, args_json, .{ .ignore_unknown_fields = true }) catch
+                return error.InvalidArgs;
+            defer parsed.deinit();
+            const a = parsed.value;
+            if (std.mem.eql(u8, action, "list")) return native_plugins.list(alloc);
+            if (std.mem.eql(u8, action, "invoke")) return native_plugins.invoke(alloc, a.plugin, a.command, a.payload, a.request_id);
+            return error.UnknownNativePluginAction;
         }
 
         // ------------------------------------------------------------------
@@ -786,6 +818,9 @@ fn Backend(comptime config: Config) type {
                         ilog("[ios] bioWired={s} bioAvail={s}", .{
                             jsonField(ev.payload_json, "bioWired"), jsonField(ev.payload_json, "bioAvail"),
                         });
+                        ilog("[ios] nativeOk={s} nativeList={s}", .{
+                            jsonField(ev.payload_json, "nativeOk"), jsonField(ev.payload_json, "nativeList"),
+                        });
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
                             jsonField(ev.payload_json, "shareOk"),
                             jsonField(ev.payload_json, "hapticOk"),
@@ -814,6 +849,7 @@ fn Backend(comptime config: Config) type {
                 .clipboard_write_data_fn = clipWriteData,
                 .system_fn = systemEntry,
                 .mobile_fn = mobileEntry,
+                .native_plugin_fn = nativePluginEntry,
                 .notification_show_fn = notifShow,
             };
         }

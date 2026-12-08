@@ -11,9 +11,21 @@
 // libzilt.a 导出（Zig: src/mobile_ios_main.zig → pub export fn zilt_ios_start）
 void zilt_ios_start(void);
 
+// v0.10.7：原生插件 C ABI（示例插件 demoNative.echo 原样回显 args）
+typedef void (*zilt_native_invoke_fn)(void *ctx, const char *command, const char *args_json, const char *request_id);
+void zilt_native_plugin_register(const char *name, const char *commands_json, zilt_native_invoke_fn invoke, void *ctx);
+void zilt_native_plugin_resolve(const char *request_id, int ok, const char *result_json);
+
+static void demo_native_invoke(void *ctx, const char *command, const char *args_json, const char *request_id) {
+    (void)ctx;
+    (void)command;
+    zilt_native_plugin_resolve(request_id, 1, args_json);
+}
+
 int main(int argc, char *argv[]) {
     (void)argc;
     (void)argv;
+    zilt_native_plugin_register("demoNative", "[\"echo\"]", demo_native_invoke, NULL);
     zilt_ios_start();
     return 0;
 }

@@ -46,6 +46,10 @@ pub const Args = struct {
     text: ?[]const u8 = null,
     /// v0.10.7：生物识别提示理由（mobile.biometric.authenticate(reason)）
     reason: ?[]const u8 = null,
+    /// v0.10.7：原生插件（nativePlugins.invoke；plugin 复用上面的字段）
+    command: ?[]const u8 = null,
+    /// 插件参数的 JSON 文本（由 JS JSON.stringify 生成）
+    payload: ?[]const u8 = null,
     html: ?[]const u8 = null,
     files: ?[]const []const u8 = null,
     enabled: ?bool = null,
@@ -227,6 +231,7 @@ pub fn dispatch(ctx: ipc.Context, method: []const u8, args_json: []const u8) !?[
     if (std.mem.eql(u8, method, "__zilt.drag")) return try dragCmd(ctx, a);
     // v0.9.3：移动端动作（share / haptic；桌面端 → MobileNotAvailable）
     if (std.mem.eql(u8, method, "__zilt.mobile")) return try mobileCmd(ctx, a);
+    if (std.mem.eql(u8, method, "__zilt.nativePlugins")) return try nativePluginsCmd(ctx, a);
     if (std.mem.eql(u8, method, "__zilt.path")) return try pathCmd(ctx, a);
     // v0.3.6：SharedBuffer 二进制通道（Zig→JS；请求即分配发送，结果经
     // 'sharedbufferreceived' 事件回 JS）
@@ -701,6 +706,23 @@ fn clipboardCmd(ctx: ipc.Context, a: Args) ![]u8 {
 
 /// v0.9.3：`window.zilt.mobile.*` —— 把 action 与已知字段重新序列化后交给后端，
 /// 后端再按自己的平台语义解析（iOS 用 UIActivityViewController / UIImpactFeedbackGenerator）。
+/// v0.10.7：原生插件（list / invoke）。invoke 立即返回 pending，结果经
+/// `nativePluginResult` 事件回传。
+fn nativePluginsCmd(ctx: ipc.Context, a: Args) ![]u8 {
+    const args = try std.fmt.allocPrint(ctx.allocator,
+        "{{\"action\":{f},\"plugin\":{f},\"command\":{f},\"request_id\":{f},\"payload\":{f}}}",
+        .{
+            std.json.fmt(a.action, .{}),
+            std.json.fmt(a.plugin orelse "", .{}),
+            std.json.fmt(a.command orelse "", .{}),
+            std.json.fmt(a.request_id orelse "", .{}),
+            std.json.fmt(a.payload orelse "null", .{}),
+        },
+    );
+    defer ctx.allocator.free(args);
+    return ctx.nativePluginAction(a.action, args);
+}
+
 fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
     // v0.10.3：picker 走异步事件回传（request_id 由 JS 生成）；其余字段原样透传，
     // 由平台后端按自己的语义解析（iOS UIDocumentPicker/Android SAF）。

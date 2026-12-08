@@ -16,6 +16,29 @@ const std = @import("std");
 const zilt = @import("zilt");
 const app = @import("app_config");
 const meta = @import("app_meta");
+const native_plugins = zilt.mobile_ios_native_plugins;
+
+/// v0.10.7：原生插件注册（ObjC/Swift 在启动前调用）。
+/// commands_json 形如 `["echo","status"]`；invoke 回调必须在完成后调用
+/// `zilt_native_plugin_resolve(request_id, ok, result_json)`。
+pub export fn zilt_native_plugin_register(
+    name: [*:0]const u8,
+    commands_json: [*:0]const u8,
+    invoke: ?native_plugins.InvokeFn,
+    ctx: ?*anyopaque,
+) callconv(.c) void {
+    const f = invoke orelse return;
+    native_plugins.register(std.mem.span(name), std.mem.span(commands_json), f, ctx);
+}
+
+/// v0.10.7：插件完成请求（result_json 是 JSON 文本；ok=false 时按错误字符串处理）。
+pub export fn zilt_native_plugin_resolve(
+    request_id: [*:0]const u8,
+    ok: c_int,
+    result_json: [*:0]const u8,
+) callconv(.c) void {
+    native_plugins.resolve(std.mem.span(request_id), ok != 0, std.mem.span(result_json));
+}
 
 /// C ABI 入口：Swift/ObjC launcher 直接调用。
 pub export fn zilt_ios_start() callconv(.c) void {

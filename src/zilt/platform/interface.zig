@@ -116,6 +116,9 @@ pub const Capability = enum {
     /// v0.10.7：移动端生物识别（iOS LAContext / Android BiometricPrompt；
     /// `mobile.biometric.available()` + `authenticate()` → `mobileBiometric` 事件）
     biometrics,
+    /// v0.10.7：原生插件（iOS C 注册表 / Android Kotlin 注册表；
+    /// `nativePlugins.list()` + `invoke()` → `nativePluginResult` 事件）
+    native_plugins,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
@@ -197,6 +200,8 @@ pub const ios_capabilities = [_]Capability{
     .geolocation,
     // v0.10.7：生物识别（LAContext / BiometricPrompt）
     .biometrics,
+    // v0.10.7：原生插件（C/Kotlin 注册表）
+    .native_plugins,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -236,6 +241,8 @@ pub const android_capabilities = [_]Capability{
     .geolocation,
     // v0.10.7：生物识别（LAContext / BiometricPrompt）
     .biometrics,
+    // v0.10.7：原生插件（C/Kotlin 注册表）
+    .native_plugins,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -587,7 +594,7 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         .fs_scopes,     .store,       .notification, .clipboard,
         .deep_link,     .sysinfo,     .share,        .haptics,
         .picker,        .safe_area,   .orientation,  .mobile_lifecycle, .mobile_plugins,
-        .mobile,        .geolocation,   .biometrics,
+        .mobile,        .geolocation,   .biometrics,   .native_plugins,
     };
     // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`

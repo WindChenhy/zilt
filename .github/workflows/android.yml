@@ -204,6 +204,7 @@ jobs:
             grep -qF "[android] hapticOk=true notifOk=true" android-run.log
             grep -qF "[android] geoWired=true" android-run.log
             grep -qF "[android] bioWired=true" android-run.log
+            grep -qF "[android] nativeOk=true" android-run.log
             # v0.10.5：HTTP 往返（JNI + OkHttp 异步 → httpResponse 事件）+ 明文预检
             grep -qF "[android] http probe dispatched" android-run.log
             grep -qF "[android] http ok=true status=200" android-run.log

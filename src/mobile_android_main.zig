@@ -107,6 +107,22 @@ pub export fn Java_zilt_mobile_Bridge_nativeOnBiometricResult(
     zilt.mobile_android.onBiometricResult(text);
 }
 
+pub export fn Java_zilt_mobile_Bridge_nativeOnNativePluginResult(
+    env: ?*jni.Env,
+    clazz: jni.jclass,
+    request_id: jni.jstring,
+    ok: jni.jboolean,
+    json: jni.jstring,
+) callconv(.c) void {
+    _ = clazz;
+    const alloc = std.heap.page_allocator;
+    const rid = jni.stringToUtf8(env, alloc, request_id) orelse return;
+    defer alloc.free(rid);
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onNativePluginResult(rid, ok != 0, text);
+}
+
 pub export fn Java_zilt_mobile_Bridge_nativeOnPermissionResult(
     env: ?*jni.Env,
     clazz: jni.jclass,

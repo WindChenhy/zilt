@@ -15,6 +15,8 @@ pub const onPickResult = backend.onPickResult;
 pub const onLocationResult = backend.onLocationResult;
 // v0.10.7：生物识别结果（BiometricPrompt → mobileBiometric）
 pub const onBiometricResult = backend.onBiometricResult;
+// v0.10.7：原生插件结果
+pub const onNativePluginResult = backend.onNativePluginResult;
 pub const onPermissionResult = backend.onPermissionResult;
 pub const onLifecycle = backend.onLifecycle;
 pub const onSafeArea = backend.onSafeArea;

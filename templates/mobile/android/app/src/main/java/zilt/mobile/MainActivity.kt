@@ -125,6 +125,12 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Bridge.activity = this
+        // v0.10.7：原生插件示例（echo 原样回显 args）
+        Bridge.registerNativePlugin(object : Bridge.NativePlugin {
+            override val name = "demoNative"
+            override val commands = listOf("echo")
+            override fun invoke(command: String, argsJson: String): String = argsJson
+        })
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
