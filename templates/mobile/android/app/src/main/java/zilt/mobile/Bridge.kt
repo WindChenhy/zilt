@@ -46,17 +46,18 @@ object Bridge {
         webView: WebView,
         filesDir: String,
         appId: String,
+        windowId: Int,
     ): String?
 
     @JvmStatic
-    external fun nativePostMessage(json: String)
+    external fun nativePostMessage(windowId: Int, json: String)
 
     // v0.10.8：真实窗口尺寸（窗口注册表）
     @JvmStatic
     external fun nativeOnWindowSize(width: Int, height: Int)
 
     @JvmStatic
-    external fun nativeOnPageFinished()
+    external fun nativeOnPageFinished(windowId: Int)
 
     @JvmStatic
     external fun nativeOnPickResult(json: String)
@@ -110,6 +111,49 @@ object Bridge {
     fun evaluateJs(script: String) {
         main.post { webView?.evaluateJavascript(script, null) }
     }
+
+    private val windows = LinkedHashMap<Int, WebView>()
+    private val activities = LinkedHashMap<Int, MainActivity>()
+    private var nextWindowId = 2
+
+    @JvmStatic
+    fun registerWindow(id: Int, activity: MainActivity, view: WebView) {
+        windows[id] = view
+        activities[id] = activity
+    }
+
+    @JvmStatic
+    fun unregisterWindow(id: Int) {
+        windows.remove(id)
+        activities.remove(id)
+        if (nextWindowId <= id) nextWindowId = id + 1
+    }
+
+    @JvmStatic
+    fun evaluateJsForWindow(id: Int, script: String) {
+        main.post { windows[id]?.evaluateJavascript(script, null) }
+    }
+
+    /** Zig window.create → 新 WindowActivity；返回字符串 id 供 JNI 解析。 */
+    @JvmStatic
+    fun spawnWindow(url: String, title: String): String {
+        val host = activity ?: return ""
+        val id = nextWindowId++
+        val intent = Intent(host, WindowActivity::class.java).apply {
+            putExtra("ziltWindowId", id)
+            putExtra("ziltUrl", url)
+            putExtra("ziltTitle", title)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        }
+        host.startActivity(intent)
+        return id.toString()
+    }
+
+    @JvmStatic
+    fun closeWindow(id: String) {
+        activities[id.toIntOrNull() ?: return]?.finish()
+    }
+
 
     @JvmStatic
     fun share(text: String, url: String, title: String) {

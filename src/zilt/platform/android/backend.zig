@@ -52,11 +52,12 @@ const StartFn = *const fn (
     webview: jni.jobject,
     files_dir: []const u8,
     app_id: []const u8,
+    window_id: u32,
 ) anyerror![]u8;
 
 var g_start: ?StartFn = null;
-var g_post: ?*const fn (json: []const u8) void = null;
-var g_page_finished: ?*const fn () void = null;
+var g_post: ?*const fn (window_id: u32, json: []const u8) void = null;
+var g_page_finished: ?*const fn (window_id: u32) void = null;
 var g_pick_result: ?*const fn (json: []const u8) void = null;
 /// v0.10.7：定位结果（LocationManager 回调 → mobileLocation 事件）
 var g_location_result: ?*const fn (json: []const u8) void = null;
@@ -91,17 +92,18 @@ pub fn start(
     webview: jni.jobject,
     files_dir: []const u8,
     app_id: []const u8,
+    window_id: u32,
 ) ![]u8 {
     const f = g_start orelse return error.AndroidNotInitialized;
-    return f(env, activity, webview, files_dir, app_id);
+    return f(env, activity, webview, files_dir, app_id, window_id);
 }
 
-pub fn postMessage(json: []const u8) void {
-    if (g_post) |f| f(json);
+pub fn postMessage(window_id: u32, json: []const u8) void {
+    if (g_post) |f| f(window_id, json);
 }
 
-pub fn onPageFinished() void {
-    if (g_page_finished) |f| f();
+pub fn onPageFinished(window_id: u32) void {
+    if (g_page_finished) |f| f(window_id);
 }
 
 pub fn onPickResult(json: []const u8) void {
@@ -186,9 +188,11 @@ fn Backend(comptime config: Config) type {
         last_deeplink_at: i64 = 0,
         page_loaded: bool = false,
         last_safe_area: [4]i32 = .{ 0, 0, 0, 0 },
-        /// v0.10.8：真实窗口注册表（当前只有首窗口；多窗口后续接入）
+        /// v0.10.8：真实窗口注册表 + 每窗 Activity/WebView
         wins: [8]?WinRow = @splat(null),
         win_count: usize = 0,
+        handles: [8]?WinHandle = @splat(null),
+        current_window: u32 = 1,
         /// v0.10.4：ACL 运行时授权表（`{files_dir}/acl.json`；与 Linux/Windows 同语义）。
         /// `install()` 里 init（path=null），`startImpl()` 拿到 files_dir 后补 path。
         /// 此前 `.capability_acl` 属空登记——本字段让登记名副其实。
@@ -231,17 +235,16 @@ fn Backend(comptime config: Config) type {
             webview: jni.jobject,
             files_dir: []const u8,
             app_id: []const u8,
+            window_id: u32,
         ) ![]u8 {
-            alog("[android] starting (app_id={s}, files={s})", .{ app_id, files_dir });
+            alog("[android] starting window={d} (app_id={s}, files={s})", .{ window_id, app_id, files_dir });
 
-            // 释放 Activity 重建前的引用
-            releaseRefs(env);
             inst.page_loaded = false;
             inst.activity = globalRef(env, activity);
             inst.webview = globalRef(env, webview);
-            inst.files_dir = try inst.alloc.dupe(u8, files_dir);
-            inst.app_id = try inst.alloc.dupe(u8, app_id);
-            inst.registerWindow(1, config.width, config.height);
+            inst.current_window = window_id;
+            inst.registerWindow(window_id, config.width, config.height);
+            inst.registerHandle(window_id, activity, webview);
 
             // Bridge 类全局引用必须在 UI 线程建立（native 线程 FindClass 走
             // bootstrap classloader，找不到应用类）。
@@ -330,6 +333,91 @@ fn Backend(comptime config: Config) type {
         }
 
         const WinRow = struct { id: u32, width: u32, height: u32, visible: bool, focused: bool };
+        const WinHandle = struct { id: u32, activity: jni.jobject, webview: jni.jobject, loaded: bool };
+
+        fn registerHandle(self: *Self, id: u32, activity: jni.jobject, webview: jni.jobject) void {
+            for (self.handles[0..self.win_count]) |*maybe| {
+                if (maybe.*) |*h| {
+                    if (h.id == id) {
+                        h.activity = activity;
+                        h.webview = webview;
+                        h.loaded = false;
+                        return;
+                    }
+                }
+            }
+            if (self.win_count >= self.handles.len) return;
+            self.handles[self.win_count] = .{
+                .id = id,
+                .activity = activity,
+                .webview = webview,
+                .loaded = false,
+            };
+        }
+
+        fn findHandle(self: *Self, id: u32) ?*WinHandle {
+            for (self.handles[0..self.win_count]) |*maybe| {
+                if (maybe.*) |*h| {
+                    if (h.id == id) return h;
+                }
+            }
+            return null;
+        }
+
+        fn setHandleLoaded(self: *Self, id: u32) void {
+            if (self.findHandle(id)) |h| h.loaded = true;
+        }
+
+        /// 投递到指定窗口；页面 runtime 未就绪时丢弃（与单窗口语义一致）。
+        fn deliverTo(window_id: u32, json: []const u8) void {
+            const h = inst.findHandle(window_id) orelse return;
+            if (!h.loaded) return;
+            var g = jni.acquire() orelse return;
+            defer g.deinit();
+            const script = std.fmt.allocPrint(
+                inst.alloc,
+                "if (typeof window.__ziltDeliver === 'function') window.__ziltDeliver({s})",
+                .{json},
+            ) catch return;
+            defer inst.alloc.free(script);
+            const s = jni.newString(g.env, script) orelse return;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, s);
+            var args = [_]jni.jvalue{ .{ .i = @intCast(window_id) }, .{ .l = s } };
+            _ = jni.callStaticVoid(g.env, "evaluateJsForWindow", "(ILjava/lang/String;)V", &args);
+        }
+
+        fn spawnWindowImpl(_: *anyopaque, opts: ipc.WindowOptions) ?u32 {
+            var g = jni.acquire() orelse return null;
+            defer g.deinit();
+            const url = jni.newString(g.env, opts.url orelse "index.html") orelse return null;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, url);
+            const title = jni.newString(g.env, opts.title) orelse return null;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, title);
+            var args = [_]jni.jvalue{ .{ .l = url }, .{ .l = title } };
+            const id_obj = jni.callStaticObject(g.env, "spawnWindow", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &args) orelse
+                return null;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, id_obj);
+            const text = jni.stringToUtf8(g.env, inst.alloc, id_obj) orelse return null;
+            defer inst.alloc.free(text);
+            const id = std.fmt.parseInt(u32, text, 10) catch return null;
+            inst.registerWindow(id, opts.width, opts.height);
+            return id;
+        }
+
+        fn windowImpl(_: *anyopaque, id: u32, cmd: ipc.WindowCmd) bool {
+            switch (cmd) {
+                .close => {
+                    var g = jni.acquire() orelse return false;
+                    defer g.deinit();
+                    const s = jni.newString(g.env, std.fmt.allocPrint(inst.alloc, "{d}", .{id}) catch return false) orelse return false;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, s);
+                    var args = [_]jni.jvalue{.{ .l = s }};
+                    _ = jni.callStaticVoid(g.env, "closeWindow", "(Ljava/lang/String;)V", &args);
+                    return true;
+                },
+                else => return false,
+            }
+        }
 
         fn registerWindow(self: *Self, id: u32, width: u32, height: u32) void {
             for (self.wins[0..self.win_count]) |*maybe| {
@@ -481,13 +569,13 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // IPC 上行
         // ------------------------------------------------------------------
-        fn postImpl(raw: []const u8) void {
+        fn postImpl(window_id: u32, raw: []const u8) void {
             const json = inst.alloc.dupe(u8, raw) catch return;
             defer inst.alloc.free(json);
-            handleRaw(json);
+            handleRaw(window_id, json);
         }
 
-        fn handleRaw(raw: []const u8) void {
+        fn handleRaw(window_id: u32, raw: []const u8) void {
             var decoded = ipc.decode(inst.alloc, raw) catch |err| {
                 alog("[android] ipc decode failed: {s}", .{@errorName(err)});
                 return;
@@ -498,24 +586,24 @@ fn Backend(comptime config: Config) type {
                     alog("[android] ipc invoke {s} id={d}", .{ inv.method, inv.id });
                     var arena = std.heap.ArenaAllocator.init(inst.alloc);
                     defer arena.deinit();
-                    const ctx = context(arena.allocator());
+                    const ctx = context(arena.allocator(), window_id);
                     const result: []const u8 = blk: {
                         if (builtin_cmds.dispatch(ctx, inv.method, inv.args_json)) |maybe| {
                             if (maybe) |json| break :blk json;
                         } else |err| {
                             alog("[android] builtin {s} failed: {s}", .{ inv.method, @errorName(err) });
-                            reject(inv.id, @errorName(err));
+                            reject(window_id, inv.id, @errorName(err));
                             return;
                         }
                         break :blk ipc.dispatch(config.commands, ctx, inv.method, inv.args_json) catch |err| {
                             alog("[android] invoke {s} failed: {s}", .{ inv.method, @errorName(err) });
-                            reject(inv.id, @errorName(err));
+                            reject(window_id, inv.id, @errorName(err));
                             return;
                         };
                     };
                     const resp = ipc.encodeResolve(inst.alloc, inv.id, result) catch return;
                     defer inst.alloc.free(resp);
-                    deliver(resp);
+                    deliverTo(window_id, resp);
                 },
                 .event => |ev| {
                     if (std.mem.eql(u8, ev.name, "__zilt.androidProbe")) {
@@ -524,18 +612,18 @@ fn Backend(comptime config: Config) type {
                     }
                     var arena = std.heap.ArenaAllocator.init(inst.alloc);
                     defer arena.deinit();
-                    _ = ipc.dispatchEvent(config.events, context(arena.allocator()), ev.name, ev.payload_json);
+                    _ = ipc.dispatchEvent(config.events, context(arena.allocator(), window_id), ev.name, ev.payload_json);
                 },
                 .ignore => {},
             }
         }
 
-        fn context(alloc: std.mem.Allocator) ipc.Context {
+        fn context(alloc: std.mem.Allocator, window_id: u32) ipc.Context {
             return .{
                 .allocator = alloc,
                 .msg_allocator = inst.alloc,
                 .backend = @ptrCast(&inst),
-                .window_id = 1,
+                .window_id = window_id,
                 .emit_fn = emitEntry,
                 .quit_fn = quitEntry,
                 .clipboard_read_data_fn = clipReadData,
@@ -544,12 +632,14 @@ fn Backend(comptime config: Config) type {
                 .mobile_fn = mobileEntry,
                 .native_plugin_fn = nativePluginEntry,
                 .window_query_fn = windowQueryEntry,
+                .window_fn = windowImpl,
+                .spawn_window_fn = spawnWindowImpl,
                 .notification_show_fn = notifShow,
             };
         }
 
-        fn emitEntry(_: *anyopaque, _: u32, message_json: []const u8) void {
-            deliver(message_json);
+        fn emitEntry(_: *anyopaque, window_id: u32, message_json: []const u8) void {
+            deliverTo(window_id, message_json);
         }
 
         fn quitEntry(_: *anyopaque, code: u8) void {
@@ -560,10 +650,10 @@ fn Backend(comptime config: Config) type {
             }
         }
 
-        fn reject(id: u64, name: []const u8) void {
+        fn reject(window_id: u32, id: u64, name: []const u8) void {
             const resp = ipc.encodeReject(inst.alloc, id, name) catch return;
             defer inst.alloc.free(resp);
-            deliver(resp);
+            deliverTo(window_id, resp);
         }
 
         fn deliver(json: []const u8) void {
@@ -595,8 +685,9 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // 页面完成 / 探针
         // ------------------------------------------------------------------
-        fn pageFinishedImpl() void {
+        fn pageFinishedImpl(window_id: u32) void {
             inst.page_loaded = true;
+            inst.setHandleLoaded(window_id);
             alog("[android] page loaded", .{});
             // 初始安全区（insets 回调可能早于 runtime 注入）
             const sa = inst.last_safe_area;
@@ -662,6 +753,9 @@ fn Backend(comptime config: Config) type {
             });
             alog("[android] winListOk={s} winList={s}", .{
                 jsonField(payload, "winListOk"), jsonField(payload, "winList"),
+            });
+            alog("[android] win2Ok={s} win2List={s}", .{
+                jsonField(payload, "win2Ok"), jsonField(payload, "win2List"),
             });
             // v0.10.6：JS 插件宿主（-1 = runtime 未注入 window.zilt.mobilePlugins）
             alog("[android] mobilePlugins count={s} names={s}", .{
@@ -1543,6 +1637,13 @@ const probe_js =
     \\    winList = await window.zilt.window.list();
     \\    winListOk = Array.isArray(winList) && winList.length > 0 && winList[0].id === 1 && winList[0].width > 0;
     \\  } catch (e) { winListOk = false; }
+    \\  let win2Ok = false, win2List = null;
+    \\  try {
+    \\    await window.zilt.window.create({ url: "index.html?second=1", title: "Second" });
+    \\    await new Promise(function(resolve) { setTimeout(resolve, 1200); });
+    \\    win2List = await window.zilt.window.list();
+    \\    win2Ok = Array.isArray(win2List) && win2List.length >= 2;
+    \\  } catch (e) { win2Ok = false; }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -1559,7 +1660,7 @@ const probe_js =
     \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
     \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches), geoWired: geoWired,
     \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList,
-    \\             winListOk: winListOk, winList: winList,
+    \\             winListOk: winListOk, winList: winList, win2Ok: win2Ok, win2List: win2List,
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,

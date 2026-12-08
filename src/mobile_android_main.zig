@@ -40,6 +40,7 @@ pub export fn Java_zilt_mobile_Bridge_nativeStart(
     webview: jni.jobject,
     files_dir: jni.jstring,
     app_id: jni.jstring,
+    window_id: c_int,
 ) callconv(.c) ?jni.jstring {
     _ = clazz;
     const alloc = std.heap.page_allocator;
@@ -47,7 +48,7 @@ pub export fn Java_zilt_mobile_Bridge_nativeStart(
     defer alloc.free(dir);
     const id = jni.stringToUtf8(env, alloc, app_id) orelse return null;
     defer alloc.free(id);
-    const boot = zilt.mobile_android.start(env, activity, webview, dir, id) catch return null;
+    const boot = zilt.mobile_android.start(env, activity, webview, dir, id, @intCast(window_id)) catch return null;
     defer alloc.free(boot);
     return jni.newString(env, boot);
 }
@@ -55,20 +56,22 @@ pub export fn Java_zilt_mobile_Bridge_nativeStart(
 pub export fn Java_zilt_mobile_Bridge_nativePostMessage(
     env: ?*jni.Env,
     clazz: jni.jclass,
+    window_id: c_int,
     json: jni.jstring,
 ) callconv(.c) void {
     _ = clazz;
     const alloc = std.heap.page_allocator;
     const text = jni.stringToUtf8(env, alloc, json) orelse return;
     defer alloc.free(text);
-    zilt.mobile_android.postMessage(text);
+    zilt.mobile_android.postMessage(@intCast(window_id), text);
 }
 
 pub export fn Java_zilt_mobile_Bridge_nativeOnPageFinished(
     _: ?*jni.Env,
     _: jni.jclass,
+    window_id: c_int,
 ) callconv(.c) void {
-    zilt.mobile_android.onPageFinished();
+    zilt.mobile_android.onPageFinished(@intCast(window_id));
 }
 
 pub export fn Java_zilt_mobile_Bridge_nativeOnPickResult(

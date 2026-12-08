@@ -237,7 +237,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick`（见 §6.5） |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |
-| `.window`（移动端） | v0.10.8 起有真实窗口注册表：`list()` / `state()` 返回首窗口实际尺寸、可见/聚焦；**`create` / `close` 仍 NotSupported**（下一片接 iOS UIScene / Android Activity Embedding） | — |
+| `.window`（移动端） | v0.10.8：真实窗口注册表；Android 已接多 Activity，`create` 开第二窗口、`close` 关窗、`list` 多窗；iOS 仍首窗口，`create` 返回 NotSupported（UIScene 待接） | Android 第二窗口为独立 Activity/WebView；iOS 需 iPad UIScene |
 | `.store`（iOS 模拟器） | ad-hoc 签名下 Keychain 不可用（`SecItemAdd` 返回 `-34018`）→ 降级明文 | 真机验证 |
 | `.mobile` 动作集 | **两端不对称**：iOS 仅 `share`/`haptic`/`pick`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
 | `.fs_watch`（macOS） | `renamed_old` / `renamed_new` 不产生（kqueue 不区分 rename 与 delete+create）；added/modified/removed 已实装 | — |

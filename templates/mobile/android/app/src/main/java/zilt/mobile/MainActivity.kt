@@ -63,7 +63,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 
-class MainActivity : FragmentActivity() {
+open class MainActivity : FragmentActivity() {
     companion object {
         private const val TAG = "Zilt"
         private const val ORIGIN = "https://zilt.app"
@@ -72,6 +72,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private lateinit var webView: WebView
+    private val windowId: Int = intent.getIntExtra("ziltWindowId", 1)
     private lateinit var assetLoader: WebViewAssetLoader
     @Volatile
     private var bootJs: String = ""
@@ -145,6 +146,7 @@ class MainActivity : FragmentActivity() {
         webView = WebView(this)
         setContentView(webView)
         Bridge.webView = webView
+        Bridge.registerWindow(windowId, this, webView)
         webView.post { Bridge.nativeOnWindowSize(webView.width, webView.height) }
 
         val settings = webView.settings
@@ -189,7 +191,7 @@ class MainActivity : FragmentActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 Log.i(TAG, "[android] page finished $url")
-                Bridge.nativeOnPageFinished()
+                Bridge.nativeOnPageFinished(windowId)
             }
 
             override fun onReceivedError(
@@ -219,7 +221,7 @@ class MainActivity : FragmentActivity() {
                         replyProxy: JavaScriptReplyProxy,
                     ) {
                         if (!isMainFrame) return
-                        message.data?.let { Bridge.nativePostMessage(it) }
+                        message.data?.let { Bridge.nativePostMessage(windowId, it) }
                     }
                 },
             )
@@ -263,6 +265,7 @@ class MainActivity : FragmentActivity() {
             webView,
             filesDir.absolutePath,
             packageName,
+            windowId,
         ) ?: run {
             Log.e(TAG, "[android] nativeStart failed")
             ""
@@ -281,7 +284,8 @@ class MainActivity : FragmentActivity() {
             Log.i(TAG, "[android] runtime injected into index.html (fallback)")
         }
 
-        webView.loadUrl(START_URL)
+        val startUrl = intent.getStringExtra("ziltUrl") ?: START_URL
+        webView.loadUrl(if (startUrl.startsWith("http")) startUrl else "$ORIGIN/$startUrl")
         handleIntent(intent)
         ViewCompat.requestApplyInsets(webView)
 
@@ -312,6 +316,11 @@ class MainActivity : FragmentActivity() {
         Bridge.webView = null
         Bridge.activity = null
         webView.destroy()
+        super.onDestroy()
+    }
+
+    override fun onDestroy() {
+        Bridge.unregisterWindow(windowId)
         super.onDestroy()
     }
 
@@ -362,7 +371,7 @@ class MainActivity : FragmentActivity() {
     inner class BridgeInterface {
         @JavascriptInterface
         fun postMessage(json: String) {
-            Bridge.nativePostMessage(json)
+            Bridge.nativePostMessage(windowId, json)
         }
     }
 
