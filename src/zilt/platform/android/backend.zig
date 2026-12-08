@@ -1640,7 +1640,6 @@ const probe_js =
     \\  let win2Ok = false, win2List = null;
     \\  try {
     \\    await window.zilt.window.create({ url: "index.html?second=1", title: "Second" });
-    \\    await new Promise(function(resolve) { setTimeout(resolve, 1200); });
     \\    win2List = await window.zilt.window.list();
     \\    win2Ok = Array.isArray(win2List) && win2List.length >= 2;
     \\  } catch (e) { win2Ok = false; }

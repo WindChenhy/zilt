@@ -206,6 +206,7 @@ jobs:
             grep -qF "[android] bioWired=true" android-run.log
             grep -qF "[android] nativeOk=true" android-run.log
             grep -qF "[android] winListOk=true" android-run.log
+            grep -qF "[android] starting window=2" android-run.log
             grep -qF "[android] win2Ok=true" android-run.log
             # v0.10.5：HTTP 往返（JNI + OkHttp 异步 → httpResponse 事件）+ 明文预检
             grep -qF "[android] http probe dispatched" android-run.log
