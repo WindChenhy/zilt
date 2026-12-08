@@ -83,6 +83,11 @@ const probe_js =
     \\    nativeOk = nativeList.length > 0 && r && r.n === 7;
     \\    if (!nativeOk) nativeErr = r && (r.error || JSON.stringify(r));
     \\  } catch (e) { nativeOk = false; nativeErr = String(e); }
+    \\  let winListOk = false, winList = null;
+    \\  try {
+    \\    winList = await window.zilt.window.list();
+    \\    winListOk = Array.isArray(winList) && winList.length > 0 && winList[0].id === 1 && winList[0].width > 0;
+    \\  } catch (e) { winListOk = false; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -98,7 +103,8 @@ const probe_js =
     \\             safeBottom: (window.__ziltSafeArea || {}).bottom,
     \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
     \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired,
-    \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList, nativeErr: nativeErr}});
+    \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList, nativeErr: nativeErr,
+    \\             winListOk: winListOk, winList: winList}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -140,6 +146,9 @@ fn Backend(comptime config: Config) type {
         pending_location_id: ?[]u8 = null,
         /// v0.10.7：生物识别（LAContext；reply 用全局 block，无捕获）
         pending_biometric_id: ?[]u8 = null,
+        /// v0.10.8：真实窗口注册表（当前只有首窗口；多窗口后续接入）
+        wins: [8]?WinRow = @splat(null),
+        win_count: usize = 0,
         pick_seq: u32 = 0,
         /// v0.10.4：ACL 运行时授权表（`{storage_root}/acl.json`；与 Linux/Windows 同语义）。
         /// `main()` 里 init（path=null），`initStorage()` 补 path 后 ensureLoaded。
@@ -432,11 +441,72 @@ fn Backend(comptime config: Config) type {
             inst.root_vc = vc;
             _ = msg0(void, window, "makeKeyAndVisible");
             inst.window = window;
+            inst.registerWindow(1, @intFromFloat(bounds.size.width), @intFromFloat(bounds.size.height));
             ilog("[ios] window created {d}x{d}", .{
                 @as(u32, @intFromFloat(bounds.size.width)),
                 @as(u32, @intFromFloat(bounds.size.height)),
             });
             return true;
+        }
+
+        const WinRow = struct { id: u32, width: u32, height: u32, visible: bool, focused: bool };
+
+        fn registerWindow(self: *Self, id: u32, width: u32, height: u32) void {
+            for (self.wins[0..self.win_count]) |*w| {
+                if (w.*) |*row| {
+                    if (row.id == id) {
+                        row.width = width;
+                        row.height = height;
+                        return;
+                    }
+                }
+            }
+            if (self.win_count >= self.wins.len) return;
+            self.wins[self.win_count] = .{ .id = id, .width = width, .height = height, .visible = true, .focused = true };
+            self.win_count += 1;
+        }
+
+        fn setWindowState(self: *Self, id: u32, visible: bool, focused: bool) void {
+            for (self.wins[0..self.win_count]) |*maybe| {
+                if (maybe.*) |*row| {
+                    if (row.id == id) {
+                        row.visible = visible;
+                        row.focused = focused;
+                        return;
+                    }
+                }
+            }
+        }
+
+        /// `window.list()` → 真实窗口数组；单窗口查询返回对象。
+        fn windowQueryEntry(backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator) ?[]u8 {
+            const self: *Self = @ptrCast(@alignCast(backend));
+            if (window_id == ipc.WINDOW_LIST_ALL) {
+                var out: std.ArrayListUnmanaged(u8) = .empty;
+                errdefer out.deinit(alloc);
+                out.append(alloc, '[') catch return null;
+                for (self.wins[0..self.win_count], 0..) |maybe, i| {
+                    const row = maybe orelse continue;
+                    if (i > 0) out.append(alloc, ',') catch return null;
+                    const js = std.fmt.allocPrint(alloc,
+                        "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
+                        .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
+                    ) catch return null;
+                    defer alloc.free(js);
+                    out.appendSlice(alloc, js) catch return null;
+                }
+                out.append(alloc, ']') catch return null;
+                return out.toOwnedSlice(alloc) catch null;
+            }
+            for (self.wins[0..self.win_count]) |maybe| {
+                const row = maybe orelse continue;
+                if (row.id != window_id) continue;
+                return std.fmt.allocPrint(alloc,
+                    "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
+                    .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
+                ) catch null;
+            }
+            return null;
         }
 
         fn onViewDidLoad(self: Id, _: Sel) callconv(.c) void {
@@ -544,18 +614,22 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         fn onEnterBackground(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle background", .{});
+            inst.setWindowState(1, false, false);
             emitEvent("mobileLifecycle", "{\"state\":\"background\"}");
         }
         fn onEnterForeground(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle foreground", .{});
+            inst.setWindowState(1, true, false);
             emitEvent("mobileLifecycle", "{\"state\":\"foreground\"}");
         }
         fn onBecomeActive(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle active", .{});
+            inst.setWindowState(1, true, true);
             emitEvent("mobileLifecycle", "{\"state\":\"active\"}");
         }
         fn onResignActive(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle inactive", .{});
+            inst.setWindowState(1, true, false);
             emitEvent("mobileLifecycle", "{\"state\":\"inactive\"}");
         }
         fn onMemoryWarning(_: Id, _: Sel, _: Id) callconv(.c) void {
@@ -584,6 +658,7 @@ fn Backend(comptime config: Config) type {
                 @as(i64, @intFromFloat(size.width)), @as(i64, @intFromFloat(size.height)),
             });
             layoutWebview(self);
+            inst.registerWindow(1, @intFromFloat(size.width), @intFromFloat(size.height));
             emitEvent(
                 "orientationChanged",
                 if (size.width > size.height) "{\"orientation\":\"landscape\"}" else "{\"orientation\":\"portrait\"}",
@@ -832,6 +907,9 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "nativeOk"), jsonField(ev.payload_json, "nativeList"),
                             jsonField(ev.payload_json, "nativeErr"),
                         });
+                        ilog("[ios] winListOk={s} winList={s}", .{
+                            jsonField(ev.payload_json, "winListOk"), jsonField(ev.payload_json, "winList"),
+                        });
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
                             jsonField(ev.payload_json, "shareOk"),
                             jsonField(ev.payload_json, "hapticOk"),
@@ -861,6 +939,7 @@ fn Backend(comptime config: Config) type {
                 .system_fn = systemEntry,
                 .mobile_fn = mobileEntry,
                 .native_plugin_fn = nativePluginEntry,
+                .window_query_fn = windowQueryEntry,
                 .notification_show_fn = notifShow,
             };
         }

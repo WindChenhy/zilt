@@ -123,6 +123,18 @@ pub export fn Java_zilt_mobile_Bridge_nativeOnNativePluginResult(
     zilt.mobile_android.onNativePluginResult(rid, ok != 0, text);
 }
 
+pub export fn Java_zilt_mobile_Bridge_nativeOnWindowSize(
+    env: ?*jni.Env,
+    clazz: jni.jclass,
+    width: c_int,
+    height: c_int,
+) callconv(.c) void {
+    _ = env;
+    _ = clazz;
+    if (width <= 0 or height <= 0) return;
+    zilt.mobile_android.onWindowSize(@intCast(width), @intCast(height));
+}
+
 pub export fn Java_zilt_mobile_Bridge_nativeOnPermissionResult(
     env: ?*jni.Env,
     clazz: jni.jclass,

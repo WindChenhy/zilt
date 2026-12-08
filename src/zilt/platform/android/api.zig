@@ -17,6 +17,8 @@ pub const onLocationResult = backend.onLocationResult;
 pub const onBiometricResult = backend.onBiometricResult;
 // v0.10.7：原生插件结果
 pub const onNativePluginResult = backend.onNativePluginResult;
+// v0.10.8：真实窗口尺寸
+pub const onWindowSize = backend.onWindowSize;
 pub const onPermissionResult = backend.onPermissionResult;
 pub const onLifecycle = backend.onLifecycle;
 pub const onSafeArea = backend.onSafeArea;

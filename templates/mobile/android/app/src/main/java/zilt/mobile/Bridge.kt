@@ -51,6 +51,10 @@ object Bridge {
     @JvmStatic
     external fun nativePostMessage(json: String)
 
+    // v0.10.8：真实窗口尺寸（窗口注册表）
+    @JvmStatic
+    external fun nativeOnWindowSize(width: Int, height: Int)
+
     @JvmStatic
     external fun nativeOnPageFinished()
 

@@ -145,6 +145,7 @@ class MainActivity : FragmentActivity() {
         webView = WebView(this)
         setContentView(webView)
         Bridge.webView = webView
+        webView.post { Bridge.nativeOnWindowSize(webView.width, webView.height) }
 
         val settings = webView.settings
         settings.javaScriptEnabled = true
@@ -316,6 +317,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        webView.post { Bridge.nativeOnWindowSize(webView.width, webView.height) }
         Bridge.nativeOnOrientation(
             if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait",
         )

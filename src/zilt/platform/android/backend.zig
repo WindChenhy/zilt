@@ -64,6 +64,8 @@ var g_location_result: ?*const fn (json: []const u8) void = null;
 var g_biometric_result: ?*const fn (json: []const u8) void = null;
 /// v0.10.7：原生插件结果（Kotlin → nativePluginResult）
 var g_native_plugin_result: ?*const fn (request_id: []const u8, ok: bool, json: []const u8) void = null;
+/// v0.10.8：真实窗口尺寸（Kotlin → 窗口注册表）
+var g_window_size: ?*const fn (width: u32, height: u32) void = null;
 var g_permission_result: ?*const fn (kind: []const u8, granted: bool) void = null;
 var g_lifecycle: ?*const fn (event: []const u8) void = null;
 var g_safe_area: ?*const fn (top: i32, right: i32, bottom: i32, left: i32) void = null;
@@ -116,6 +118,10 @@ pub fn onBiometricResult(json: []const u8) void {
 
 pub fn onNativePluginResult(request_id: []const u8, ok: bool, json: []const u8) void {
     if (g_native_plugin_result) |f| f(request_id, ok, json);
+}
+
+pub fn onWindowSize(width: u32, height: u32) void {
+    if (g_window_size) |f| f(width, height);
 }
 
 pub fn onPermissionResult(kind: []const u8, granted: bool) void {
@@ -180,6 +186,9 @@ fn Backend(comptime config: Config) type {
         last_deeplink_at: i64 = 0,
         page_loaded: bool = false,
         last_safe_area: [4]i32 = .{ 0, 0, 0, 0 },
+        /// v0.10.8：真实窗口注册表（当前只有首窗口；多窗口后续接入）
+        wins: [8]?WinRow = @splat(null),
+        win_count: usize = 0,
         /// v0.10.4：ACL 运行时授权表（`{files_dir}/acl.json`；与 Linux/Windows 同语义）。
         /// `install()` 里 init（path=null），`startImpl()` 拿到 files_dir 后补 path。
         /// 此前 `.capability_acl` 属空登记——本字段让登记名副其实。
@@ -200,6 +209,7 @@ fn Backend(comptime config: Config) type {
             g_location_result = &locationResultImpl;
             g_biometric_result = &biometricResultImpl;
             g_native_plugin_result = &nativePluginResultImpl;
+            g_window_size = &windowSizeImpl;
             g_permission_result = &permissionResultImpl;
             g_lifecycle = &lifecycleImpl;
             g_safe_area = &safeAreaImpl;
@@ -231,6 +241,7 @@ fn Backend(comptime config: Config) type {
             inst.webview = globalRef(env, webview);
             inst.files_dir = try inst.alloc.dupe(u8, files_dir);
             inst.app_id = try inst.alloc.dupe(u8, app_id);
+            inst.registerWindow(1, config.width, config.height);
 
             // Bridge 类全局引用必须在 UI 线程建立（native 线程 FindClass 走
             // bootstrap classloader，找不到应用类）。
@@ -316,6 +327,65 @@ fn Backend(comptime config: Config) type {
                     std.fmt.allocPrint(alloc, "{s}/cache/tmp", .{files}) catch null,
                 else => null,
             };
+        }
+
+        const WinRow = struct { id: u32, width: u32, height: u32, visible: bool, focused: bool };
+
+        fn registerWindow(self: *Self, id: u32, width: u32, height: u32) void {
+            for (self.wins[0..self.win_count]) |*maybe| {
+                if (maybe.*) |*row| {
+                    if (row.id == id) {
+                        row.width = width;
+                        row.height = height;
+                        return;
+                    }
+                }
+            }
+            if (self.win_count >= self.wins.len) return;
+            self.wins[self.win_count] = .{ .id = id, .width = width, .height = height, .visible = true, .focused = true };
+            self.win_count += 1;
+        }
+
+        fn setWindowState(self: *Self, id: u32, visible: bool, focused: bool) void {
+            for (self.wins[0..self.win_count]) |*maybe| {
+                if (maybe.*) |*row| {
+                    if (row.id == id) {
+                        row.visible = visible;
+                        row.focused = focused;
+                        return;
+                    }
+                }
+            }
+        }
+
+        fn windowQueryEntry(backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator) ?[]u8 {
+            const self: *Self = @ptrCast(@alignCast(backend));
+            if (window_id == ipc.WINDOW_LIST_ALL) {
+                var out: std.ArrayListUnmanaged(u8) = .empty;
+                errdefer out.deinit(alloc);
+                out.append(alloc, '[') catch return null;
+                for (self.wins[0..self.win_count], 0..) |maybe, i| {
+                    const row = maybe orelse continue;
+                    if (i > 0) out.append(alloc, ',') catch return null;
+                    const js = std.fmt.allocPrint(alloc,
+                        "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
+                        .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
+                    ) catch return null;
+                    defer alloc.free(js);
+                    out.appendSlice(alloc, js) catch return null;
+                }
+                out.append(alloc, ']') catch return null;
+                return out.toOwnedSlice(alloc) catch null;
+            }
+            for (self.wins[0..self.win_count]) |maybe| {
+                const row = maybe orelse continue;
+                if (row.id != window_id) continue;
+                return std.fmt.allocPrint(alloc,
+                    "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
+                    .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
+                ) catch null;
+            }
+            return null;
         }
 
         fn fsEnv() fs_shared.Env {
@@ -473,6 +543,7 @@ fn Backend(comptime config: Config) type {
                 .system_fn = systemEntry,
                 .mobile_fn = mobileEntry,
                 .native_plugin_fn = nativePluginEntry,
+                .window_query_fn = windowQueryEntry,
                 .notification_show_fn = notifShow,
             };
         }
@@ -589,6 +660,9 @@ fn Backend(comptime config: Config) type {
             alog("[android] nativeOk={s} nativeList={s}", .{
                 jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
             });
+            alog("[android] winListOk={s} winList={s}", .{
+                jsonField(payload, "winListOk"), jsonField(payload, "winList"),
+            });
             // v0.10.6：JS 插件宿主（-1 = runtime 未注入 window.zilt.mobilePlugins）
             alog("[android] mobilePlugins count={s} names={s}", .{
                 jsonField(payload, "pluginCount"), jsonField(payload, "pluginNames"),
@@ -606,11 +680,21 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         fn lifecycleImpl(event: []const u8) void {
             alog("[android] lifecycle {s}", .{event});
+            if (std.mem.eql(u8, event, "background")) inst.setWindowState(1, false, false)
+            else if (std.mem.eql(u8, event, "foreground")) inst.setWindowState(1, true, false)
+            else if (std.mem.eql(u8, event, "active")) inst.setWindowState(1, true, true)
+            else if (std.mem.eql(u8, event, "inactive")) inst.setWindowState(1, true, false);
             const payload = std.fmt.allocPrint(inst.alloc, "{{\"state\":{f},\"event\":{f}}}", .{
                 std.json.fmt(event, .{}), std.json.fmt(event, .{}),
             }) catch return;
             defer inst.alloc.free(payload);
             emitEvent("mobileLifecycle", payload);
+        }
+
+        fn windowSizeImpl(width: u32, height: u32) void {
+            if (width == 0 or height == 0) return;
+            inst.registerWindow(1, width, height);
+            alog("[android] window size {d}x{d}", .{ width, height });
         }
 
         fn safeAreaImpl(top: i32, right: i32, bottom: i32, left: i32) void {
@@ -1454,6 +1538,11 @@ const probe_js =
     \\    const r = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 });
     \\    nativeOk = nativeList.length > 0 && r && r.n === 7;
     \\  } catch (e) { nativeOk = false; }
+    \\  let winListOk = false, winList = null;
+    \\  try {
+    \\    winList = await window.zilt.window.list();
+    \\    winListOk = Array.isArray(winList) && winList.length > 0 && winList[0].id === 1 && winList[0].width > 0;
+    \\  } catch (e) { winListOk = false; }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -1470,6 +1559,7 @@ const probe_js =
     \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
     \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches), geoWired: geoWired,
     \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList,
+    \\             winListOk: winListOk, winList: winList,
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,
