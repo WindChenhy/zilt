@@ -313,14 +313,10 @@ open class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         Bridge.nativeOnLifecycle("destroy")
+        Bridge.unregisterWindow(windowId)
         Bridge.webView = null
         Bridge.activity = null
         webView.destroy()
-        super.onDestroy()
-    }
-
-    override fun onDestroy() {
-        Bridge.unregisterWindow(windowId)
         super.onDestroy()
     }
 

@@ -266,6 +266,7 @@ fn runInit(raw_args: []const []const u8) !u8 {
             "app/src/main/AndroidManifest.xml",
             "app/src/main/java/zilt/mobile/Bridge.kt",
             "app/src/main/java/zilt/mobile/MainActivity.kt",
+            "app/src/main/java/zilt/mobile/WindowActivity.kt",
             "app/src/main/java/zilt/mobile/StoreCrypto.kt",
             "app/src/main/res/drawable/ic_launcher.xml",
             "app/src/main/res/values/strings.xml",
