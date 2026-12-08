@@ -72,7 +72,7 @@ open class MainActivity : FragmentActivity() {
     }
 
     private lateinit var webView: WebView
-    private val windowId: Int = intent.getIntExtra("ziltWindowId", 1)
+    private var windowId: Int = 1
     private lateinit var assetLoader: WebViewAssetLoader
     @Volatile
     private var bootJs: String = ""
@@ -125,6 +125,7 @@ open class MainActivity : FragmentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        windowId = intent.getIntExtra("ziltWindowId", 1)
         Bridge.activity = this
         // v0.10.7：原生插件示例（echo 原样回显 args）
         Bridge.registerNativePlugin(object : Bridge.NativePlugin {
