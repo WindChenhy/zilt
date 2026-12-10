@@ -187,6 +187,8 @@ fn Backend(comptime config: Config) type {
         last_deeplink: ?[]u8 = null,
         last_deeplink_at: i64 = 0,
         page_loaded: bool = false,
+        /// 冒烟探针是否已注入（只对首窗口跑一次）
+        probe_started: bool = false,
         last_safe_area: [4]i32 = .{ 0, 0, 0, 0 },
         /// v0.10.8：真实窗口注册表 + 每窗 Activity/WebView
         wins: [8]?WinRow = @splat(null),
@@ -241,11 +243,16 @@ fn Backend(comptime config: Config) type {
             alog("[android] starting window={d} (app_id={s}, files={s})", .{ window_id, app_id, files_dir });
 
             inst.page_loaded = false;
+            // 同一窗口重建（旋转/返回）时先释放它自己的全局引用，避免泄漏
+            inst.releaseWindowRefs(env, window_id);
             inst.activity = globalRef(env, activity);
             inst.webview = globalRef(env, webview);
             inst.current_window = window_id;
             inst.registerWindow(window_id, config.width, config.height);
             inst.registerHandle(window_id, activity, webview);
+            // v0.10.8：各窗口共享同一沙盒根；files_dir/app_id 只初始化一次
+            if (inst.files_dir.len == 0) inst.files_dir = try inst.alloc.dupe(u8, files_dir);
+            if (inst.app_id.len == 0) inst.app_id = try inst.alloc.dupe(u8, app_id);
 
             // Bridge 类全局引用必须在 UI 线程建立（native 线程 FindClass 走
             // bootstrap classloader，找不到应用类）。
@@ -334,7 +341,13 @@ fn Backend(comptime config: Config) type {
         }
 
         const WinRow = struct { id: u32, width: u32, height: u32, visible: bool, focused: bool };
-        const WinHandle = struct { id: u32, activity: jni.jobject, webview: jni.jobject, loaded: bool };
+        const WinHandle = struct {
+            id: u32,
+            /// 每个窗口各自持有全局引用（窗口重建时只释放自己那份）
+            activity: ?jni.jobject = null,
+            webview: ?jni.jobject = null,
+            loaded: bool = false,
+        };
 
         fn registerHandle(self: *Self, id: u32, activity: jni.jobject, webview: jni.jobject) void {
             for (self.handles[0..self.handle_count]) |*maybe| {
@@ -487,6 +500,19 @@ fn Backend(comptime config: Config) type {
                 .acl = &inst.acl,
                 .security_options = config.security,
             };
+        }
+
+        /// 释放单个窗口持有的全局引用（只影响该窗口）。
+        fn releaseWindowRefs(self: *Self, env: ?*jni.Env, window_id: u32) void {
+            const h = self.findHandle(window_id) orelse return;
+            if (env) |e| {
+                if (e.*.DeleteGlobalRef) |del| {
+                    if (h.activity) |a| del(env, a);
+                    if (h.webview) |w| del(env, w);
+                }
+            }
+            h.activity = null;
+            h.webview = null;
         }
 
         fn releaseRefs(env: ?*jni.Env) void {
@@ -678,6 +704,15 @@ fn Backend(comptime config: Config) type {
             deliver(ev);
         }
 
+        fn evalJsIn(window_id: u32, script: []const u8) void {
+            var g = jni.acquire() orelse return;
+            defer g.deinit();
+            const s = jni.newString(g.env, script) orelse return;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, s);
+            var args = [_]jni.jvalue{ .{ .i = @intCast(window_id) }, .{ .l = s } };
+            _ = jni.callStaticVoid(g.env, "evaluateJsForWindow", "(ILjava/lang/String;)V", &args);
+        }
+
         fn evalJs(script: []const u8) void {
             var g = jni.acquire() orelse return;
             defer g.deinit();
@@ -700,7 +735,7 @@ fn Backend(comptime config: Config) type {
             ) catch null;
             if (sa_js) |js| {
                 defer inst.alloc.free(js);
-                evalJs(js);
+                evalJsIn(window_id, js);
             }
             // 冷启动深链在页面就绪后补发
             if (inst.pending_deeplink) |url| {
@@ -714,6 +749,10 @@ fn Backend(comptime config: Config) type {
                     emitEvent("deepLink", p);
                 }
             }
+            // 冒烟探针只给首窗口注入一次：探针内部会 window.create，
+            // 每窗都跑会递归开窗（实测 1→9 窗口）。
+            if (window_id != 1 or inst.probe_started) return;
+            inst.probe_started = true;
             var g = jni.acquire() orelse return;
             defer g.deinit();
             _ = jni.callWithString(g.env, "evaluateJs", "(Ljava/lang/String;)V", probe_js, false);
