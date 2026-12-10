@@ -567,11 +567,11 @@ open class MainActivity : FragmentActivity() {
         return clip.getItemAt(0).coerceToText(this)?.toString()
     }
 
+    // 同步写：read 是同步的，若这里 runOnUiThread 异步投递，
+    // `write(); read()` 会读到旧值（CI 曾出现 clipboard=null）。
     fun clipboardWrite(text: String) {
-        runOnUiThread {
-            val manager = getSystemService(ClipboardManager::class.java) ?: return@runOnUiThread
-            manager.setPrimaryClip(ClipData.newPlainText("zilt", text))
-        }
+        val manager = getSystemService(ClipboardManager::class.java) ?: return
+        manager.setPrimaryClip(ClipData.newPlainText("zilt", text))
     }
 
     fun notify(title: String, body: String) {
