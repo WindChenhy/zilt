@@ -37,7 +37,7 @@ extern "c" fn __android_log_print(prio: c_int, tag: [*:0]const u8, fmt: [*:0]con
 /// logcat 断言用（`adb logcat -s Zilt:I`）。std.debug.print 的 stderr 在
 /// Android 上不进 logcat，必须走 liblog。
 fn alog(comptime fmt: []const u8, args: anytype) void {
-    var buf: [1024]u8 = undefined;
+    var buf: [4096]u8 = undefined;
     const msg = std.fmt.bufPrint(buf[0 .. buf.len - 1], fmt, args) catch return;
     buf[msg.len] = 0;
     _ = __android_log_print(4, "Zilt", "%s", @as([*:0]const u8, @ptrCast(&buf)));
@@ -1477,7 +1477,7 @@ fn Backend(comptime config: Config) type {
             const io = androidGlobalIo();
             const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch return null;
             defer file.close(io);
-            var buf: [4096]u8 = undefined;
+            var buf: [1024]u8 = undefined;
             var reader = file.reader(io, &buf);
             return reader.interface.allocRemaining(alloc, .limited(16 << 20)) catch null;
         }
@@ -1592,7 +1592,7 @@ const SecretStore = struct {
 fn BackendRead(path: []const u8, alloc: std.mem.Allocator) ?[]u8 {
     const file = std.Io.Dir.openFileAbsolute(androidGlobalIo(), path, .{}) catch return null;
     defer file.close(androidGlobalIo());
-    var buf: [4096]u8 = undefined;
+    var buf: [1024]u8 = undefined;
     var reader = file.reader(androidGlobalIo(), &buf);
     return reader.interface.allocRemaining(alloc, .limited(16 << 20)) catch null;
 }
@@ -1734,6 +1734,30 @@ fn jsonField(json: []const u8, key: []const u8) []const u8 {
             if (json[i] == '"') return json[from..i];
         }
         return "";
+    }
+    // 数组/对象按括号配对扫描，否则会在第一个 ',' 处截断
+    // （`winList` 之前只打出 `[{"id":1`，日志证据不完整）。
+    if (json[begin] == '[' or json[begin] == '{') {
+        const open = json[begin];
+        const close: u8 = if (open == '[') ']' else '}';
+        var depth: usize = 0;
+        var i = begin;
+        while (i < json.len) : (i += 1) {
+            const c = json[i];
+            if (c == '"') {
+                i += 1;
+                while (i < json.len and json[i] != '"') : (i += 1) {
+                    if (json[i] == '\\') i += 1;
+                }
+                continue;
+            }
+            if (c == open) depth += 1
+            else if (c == close) {
+                depth -= 1;
+                if (depth == 0) return json[begin .. i + 1];
+            }
+        }
+        return json[begin..];
     }
     var i = begin;
     while (i < json.len and json[i] != ',' and json[i] != '}' and json[i] != ' ') : (i += 1) {}
