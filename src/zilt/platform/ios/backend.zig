@@ -88,6 +88,28 @@ const probe_js =
     \\    winList = await window.zilt.window.list();
     \\    winListOk = Array.isArray(winList) && winList.length > 0 && winList[0].id === 1 && winList[0].width > 0;
     \\  } catch (e) { winListOk = false; }
+    \\  // v0.10.8：iPhone 单 scene，验证"不串"——
+    \\  //  state(2) 必须报 WindowNotAvailable（不能把窗口 1 的状态当成窗口 2 返回）
+    \\  //  create 必须被拒（iOS 未接 requestSceneSessionActivation）且不留幽灵窗口行
+    \\  //  一次 invoke 只能投递一次事件（无重复/广播到多个 webview）
+    \\  let winSingleOk = false, winGhostOk = false, winCreateBlocked = false, evtOnceOk = false;
+    \\  let afterList = null;
+    \\  try {
+    \\    winSingleOk = Array.isArray(winList) && winList.length === 1 && winList[0].id === 1;
+    \\    try { await window.zilt.window.state(2); winGhostOk = false; }
+    \\    catch (e) { winGhostOk = String(e).indexOf("WindowNotAvailable") >= 0; }
+    \\    try { await window.zilt.window.create({ url: "index.html?ghost=1" }); winCreateBlocked = false; }
+    \\    catch (e) { winCreateBlocked = String(e).indexOf("WindowNotAvailable") >= 0; }
+    \\    afterList = await window.zilt.window.list();
+    \\    winSingleOk = winSingleOk && Array.isArray(afterList) && afterList.length === 1;
+    \\    let evtCount = 0;
+    \\    const offEvt = window.zilt.on("nativePluginResult", function () { evtCount++; });
+    \\    try {
+    \\      await window.zilt.nativePlugins.invoke("demoNative", "echo", { once: 1 });
+    \\      await new Promise(function (r) { setTimeout(r, 400); });
+    \\      evtOnceOk = evtCount === 1;
+    \\    } finally { try { offEvt(); } catch (e) {} }
+    \\  } catch (e) { winSingleOk = false; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -104,7 +126,9 @@ const probe_js =
     \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
     \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired,
     \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList, nativeErr: nativeErr,
-    \\             winListOk: winListOk, winList: winList}});
+    \\             winListOk: winListOk, winList: winList,
+    \\             winSingleOk: winSingleOk, winGhostOk: winGhostOk,
+    \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -1011,6 +1035,12 @@ fn Backend(comptime config: Config) type {
                         ilog("[ios] winListOk={s} winList={s}", .{
                             jsonField(ev.payload_json, "winListOk"), jsonField(ev.payload_json, "winList"),
                         });
+                        ilog("[ios] winSingleOk={s} winGhostOk={s} winCreateBlocked={s} evtOnceOk={s}", .{
+                            jsonField(ev.payload_json, "winSingleOk"), jsonField(ev.payload_json, "winGhostOk"),
+                            jsonField(ev.payload_json, "winCreateBlocked"), jsonField(ev.payload_json, "evtOnceOk"),
+                        });
+                        ilog("[ios] scene count={d} windows={d}", .{ inst.scene_count, inst.win_count });
+                        ilog("[ios] afterList={s}", .{jsonField(ev.payload_json, "afterList")});
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
                             jsonField(ev.payload_json, "shareOk"),
                             jsonField(ev.payload_json, "hapticOk"),

@@ -198,6 +198,14 @@ jobs:
           grep -qF "[ios] bioWired=true" ios-run.log
           grep -qF "[ios] nativeOk=true" ios-run.log
           grep -qF "[ios] winListOk=true" ios-run.log
+          # v0.10.8：iPhone 单 scene 的"不串"门禁
+          #  - list 只有 id=1；state(2) 报 WindowNotAvailable（不返回窗口 1 的状态）
+          #  - create 被拒且不留幽灵行；一次 invoke 只投递一次事件
+          grep -qF "[ios] winSingleOk=true" ios-run.log
+          grep -qF "winGhostOk=true" ios-run.log
+          grep -qF "winCreateBlocked=true" ios-run.log
+          grep -qF "evtOnceOk=true" ios-run.log
+          grep -qF "[ios] scene count=1 windows=1" ios-run.log
           # v0.10.3：Keychain 加密 store + 移动事件对齐
           # 模拟器 ad-hoc 无 application-identifier entitlement（SecItemAdd -34018），
           # 受限 entitlements 又会被 taskgated 判 Invalid Signature；Keychain 只作
