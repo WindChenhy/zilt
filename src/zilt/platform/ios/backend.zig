@@ -149,6 +149,10 @@ fn Backend(comptime config: Config) type {
         /// v0.10.8：真实窗口注册表（当前只有首窗口；多窗口后续接入）
         wins: [8]?WinRow = @splat(null),
         win_count: usize = 0,
+        /// v0.10.8：scene ↔ 窗口映射（iPad 可真多窗口；iPhone 同时只显示一个 scene）
+        scenes: [8]?SceneRow = @splat(null),
+        scene_count: usize = 0,
+        next_win_id: u32 = 1,
         pick_seq: u32 = 0,
         /// v0.10.4：ACL 运行时授权表（`{storage_root}/acl.json`；与 Linux/Windows 同语义）。
         /// `main()` 里 init（path=null），`initStorage()` 补 path 后 ensureLoaded。
@@ -186,6 +190,16 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "applicationDidReceiveMemoryWarning:", .imp = imp(&onMemoryWarning), .types = "v@:@" },
                 // v0.9.4：深链（Info.plist 里 CFBundleURLTypes 注册 zilt）
                 .{ .name = "application:openURL:options:", .imp = imp(&onOpenUrl), .types = "c@:@@" },
+            });
+            // v0.10.8：UIScene 生命周期。窗口由此 delegate 建（AppDelegate 不再建窗），
+            // Info.plist 的 UISceneDelegateClassName 指向这个运行时注册的类。
+            _ = objc.defineSubclass("ZiltSceneDelegate", "UIResponder", &.{"UISceneDelegate"}, &.{
+                .{ .name = "scene:willConnectToSession:options:", .imp = imp(&onSceneWillConnect), .types = "v@:@@@" },
+                .{ .name = "sceneDidDisconnect:", .imp = imp(&onSceneDisconnect), .types = "v@:@" },
+                .{ .name = "sceneDidBecomeActive:", .imp = imp(&onSceneDidBecomeActive), .types = "v@:@" },
+                .{ .name = "sceneWillResignActive:", .imp = imp(&onSceneWillResignActive), .types = "v@:@" },
+                .{ .name = "sceneDidEnterBackground:", .imp = imp(&onSceneDidEnterBackground), .types = "v@:@" },
+                .{ .name = "sceneWillEnterForeground:", .imp = imp(&onSceneWillEnterForeground), .types = "v@:@" },
             });
             _ = objc.defineSubclass("ZiltViewController", "UIViewController", &.{}, &.{
                 .{ .name = "viewDidLoad", .imp = imp(&onViewDidLoad), .types = "v@:" },
@@ -429,27 +443,98 @@ fn Backend(comptime config: Config) type {
                     ilog("[ios] deeplink(cold) {s}", .{abs});
                 }
             }
-            const screen = msg0(Id, objc.cls("UIScreen"), "mainScreen");
-            const bounds = structMsg(Rect, screen, "bounds");
-            const window = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) Id)(
-                msg0(Id, objc.cls("UIWindow"), "alloc"),
-                objc.sel("initWithFrame:"),
-                bounds,
-            );
-            const vc = msg0(Id, msg0(Id, objc.cls("ZiltViewController"), "alloc"), "init");
-            _ = msg1(void, window, "setRootViewController:", vc);
-            inst.root_vc = vc;
-            _ = msg0(void, window, "makeKeyAndVisible");
-            inst.window = window;
-            inst.registerWindow(1, @intFromFloat(bounds.size.width), @intFromFloat(bounds.size.height));
-            ilog("[ios] window created {d}x{d}", .{
-                @as(u32, @intFromFloat(bounds.size.width)),
-                @as(u32, @intFromFloat(bounds.size.height)),
-            });
+            // v0.10.8：窗口不再在这里建。有 UIScene 清单时，AppDelegate 的 window
+            // 会被系统忽略；窗口统一由 ZiltSceneDelegate 在 willConnectToSession 里建。
             return true;
         }
 
         const WinRow = struct { id: u32, width: u32, height: u32, visible: bool, focused: bool };
+        const SceneRow = struct { scene: Id, window: Id, vc: Id, window_id: u32 };
+
+        /// v0.10.8：scene 连接时建窗口。
+        ///
+        /// - 窗口按 scene 建（`initWithWindowScene:`），不再用 `UIScreen.mainScreen` 的尺寸；
+        /// - 每个 scene 分配一个窗口 id（首个为 1），窗口表与 scene 表各自独立；
+        /// - 冷启动深链在 scene 的 connectionOptions 里，补进 `pending_deeplink`，
+        ///   由页面加载完成后统一补发（与 v0.9.4 的单窗口语义一致）。
+        fn connectScene(self: *Self, scene: Id, options: ?Id) void {
+            const id = self.next_win_id;
+            self.next_win_id += 1;
+
+            const window = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                msg0(Id, objc.cls("UIWindow"), "alloc"),
+                objc.sel("initWithWindowScene:"),
+                scene,
+            );
+            const vc = msg0(Id, msg0(Id, objc.cls("ZiltViewController"), "alloc"), "init");
+            _ = msg1(void, window, "setRootViewController:", vc);
+            _ = msg0(void, window, "makeKeyAndVisible");
+
+            if (self.scene_count < self.scenes.len) {
+                self.scenes[self.scene_count] = .{ .scene = scene, .window = window, .vc = vc, .window_id = id };
+                self.scene_count += 1;
+            } else {
+                ilog("[ios] scene table full, window id={d} untracked", .{id});
+            }
+
+            // 首个窗口仍是"主窗口"：picker / share 等 modal 都从它 present
+            if (id == 1) {
+                self.window = window;
+                self.root_vc = vc;
+            }
+
+            const bounds = structMsg(Rect, window, "bounds");
+            const w: u32 = @intFromFloat(bounds.size.width);
+            const h: u32 = @intFromFloat(bounds.size.height);
+            self.registerWindow(id, w, h);
+            ilog("[ios] scene willConnect id={d}", .{id});
+            ilog("[ios] window created {d}x{d}", .{ w, h });
+
+            if (options) |opts| self.captureSceneUrl(opts);
+        }
+
+        /// scene 连接参数里的首个 URL（深链冷启动/场景激活都会走这里）。
+        fn captureSceneUrl(self: *Self, options: Id) void {
+            const contexts = msg0(?Id, options, "URLContexts") orelse return;
+            const ctx = msg0(?Id, contexts, "anyObject") orelse return;
+            const url = msg0(?Id, ctx, "URL") orelse return;
+            const cstr = objc.msgSend(*const fn (Id, Sel) callconv(.c) [*:0]const u8)(
+                msg0(Id, url, "absoluteString"),
+                objc.sel("UTF8String"),
+            );
+            const abs = std.mem.span(cstr);
+            if (abs.len == 0) return;
+            if (self.pending_deeplink) |old| self.alloc.free(old);
+            self.pending_deeplink = self.alloc.dupe(u8, abs) catch null;
+            ilog("[ios] deeplink(cold) {s}", .{abs});
+        }
+
+        fn windowIdForScene(self: *Self, scene: Id) ?u32 {
+            for (self.scenes[0..self.scene_count]) |maybe| {
+                const row = maybe orelse continue;
+                if (row.scene == scene) return row.window_id;
+            }
+            return null;
+        }
+
+        fn setSceneState(self: *Self, scene: Id, visible: bool, focused: bool) void {
+            const id = self.windowIdForScene(scene) orelse return;
+            self.setWindowState(id, visible, focused);
+        }
+
+        fn dropScene(self: *Self, scene: Id) void {
+            for (self.scenes[0..self.scene_count]) |*maybe| {
+                if (maybe.*) |*row| {
+                    if (row.scene != scene) continue;
+                    const id = row.window_id;
+                    // 窗口行保留但标记不可见，便于 window.list 解释"刚关的是哪个"
+                    self.setWindowState(id, false, false);
+                    maybe.* = null;
+                    ilog("[ios] scene disconnected id={d}", .{id});
+                    return;
+                }
+            }
+        }
 
         fn registerWindow(self: *Self, id: u32, width: u32, height: u32) void {
             for (self.wins[0..self.win_count]) |*w| {
@@ -612,24 +697,40 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // v0.9.2：生命周期 / 安全区 / 旋转 / 明暗
         // ------------------------------------------------------------------
+        // v0.10.8：窗口级状态改由 scene 回调维护；AppDelegate 只负责应用级事件。
+        fn onSceneWillConnect(_: Id, _: Sel, scene: Id, _: Id, options: ?Id) callconv(.c) void {
+            inst.connectScene(scene, options);
+        }
+        fn onSceneDisconnect(_: Id, _: Sel, scene: Id) callconv(.c) void {
+            inst.dropScene(scene);
+        }
+        fn onSceneDidBecomeActive(_: Id, _: Sel, scene: Id) callconv(.c) void {
+            inst.setSceneState(scene, true, true);
+        }
+        fn onSceneWillResignActive(_: Id, _: Sel, scene: Id) callconv(.c) void {
+            inst.setSceneState(scene, true, false);
+        }
+        fn onSceneDidEnterBackground(_: Id, _: Sel, scene: Id) callconv(.c) void {
+            inst.setSceneState(scene, false, false);
+        }
+        fn onSceneWillEnterForeground(_: Id, _: Sel, scene: Id) callconv(.c) void {
+            inst.setSceneState(scene, true, false);
+        }
+
         fn onEnterBackground(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle background", .{});
-            inst.setWindowState(1, false, false);
             emitEvent("mobileLifecycle", "{\"state\":\"background\"}");
         }
         fn onEnterForeground(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle foreground", .{});
-            inst.setWindowState(1, true, false);
             emitEvent("mobileLifecycle", "{\"state\":\"foreground\"}");
         }
         fn onBecomeActive(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle active", .{});
-            inst.setWindowState(1, true, true);
             emitEvent("mobileLifecycle", "{\"state\":\"active\"}");
         }
         fn onResignActive(_: Id, _: Sel, _: Id) callconv(.c) void {
             ilog("[ios] lifecycle inactive", .{});
-            inst.setWindowState(1, true, false);
             emitEvent("mobileLifecycle", "{\"state\":\"inactive\"}");
         }
         fn onMemoryWarning(_: Id, _: Sel, _: Id) callconv(.c) void {

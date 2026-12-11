@@ -25,6 +25,26 @@
 	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
+	<!-- v0.10.8：UIScene 生命周期（窗口由 ZiltSceneDelegate 建，不再由 AppDelegate 建）。
+	     iPhone 同时只显示一个 scene，但会话/生命周期已按 scene 组织；
+	     iPad 支持真正的多窗口（window.create → requestSceneSessionActivation）。 -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+					<key>UISceneDelegateClassName</key>
+					<string>ZiltSceneDelegate</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>
 		<string>arm64</string>
