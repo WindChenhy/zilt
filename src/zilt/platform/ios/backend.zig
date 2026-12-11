@@ -1963,7 +1963,7 @@ fn imp(comptime f: anytype) *const anyopaque {
 
 /// 双写：zilt.log/stderr（本地）+ unified log（CI 断言）。
 fn ilog(comptime fmt: []const u8, args: anytype) void {
-    var buf: [512]u8 = undefined;
+    var buf: [4096]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, fmt ++ "\n", args) catch return;
     std.debug.print("{s}", .{msg});
     NSLog(objc.nsString(msg.ptr, msg.len));
@@ -1994,6 +1994,30 @@ fn jsonField(json: []const u8, key: []const u8) []const u8 {
             if (json[i] == '"') return json[start..i];
         }
         return "";
+    }
+    // 数组/对象按括号配对扫描，否则会在第一个 ',' 处截断
+    // （`winList` 之前只打出 `[{"focused":false`，日志证据不完整）。
+    if (json[start] == '[' or json[start] == '{') {
+        const open = json[start];
+        const close: u8 = if (open == '[') ']' else '}';
+        var depth: usize = 0;
+        var i = start;
+        while (i < json.len) : (i += 1) {
+            const c = json[i];
+            if (c == '"') {
+                i += 1;
+                while (i < json.len and json[i] != '"') : (i += 1) {
+                    if (json[i] == '\\') i += 1;
+                }
+                continue;
+            }
+            if (c == open) depth += 1
+            else if (c == close) {
+                depth -= 1;
+                if (depth == 0) return json[start .. i + 1];
+            }
+        }
+        return json[start..];
     }
     var i = start;
     while (i < json.len and json[i] != ',' and json[i] != '}' and json[i] != ' ') : (i += 1) {}
