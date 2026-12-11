@@ -49,6 +49,9 @@ pub const Hooks = struct {
     on_event: *const fn (ctx: ?*anyopaque, id: i64, ev: Event) void,
 };
 
+/// writer 的取帧结果：有帧 / 暂时空闲 / 关闭流程已终结且队列为空。
+const TakeResult = union(enum) { frame: []u8, idle, done };
+
 pub const Conn = struct {
     id: i64,
     alloc: Allocator,
@@ -90,11 +93,16 @@ pub const Conn = struct {
         return true;
     }
 
-    fn takeFrame(self: *Conn) ?[]u8 {
+    /// writer 专用：把「取帧」与「退出判定」放进同一把锁。
+    ///
+    /// `close()` 在同一把锁内追加 Close 帧并置 `finishing`，因此 writer 不会
+    /// 在帧入队前看到 `finishing` 而提前退出（macOS arm64 上曾偶发超时）。
+    fn takeFrameForWriter(self: *Conn) TakeResult {
         self.lock();
         defer self.unlock();
-        if (self.queue.items.len == 0) return null;
-        return self.queue.orderedRemove(0);
+        if (self.queue.items.len > 0) return .{ .frame = self.queue.orderedRemove(0) };
+        if (self.finishing.load(.acquire)) return .done;
+        return .idle;
     }
 
     fn emit(self: *Conn, ev: Event) void {
@@ -169,10 +177,10 @@ pub fn send(c: *Conn, data: []const u8, binary: bool) bool {
 
 /// 客户端主动关闭（幂等）。
 pub fn close(c: *Conn, code: u16, reason: []const u8) void {
-    if (c.finishing.swap(true, .acq_rel)) return;
     const payload = ws.closePayload(c.alloc, code, reason) catch {
-        const empty = c.alloc.alloc(u8, 0) catch return;
-        _ = c.enqueue(empty);
+        c.lock();
+        c.finishing.store(true, .release);
+        c.unlock();
         return;
     };
     c.lock();
@@ -181,10 +189,29 @@ pub fn close(c: *Conn, code: u16, reason: []const u8) void {
     c.unlock();
     const frame = ws.encodeFrame(c.alloc, .close, payload, mask) catch {
         c.alloc.free(payload);
+        c.lock();
+        c.finishing.store(true, .release);
+        c.unlock();
         return;
     };
     c.alloc.free(payload);
-    _ = c.enqueue(frame);
+
+    // 入队与置 finishing 必须在同一把锁内完成：writer 只有在「队列空且
+    // finishing」时才退出，否则 Close 帧可能还没入队就被判为可退出。
+    c.lock();
+    if (c.finishing.load(.acquire) or c.stopping.load(.acquire)) {
+        c.unlock();
+        c.alloc.free(frame);
+        return;
+    }
+    c.queue.append(c.alloc, frame) catch {
+        c.unlock();
+        c.alloc.free(frame);
+        c.finishing.store(true, .release);
+        return;
+    };
+    c.finishing.store(true, .release);
+    c.unlock();
 }
 
 /// 等待线程退出并释放（幂等；连接已死时安全）。
@@ -441,22 +468,25 @@ fn runReader(c: *Conn, url: []const u8, extra_headers: []const u8) void {
 
 fn runWriter(c: *Conn, conn: *std.http.Client.Connection, io: std.Io) void {
     while (!c.stopping.load(.acquire)) {
-        if (c.takeFrame()) |frame| {
-            defer c.alloc.free(frame);
-            conn.stream_writer.interface.writeAll(frame) catch {
-                c.emit(.{ .kind = .failure, .err = "WriteFailed" });
-                c.stopping.store(true, .release);
-                return;
-            };
-            conn.stream_writer.interface.flush() catch {
-                c.emit(.{ .kind = .failure, .err = "FlushFailed" });
-                c.stopping.store(true, .release);
-                return;
-            };
-            continue;
+        switch (c.takeFrameForWriter()) {
+            .frame => |frame| {
+                defer c.alloc.free(frame);
+                conn.stream_writer.interface.writeAll(frame) catch {
+                    c.emit(.{ .kind = .failure, .err = "WriteFailed" });
+                    c.stopping.store(true, .release);
+                    return;
+                };
+                conn.stream_writer.interface.flush() catch {
+                    c.emit(.{ .kind = .failure, .err = "FlushFailed" });
+                    c.stopping.store(true, .release);
+                    return;
+                };
+                continue;
+            },
+            // 队列空：关闭流程已启动且没有待写帧 → writer 可以退出
+            .done => return,
+            .idle => {},
         }
-        // 队列空：关闭流程已启动就直接退出，否则短暂轮询（无 Condition 的简单替代）
-        if (c.finishing.load(.acquire)) return;
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch return;
     }
 }
