@@ -22,6 +22,7 @@ const std = @import("std");
 const ws = @import("ws.zig");
 const net = @import("net.zig");
 const fs_shared = @import("fs_shared.zig");
+const sys = @import("sys.zig");
 
 fn fs_shared_io() std.Io {
     return fs_shared.sharedIo();
@@ -151,7 +152,7 @@ pub fn start(alloc: Allocator, opts: ConnectOptions, hooks: Hooks) !*Conn {
         }
     };
     const job = Job{ .conn = c, .url = url_copy, .headers = headers_copy };
-    c.reader = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, Job.run, .{job});
+    c.reader = try std.Thread.spawn(.{ .stack_size = sys.threadStackSize(512 * 1024) }, Job.run, .{job});
     return c;
 }
 
@@ -369,7 +370,7 @@ fn runReader(c: *Conn, url: []const u8, extra_headers: []const u8) void {
     }
 
     // writer 线程：握手完成后才有意义
-    c.writer = std.Thread.spawn(.{ .stack_size = 256 * 1024 }, runWriter, .{ c, conn, io }) catch {
+    c.writer = std.Thread.spawn(.{ .stack_size = sys.threadStackSize(256 * 1024) }, runWriter, .{ c, conn, io }) catch {
         c.emit(.{ .kind = .failure, .err = "ThreadSpawnFailed" });
         return finish(c, false);
     };
@@ -711,7 +712,7 @@ test "ws_std: 端到端跑通 runReader/runWriter 全路径" {
     var t: ?std.Thread = null;
     while (port < 39371) : (port += 1) {
         srv = .{ .port = port };
-        t = std.Thread.spawn(.{ .stack_size = 256 * 1024 }, E2eServer.run, .{&srv}) catch null;
+        t = std.Thread.spawn(.{ .stack_size = sys.threadStackSize(256 * 1024) }, E2eServer.run, .{&srv}) catch null;
         if (t != null) break;
     }
     const thread = t orelse return error.SkipZigTest;
@@ -783,7 +784,7 @@ test "ws_std: 连接活跃时 destroy 能唤醒阻塞的 reader（不死锁）" 
     var t: ?std.Thread = null;
     while (port < 39571) : (port += 1) {
         srv = .{ .port = port, .silent = true };
-        t = std.Thread.spawn(.{ .stack_size = 256 * 1024 }, E2eServer.run, .{&srv}) catch null;
+        t = std.Thread.spawn(.{ .stack_size = sys.threadStackSize(256 * 1024) }, E2eServer.run, .{&srv}) catch null;
         if (t != null) break;
     }
     const thread = t orelse return error.SkipZigTest;
@@ -818,7 +819,7 @@ test "ws_std: 连接活跃时 destroy 能唤醒阻塞的 reader（不死锁）" 
         }
     };
     var done = std.atomic.Value(bool).init(false);
-    const wd = try std.Thread.spawn(.{ .stack_size = 64 * 1024 }, Wd.f, .{&done});
+    const wd = try std.Thread.spawn(.{ .stack_size = sys.threadStackSize(64 * 1024) }, Wd.f, .{&done});
     wd.detach();
 
     // 直接 destroy（reader 正阻塞在读上）：必须靠 shutdown 唤醒
