@@ -1,6 +1,6 @@
 # Zilt 手册
 
-> **本文件是 Zilt 的唯一设计/能力/运维文档**（v0.10.5 整合）。
+> **本文件是 Zilt 的唯一设计/能力/运维文档**（v0.10.8 更新）。
 > 合并自原 `ROADMAP.md`、`DESIGN_v0.5-v0.7_roadmap.md`、`DESIGN_v0.6.0_flavors.md`、
 > `DESIGN_v0.7_plugins.md`、`DESIGN_v0.7.6_plugin_security.md`、`DESIGN_v0.7.7-v0.8.md`、
 > `DESIGN_v0.9-v0.10_mobile.md`、`IMPLEMENTATION_STATUS_v0.8.2-v0.8.4.md`、`MOBILE.md`、
@@ -14,7 +14,7 @@
 > - [`WML.md`](WML.md)——声明式 HTML 绑定（WML）的语法规格，代码注释直接引用它。
 >
 > 定位：基于系统 WebView 的跨平台 GUI 框架（对标 Tauri 2 / Wails v3），框架本体用 **Zig** 实现。
-> 当前基线：**v0.10.5**（桌面三平台 + iOS/Android 移动端 + 插件平台 v2 + HTTP 共享层）。
+> 当前基线：**v0.10.8**（桌面三平台 + iOS/Android 移动端 + 插件平台 v2 + HTTP 共享层）。
 
 ---
 
@@ -205,7 +205,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 > macOS 有 `headless` 但无独立 `mcp`：MCP 面经 headless 复用同一实现，单独不登记。
 > 移动端不做应用内更新（走 App Store / Play），也不做 headless/MCP/server。
 
-### 2.7 移动端专属（10）
+### 2.7 移动端专属（11）
 
 | 能力 | iOS | Android |
 |---|:-:|:-:|
@@ -216,6 +216,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `orientation` 方向 | ✅ | ✅ |
 | `mobile_lifecycle` 生命周期 | ✅ | ✅ |
 | `picker` 文档/照片选择 | ✅ | ✅ |
+| `mobile_plugins` JS 插件宿主 | ✅ | ✅ |
 | `geolocation` 单次定位 | ✅ | ✅ |
 | `biometrics` 生物识别 | ✅ | ✅ |
 | `native_plugins` 原生插件 | ✅ | ✅ |
@@ -257,7 +258,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 
 - H19 WebExtensions（仅 WebView2 实验探针，advisory，不排期）。
 - server TLS（D8：外层反代承担）。
-- 移动端：插件 / headless / MCP / server / 多窗口 / 应用内更新 / WebDriver 真机自动化。
+- 移动端：桌面式进程外插件 / headless / MCP / server / 应用内更新 / WebDriver 真机自动化（移动端 JS 插件宿主见 §6.9，窗口能力边界见 §2.8）。
 - GTK3 legacy 立即移除（D7：保留至少一个发行版周期）。
 - 外部安全审计（R-7：内部自查交付，外审为弹性项）。
 
@@ -745,13 +746,13 @@ bash scripts/macos/bundle-mas.sh
 
 ## 6. 移动端（iOS / Android）
 
-> 状态：iOS 0.9.0–0.9.4、Android 0.10.0–0.10.4 全部交付；两端能力矩阵对齐（各 18 项）。
+> 状态：iOS 0.9.0–0.10.8、Android 0.10.0–0.10.8 全部交付；两端能力矩阵对齐（各 22 项）。
 
 ### 6.1 边界（先看这里）
 
 | 能力 | iOS | Android | 说明 |
 |---|---|---|---|
-| 单窗口 + 系统 WebView | ✅ | ✅ | WKWebView / Android WebView |
+| 窗口 + 系统 WebView | ✅ | ✅ | WKWebView / Android WebView；窗口能力边界见 §2.8 |
 | 资产服务 | ✅ `zilt://app/*` | ✅ `https://zilt.app/*` | 无本地端口 |
 | IPC / 事件 / capability ACL | ✅ | ✅ | 与桌面同一份 `ipc.runtime_js` |
 | 分享 / 触觉 / 通知 / 剪贴板 / 深链 | ✅ | ✅ | 两端对等 |
@@ -760,8 +761,9 @@ bash scripts/macos/bundle-mas.sh
 | 安全区 / 方向 / 生命周期 / 主题事件 | ✅ | ✅ | 事件名两端一致 |
 | 受限 fs（app 私有目录） | ✅ | ✅ | 见 §6.5 |
 | HTTP | ✅ NSURLSession | ✅ OkHttp | 见 §6.6 |
-| 多窗口 / 托盘 / 菜单 / 全局快捷键 | ❌ | ❌ | `NotSupported` |
-| 插件 / headless / MCP / server | ❌ | ❌ | 无子进程/Node；WASM 插件候选 v0.11+ |
+| 多窗口 | ⚠️ 单 scene 注册表，`create` 未接 | ✅ 多 Activity | Android 可开第二窗口；iOS 见 §2.8 |
+| 托盘 / 菜单 / 全局快捷键 | ❌ | ❌ | `NotSupported` |
+| 桌面式进程外插件 / headless / MCP / server | ❌ | ❌ | 无子进程/Node；WASM 插件候选 v0.11+；移动端 JS 插件宿主见 §6.9 |
 | 应用内更新器 | ❌ | ❌ | 走商店更新 |
 | WebDriver 真机自动化 | ❌ | ❌ | XCUITest / UiAutomator 冒烟后续产品化 |
 | `dialog` | ❌ | ❌ | 不桥接（§6.5） |
@@ -1202,7 +1204,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 
 ### 7.4 测试与基准
 
-- `zig build test`：框架 + 工具链全量单测（当前 609/611 通过，2 项按平台 skipped）。
+- `zig build test`：框架 + 工具链全量单测（当前 621/626 通过，5 项按平台 skipped）。
 - CI 矩阵：Windows / Linux GTK4 / Linux GTK3 legacy / Linux arm64 / macOS / iOS / Android 分 workflow。
 - 性能基准：`scripts/bench_headless.py`（启动时间 / `POST /zilt/ipc` 吞吐 / 峰值 RSS）+
   GUI 探针（`ZILT_BENCH=1` → 200 次 invoke 延迟 + 4MB 二进制通道回环）+ 阈值门禁

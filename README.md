@@ -4,7 +4,7 @@
 [![macOS](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/macos.yml?label=macos&logo=apple)](https://github.com/WindChenhy/zilt/actions/workflows/macos.yml)
 [![Android](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/android.yml?label=android&logo=android)](https://github.com/WindChenhy/zilt/actions/workflows/android.yml)
 [![iOS](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/mobile.yml?label=ios&logo=apple)](https://github.com/WindChenhy/zilt/actions/workflows/mobile.yml)
-[![version](https://img.shields.io/badge/version-v0.10.5-blue)](https://github.com/WindChenhy/zilt/releases)
+[![version](https://img.shields.io/badge/version-v0.10.8-blue)](https://github.com/WindChenhy/zilt/releases)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![zig](https://img.shields.io/badge/zig-0.17.1-orange)](https://ziglang.org)
 
@@ -54,7 +54,7 @@ cd my-app && npm install && zig build dev
 zig build gen     # 生成 TS 绑定与能力清单
 zig build run     # 启动示例应用（embedded 资产）
 zig build dev     # dev 模式（磁盘服务 / Vite HMR / 反代）
-zig build test    # 单元测试（当前 609/611 通过，2 项按平台 skip）
+zig build test    # 单元测试（当前 621/626 通过，5 项按平台 skip）
 zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / 前端产物
 ```
 
@@ -106,15 +106,17 @@ IPC + 事件、capability ACL、受限 fs、`store`（可加密）、`http`、`s
 托盘 / 菜单 / 通知 / 剪贴板 / 拖放 / 对话框、深链 / 单实例（HMAC 密封）/ 全局快捷键 / shell / sysinfo / 主题、
 headless / MCP / server、更新器、打包。
 
-**移动端（两端对等 21 项）**：单窗口 WebView、资产服务、IPC / 事件、capability ACL、受限 fs（仅 app 私有目录）、
-`store`（Keychain / Keystore）、`http`、通知 / 剪贴板 / 深链 / sysinfo、`share` / `haptics` / `safe_area` /
-`orientation` / `mobile_lifecycle` / `picker` / `geolocation` / `biometrics` / `native_plugins`。
+**移动端（两端对等 22 项）**：窗口 + WebView（Android 多 Activity；iOS 单 scene 注册表）、资产服务、IPC / 事件、
+capability ACL、受限 fs（仅 app 私有目录）、`store`（Keychain / Keystore）、`http`、通知 / 剪贴板 / 深链 / sysinfo、
+`share` / `haptics` / `safe_area` / `orientation` / `mobile_lifecycle` / `picker` / `mobile_plugins` /
+`geolocation` / `biometrics` / `native_plugins`。
 
 **相对 Tauri 2 / Wails 3 的不同**：差分更新 + 健康回滚；AppImage 自包含 WebKit；Wayland 全局快捷键双路
 （portal + X11）；窗口形状 mask / 子 WebView；MCP（resources / prompts / 工具级 ACL）；Windows `printToPdf`；
 WebView2 四供应模式；插件语言无关（进程外 MCP stdio，任意语言实现）。
 
-**边界（如实标注）**：移动端无插件 / headless / MCP / 多窗口 / 应用内更新；`dialog` 在移动端不桥接
+**边界（如实标注）**：移动端无 headless / MCP / server / 桌面式进程外插件 / 应用内更新；JS 插件宿主可用，
+Android 可开第二窗口（iOS 单 scene 注册表，`create` 未接）；`dialog` 在移动端不桥接
 （同步模态与异步 picker 会死锁），文件选择走 `mobile.pick`；`fs` 仅 app 私有目录；App Links / Universal Links
 需站点文件 + 真机验证；三端 `http` 的 `insecure_tls` 与 `upload_resumable` 一律拒绝，iOS 不支持
 `follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel / 二进制 IPC；
@@ -169,6 +171,6 @@ Copyright (c) 2026 WindChenhy
 
 ## 状态
 
-当前 **v0.10.5**：桌面三平台、iOS / Android 移动端、插件平台 v2、HTTP 共享层均已交付，
-`zig build test` 609/611 通过（2 项按平台 skip）。下一步是 1.0 治理（API 冻结、弃用策略、外部安全审计）——
-移动端对等已达成，不再阻塞。
+当前 **v0.10.8**：桌面三平台、iOS / Android 移动端（含 v0.10.8 窗口注册表与 v0.10.6 JS 插件宿主）、
+插件平台 v2、HTTP 共享层均已交付，`zig build test` 621/626 通过（5 项按平台 skip）。
+下一步是 1.0 治理（API 冻结、弃用策略、外部安全审计）——移动端对等已达成，不再阻塞。
