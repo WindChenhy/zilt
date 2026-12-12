@@ -272,6 +272,8 @@ fn runInit(raw_args: []const []const u8) !u8 {
             "app/src/main/res/values/strings.xml",
             "app/src/main/res/values/styles.xml",
             "app/src/main/res/values-night/styles.xml",
+            // v0.10.9：FileProvider 路径（剪贴板写文件用；manifest 里引用 @xml/zilt_file_paths）
+            "app/src/main/res/xml/zilt_file_paths.xml",
             // v0.10.4：App Links 校验文件（需部署到站点 /.well-known/，不在 APK 内）
             "assetlinks.json",
         }

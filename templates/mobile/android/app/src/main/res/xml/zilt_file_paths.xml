@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v0.10.9：FileProvider 可暴露的路径（authority = <applicationId>.zilt.files）。
+     仅覆盖应用沙盒内的 files/ 与 cache/：剪贴板写文件只接受这两处下的绝对路径。 -->
+<paths>
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+</paths>

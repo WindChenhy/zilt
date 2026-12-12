@@ -208,6 +208,11 @@ pub const Args = struct {
     multiple: ?bool = null,
     /// v0.10.3：picker 允许的 MIME/UTI 列表（空 = 平台默认）
     mime_types: ?[]const []const u8 = null,
+    /// v0.10.9：picker 保存的建议文件名 / MIME（源文件复用既有 `path` 字段）
+    suggested_name: ?[]const u8 = null,
+    mime_type: ?[]const u8 = null,
+    /// v0.10.9：生物识别是否允许回退到设备密码/图案
+    allow_device_credential: ?bool = null,
 };
 
 pub fn isBuiltin(method: []const u8) bool {
@@ -709,7 +714,8 @@ fn clipboardCmd(ctx: ipc.Context, a: Args) ![]u8 {
 /// v0.10.7：原生插件（list / invoke）。invoke 立即返回 pending，结果经
 /// `nativePluginResult` 事件回传。
 fn nativePluginsCmd(ctx: ipc.Context, a: Args) ![]u8 {
-    const args = try std.fmt.allocPrint(ctx.allocator,
+    const args = try std.fmt.allocPrint(
+        ctx.allocator,
         "{{\"action\":{f},\"plugin\":{f},\"command\":{f},\"request_id\":{f},\"payload\":{f}}}",
         .{
             std.json.fmt(a.action, .{}),
@@ -735,7 +741,8 @@ fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
     const args = try std.fmt.allocPrint(
         ctx.allocator,
         "{{\"action\":{f},\"text\":{f},\"url\":{f},\"title\":{f},\"kind\":{f}," ++
-            "\"reason\":{f},\"request_id\":{f},\"multiple\":{s},\"mime_types\":{s}}}",
+            "\"reason\":{f},\"request_id\":{f},\"multiple\":{s},\"mime_types\":{s}," ++
+            "\"path\":{f},\"suggested_name\":{f},\"mime_type\":{f},\"allow_device_credential\":{s}}}",
         .{
             std.json.fmt(a.action, .{}),
             std.json.fmt(a.text orelse "", .{}),
@@ -746,6 +753,10 @@ fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
             std.json.fmt(a.request_id orelse "", .{}),
             if (a.multiple orelse false) "true" else "false",
             mimes,
+            std.json.fmt(a.path orelse "", .{}),
+            std.json.fmt(a.suggested_name orelse "", .{}),
+            std.json.fmt(a.mime_type orelse "", .{}),
+            if (a.allow_device_credential orelse false) "true" else "false",
         },
     );
     defer ctx.allocator.free(args);
@@ -1637,6 +1648,53 @@ test "v0.3.14: app builtin 动作名未知时明确报错" {
         }.f,
     };
     try testing.expectError(error.UnknownAppAction, appCmd(ctx, .{ .action = "explode" }));
+}
+
+var captured_mobile_json: ?[]const u8 = null;
+
+fn captureMobile(_: *anyopaque, _: u32, alloc: Allocator, _: []const u8, args_json: []const u8) anyerror![]u8 {
+    captured_mobile_json = try alloc.dupe(u8, args_json);
+    return alloc.dupe(u8, "{\"ok\":true}");
+}
+
+test "v0.10.9: mobile save/pickFolder/biometric 参数序列化" {
+    const testing = std.testing;
+    var dummy: u8 = 0;
+    const ctx = ipc.Context{
+        .allocator = testing.allocator,
+        .msg_allocator = testing.allocator,
+        .backend = @ptrCast(&dummy),
+        .emit_fn = struct {
+            fn f(_: *anyopaque, _: u32, _: []const u8) void {}
+        }.f,
+        .quit_fn = struct {
+            fn f(_: *anyopaque, _: u8) void {}
+        }.f,
+        .mobile_fn = captureMobile,
+    };
+    if (captured_mobile_json) |old| {
+        testing.allocator.free(old);
+        captured_mobile_json = null;
+    }
+    const out = try mobileCmd(ctx, .{
+        .action = "save",
+        .path = "appData/a.txt",
+        .suggested_name = "b.txt",
+        .mime_type = "text/plain",
+        .request_id = "r1",
+    });
+    defer testing.allocator.free(out);
+    defer {
+        if (captured_mobile_json) |captured| testing.allocator.free(captured);
+        captured_mobile_json = null;
+    }
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, captured_mobile_json.?, .{});
+    defer parsed.deinit();
+    try testing.expectEqualStrings("save", parsed.value.object.get("action").?.string);
+    try testing.expectEqualStrings("appData/a.txt", parsed.value.object.get("path").?.string);
+    try testing.expectEqualStrings("b.txt", parsed.value.object.get("suggested_name").?.string);
+    try testing.expectEqualStrings("text/plain", parsed.value.object.get("mime_type").?.string);
+    try testing.expect(!parsed.value.object.get("allow_device_credential").?.bool);
 }
 
 test "v0.3.6: SharedBuffer 确定性载荷与字节和（JS 侧同公式）" {

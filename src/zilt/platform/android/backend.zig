@@ -205,6 +205,10 @@ fn Backend(comptime config: Config) type {
         http_probe_id: i64 = 0,
         http_probe_done: std.atomic.Value(bool) = .init(false),
         http_probe_ok: std.atomic.Value(bool) = .init(false),
+        /// v0.10.9：picker 单飞（pick / save / pickFolder 共用；结果回调清除）。
+        /// 第二次请求在 JNI 派发前就返回 error.PickInProgress，避免两个 SAF 流程
+        /// 争抢同一个 pending 槽位（Kotlin 侧另有同样的兜底保护）。
+        pick_pending: bool = false,
 
         fn install() void {
             inst = .{ .alloc = std.heap.page_allocator };
@@ -243,6 +247,9 @@ fn Backend(comptime config: Config) type {
             alog("[android] starting window={d} (app_id={s}, files={s})", .{ window_id, app_id, files_dir });
 
             inst.page_loaded = false;
+            // 同一窗口重建（旋转/返回）时，之前挂起的 picker 结果已无处投递：
+            // 清掉单飞槽位，避免此后所有 pick/save/pickFolder 永久返回 PickInProgress。
+            if (inst.findHandle(window_id) != null) inst.pick_pending = false;
             // 同一窗口重建（旋转/返回）时先释放它自己的全局引用，避免泄漏
             inst.releaseWindowRefs(env, window_id);
             inst.activity = globalRef(env, activity);
@@ -470,7 +477,8 @@ fn Backend(comptime config: Config) type {
                 for (self.wins[0..self.win_count], 0..) |maybe, i| {
                     const row = maybe orelse continue;
                     if (i > 0) out.append(alloc, ',') catch return null;
-                    const js = std.fmt.allocPrint(alloc,
+                    const js = std.fmt.allocPrint(
+                        alloc,
                         "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
                         .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
                     ) catch return null;
@@ -483,7 +491,8 @@ fn Backend(comptime config: Config) type {
             for (self.wins[0..self.win_count]) |maybe| {
                 const row = maybe orelse continue;
                 if (row.id != window_id) continue;
-                return std.fmt.allocPrint(alloc,
+                return std.fmt.allocPrint(
+                    alloc,
                     "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
                     .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
                 ) catch null;
@@ -769,6 +778,11 @@ fn Backend(comptime config: Config) type {
             });
             alog("[android] store ok={s}", .{jsonField(payload, "storeOk")});
             alog("[android] clipboard={s}", .{jsonField(payload, "clip")});
+            alog("[android] clipHtmlOk={s} bioStatusFields={s} pickerApiOk={s}", .{
+                jsonField(payload, "clipHtmlOk"),
+                jsonField(payload, "bioStatusFields"),
+                jsonField(payload, "pickerApiOk"),
+            });
             alog("[android] sysinfo {s} {s}", .{
                 jsonField(payload, "osName"), jsonField(payload, "osVersion"),
             });
@@ -815,10 +829,7 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         fn lifecycleImpl(event: []const u8) void {
             alog("[android] lifecycle {s}", .{event});
-            if (std.mem.eql(u8, event, "background")) inst.setWindowState(1, false, false)
-            else if (std.mem.eql(u8, event, "foreground")) inst.setWindowState(1, true, false)
-            else if (std.mem.eql(u8, event, "active")) inst.setWindowState(1, true, true)
-            else if (std.mem.eql(u8, event, "inactive")) inst.setWindowState(1, true, false);
+            if (std.mem.eql(u8, event, "background")) inst.setWindowState(1, false, false) else if (std.mem.eql(u8, event, "foreground")) inst.setWindowState(1, true, false) else if (std.mem.eql(u8, event, "active")) inst.setWindowState(1, true, true) else if (std.mem.eql(u8, event, "inactive")) inst.setWindowState(1, true, false);
             const payload = std.fmt.allocPrint(inst.alloc, "{{\"state\":{f},\"event\":{f}}}", .{
                 std.json.fmt(event, .{}), std.json.fmt(event, .{}),
             }) catch return;
@@ -950,15 +961,13 @@ fn Backend(comptime config: Config) type {
 
         fn nativePluginResultImpl(request_id: []const u8, ok: bool, json: []const u8) void {
             const payload = if (ok)
-                std.fmt.allocPrint(inst.alloc,
-                    "{{\"requestId\":{f},\"ok\":true,\"result\":{s}}}", .{
-                        std.json.fmt(request_id, .{}), json,
-                    }) catch return
+                std.fmt.allocPrint(inst.alloc, "{{\"requestId\":{f},\"ok\":true,\"result\":{s}}}", .{
+                    std.json.fmt(request_id, .{}), json,
+                }) catch return
             else
-                std.fmt.allocPrint(inst.alloc,
-                    "{{\"requestId\":{f},\"ok\":false,\"error\":{f}}}", .{
-                        std.json.fmt(request_id, .{}), std.json.fmt(json, .{}),
-                    }) catch return;
+                std.fmt.allocPrint(inst.alloc, "{{\"requestId\":{f},\"ok\":false,\"error\":{f}}}", .{
+                    std.json.fmt(request_id, .{}), std.json.fmt(json, .{}),
+                }) catch return;
             defer inst.alloc.free(payload);
             emitEvent("nativePluginResult", payload);
         }
@@ -969,6 +978,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn pickResultImpl(json: []const u8) void {
+            inst.pick_pending = false;
             alog("[android] pick result {s}", .{json});
             emitEvent("mobilePick", json);
         }
@@ -986,6 +996,12 @@ fn Backend(comptime config: Config) type {
             request_id: []const u8 = "",
             multiple: bool = false,
             mime_types: []const []const u8 = &.{},
+            /// v0.10.9：save 的源文件（沙盒内绝对路径）与建议文件名 / MIME
+            path: []const u8 = "",
+            suggested_name: []const u8 = "",
+            mime_type: []const u8 = "",
+            /// v0.10.9：生物识别是否允许回退到设备密码/图案
+            allow_device_credential: bool = false,
         };
 
         fn mobileEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
@@ -996,6 +1012,8 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "share")) return share(alloc, a.text, a.url, a.title);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
             if (std.mem.eql(u8, action, "pick")) return pick(alloc, a);
+            if (std.mem.eql(u8, action, "save")) return presentSave(alloc, a);
+            if (std.mem.eql(u8, action, "pickFolder")) return presentPickFolder(alloc, a);
             if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a);
             if (std.mem.eql(u8, action, "biometricStatus")) return biometricStatus(alloc);
             if (std.mem.eql(u8, action, "biometric")) return authenticateBiometric(alloc, a);
@@ -1033,6 +1051,7 @@ fn Backend(comptime config: Config) type {
 
         fn pick(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
             if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.pick_pending) return error.PickInProgress;
             var g = jni.acquire() orelse return error.MobileNotAvailable;
             defer g.deinit();
             const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
@@ -1044,10 +1063,70 @@ fn Backend(comptime config: Config) type {
                 .{ .l = kind },
                 .{ .z = if (a.multiple) 1 else 0 },
             };
-            _ = jni.callStaticVoid(g.env, "presentPicker", "(Ljava/lang/String;Ljava/lang/String;Z)V", &args);
+            inst.pick_pending = true;
+            if (!jni.callStaticVoid(g.env, "presentPicker", "(Ljava/lang/String;Ljava/lang/String;Z)V", &args)) {
+                inst.pick_pending = false;
+                return error.MobileNotAvailable;
+            }
             alog("[android] pick presented kind={s} multiple={s} id={s}", .{
                 a.kind, boolStr(a.multiple), a.request_id,
             });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        /// v0.10.9：另存为（SAF ACTION_CREATE_DOCUMENT）。结果经 nativeOnPickResult →
+        /// `mobilePick` 事件回传 {requestId, ok, cancelled, path:<uri>, uri}。
+        fn presentSave(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (a.path.len == 0) return error.MissingPath;
+            if (inst.pick_pending) return error.PickInProgress;
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+            const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+            const src = jni.newString(g.env, a.path) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, src);
+            const name = jni.newString(g.env, a.suggested_name) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, name);
+            const mime = jni.newString(g.env, a.mime_type) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, mime);
+            var args = [_]jni.jvalue{
+                .{ .l = rid }, .{ .l = src }, .{ .l = name }, .{ .l = mime },
+            };
+            inst.pick_pending = true;
+            if (!jni.callStaticVoid(
+                g.env,
+                "presentSave",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                &args,
+            )) {
+                inst.pick_pending = false;
+                return error.MobileNotAvailable;
+            }
+            alog("[android] save presented id={s} mime={s}", .{ a.request_id, a.mime_type });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        /// v0.10.9：文件夹选择（SAF ACTION_OPEN_DOCUMENT_TREE）。结果经同一
+        /// `mobilePick` 事件回传 {requestId, ok, cancelled, path:<uri>, uri}。
+        fn presentPickFolder(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.pick_pending) return error.PickInProgress;
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+            const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+            var args = [_]jni.jvalue{.{ .l = rid }};
+            inst.pick_pending = true;
+            if (!jni.callStaticVoid(g.env, "presentPickFolder", "(Ljava/lang/String;)V", &args)) {
+                inst.pick_pending = false;
+                return error.MobileNotAvailable;
+            }
+            alog("[android] pickFolder presented id={s}", .{a.request_id});
             return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
                 std.json.fmt(a.request_id, .{}),
             });
@@ -1084,9 +1163,15 @@ fn Backend(comptime config: Config) type {
             defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
             const reason = jni.newString(g.env, a.reason) orelse return error.JniStringFailed;
             defer if (g.env.*.DeleteLocalRef) |del| del(g.env, reason);
-            var args = [_]jni.jvalue{ .{ .l = rid }, .{ .l = reason } };
-            _ = jni.callStaticVoid(g.env, "authenticateBiometric", "(Ljava/lang/String;Ljava/lang/String;)V", &args);
-            alog("[android] biometric requested id={s}", .{a.request_id});
+            var args = [_]jni.jvalue{
+                .{ .l = rid },
+                .{ .l = reason },
+                .{ .z = if (a.allow_device_credential) 1 else 0 },
+            };
+            _ = jni.callStaticVoid(g.env, "authenticateBiometric", "(Ljava/lang/String;Ljava/lang/String;Z)V", &args);
+            alog("[android] biometric requested id={s} deviceCredential={s}", .{
+                a.request_id, boolStr(a.allow_device_credential),
+            });
             return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
                 std.json.fmt(a.request_id, .{}),
             });
@@ -1116,14 +1201,39 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // 系统集成：剪贴板 / 通知 / 设备信息 / store
         // ------------------------------------------------------------------
+        /// v0.10.9：text / html / files 三格式（Kotlin 侧 ClipboardManager）。
+        /// image 明确不支持 → ClipboardFormatUnavailable（不做假实现）。
         fn clipReadData(_: *anyopaque, _: u32, alloc: std.mem.Allocator, format: clipboard.Format) anyerror!?clipboard.Data {
-            if (format != .text) return null;
-            var g = jni.acquire() orelse return error.ClipboardNotAvailable;
-            defer g.deinit();
-            const out = jni.callStaticObject(g.env, "clipboardRead", "()Ljava/lang/String;", null) orelse return null;
-            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
-            const text = jni.stringToUtf8(g.env, alloc, out) orelse return null;
-            return clipboard.Data{ .text = text };
+            switch (format) {
+                .text => {
+                    var g = jni.acquire() orelse return error.ClipboardNotAvailable;
+                    defer g.deinit();
+                    const out = jni.callStaticObject(g.env, "clipboardRead", "()Ljava/lang/String;", null) orelse return null;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+                    const text = jni.stringToUtf8(g.env, alloc, out) orelse return null;
+                    return clipboard.Data{ .text = text };
+                },
+                .html => {
+                    var g = jni.acquire() orelse return error.ClipboardNotAvailable;
+                    defer g.deinit();
+                    const out = jni.callStaticObject(g.env, "clipboardReadHtml", "()Ljava/lang/String;", null) orelse return null;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+                    const html = jni.stringToUtf8(g.env, alloc, out) orelse return null;
+                    return clipboard.Data{ .html = html };
+                },
+                .files => {
+                    var g = jni.acquire() orelse return error.ClipboardNotAvailable;
+                    defer g.deinit();
+                    // Kotlin 返回 URI 字符串的 JSON 数组；空 → null（无文件可读）
+                    const out = jni.callStaticObject(g.env, "clipboardReadFiles", "()Ljava/lang/String;", null) orelse return null;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+                    const json = jni.stringToUtf8(g.env, alloc, out) orelse return null;
+                    defer alloc.free(json);
+                    const files = std.json.parseFromSliceLeaky([]const []const u8, alloc, json, .{}) catch return null;
+                    return clipboard.Data{ .files = files };
+                },
+                .image => return error.ClipboardFormatUnavailable,
+            }
         }
 
         fn clipWriteData(_: *anyopaque, _: u32, data: clipboard.Data) anyerror!void {
@@ -1133,7 +1243,35 @@ fn Backend(comptime config: Config) type {
                     defer g.deinit();
                     _ = jni.callWithString(g.env, "clipboardWrite", "(Ljava/lang/String;)V", t, false);
                 },
-                else => return error.ClipboardWriteFailed,
+                .html => |h| {
+                    var g = jni.acquire() orelse return error.ClipboardNotAvailable;
+                    defer g.deinit();
+                    if (!jni.callWithString(g.env, "clipboardWriteHtml", "(Ljava/lang/String;)V", h, false)) {
+                        return error.ClipboardWriteFailed;
+                    }
+                },
+                .files => |files| {
+                    // Kotlin 侧按 JSON 数组解析，再逐项经 FileProvider 转 content://
+                    const json = try std.json.Stringify.valueAlloc(inst.alloc, files, .{});
+                    defer inst.alloc.free(json);
+                    var g = jni.acquire() orelse return error.ClipboardNotAvailable;
+                    defer g.deinit();
+                    const out = jni.callWithString(
+                        g.env,
+                        "clipboardWriteFiles",
+                        "(Ljava/lang/String;)Ljava/lang/String;",
+                        json,
+                        true,
+                    ) orelse return error.ClipboardWriteFailed;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+                    const status = jni.stringToUtf8(g.env, inst.alloc, out) orelse return error.ClipboardWriteFailed;
+                    defer inst.alloc.free(status);
+                    if (!std.mem.eql(u8, status, "ok")) {
+                        alog("[android] clipboard files write failed: {s}", .{status});
+                        return error.ClipboardWriteFailed;
+                    }
+                },
+                .image => return error.ClipboardFormatUnavailable,
             }
         }
 
@@ -1636,6 +1774,13 @@ const probe_js =
     \\    await window.zilt.clipboard.writeText("zilt-android");
     \\    clip = await window.zilt.clipboard.read("text");
     \\  } catch (e) { clip = "ERR:" + String(e); }
+    \\  let clipHtmlOk = false;
+    \\  try {
+    \\    await window.zilt.clipboard.writeHtml("<b>zilt-android</b>");
+    \\    const rh = await window.zilt.clipboard.read("html");
+    \\    const vh = typeof rh === "string" ? rh : ((rh && (rh.html || rh.value)) || "");
+    \\    clipHtmlOk = String(vh).indexOf("<b>zilt-android</b>") >= 0;
+    \\  } catch (e) { clipHtmlOk = false; }
     \\  try { info = await window.zilt.system.info("os"); } catch (e) { info = null; }
     \\  try { hapticOk = (await window.zilt.mobile.haptic("medium")).ok === true; } catch (e) {}
     \\  try { await window.zilt.notification.show({ title: "Zilt Android", body: "hello" }); notifOk = true; } catch (e) {}
@@ -1667,6 +1812,9 @@ const probe_js =
     \\  try { await window.zilt.invoke("__zilt.mobile", { action: "biometric" }); }
     \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
+    \\  const bioStatusFields = !!(bioAvail && typeof bioAvail.deviceCredential === "boolean");
+    \\  const pickerApiOk = typeof window.zilt.mobile.save === "function"
+    \\    && typeof window.zilt.mobile.pickFolder === "function";
     \\  let nativeOk = false, nativeList = null;
     \\  try {
     \\    nativeList = await window.zilt.nativePlugins.list();
@@ -1700,6 +1848,7 @@ const probe_js =
     \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
     \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches), geoWired: geoWired,
     \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList,
+    \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields, pickerApiOk: pickerApiOk,
     \\             winListOk: winListOk, winList: winList, win2Ok: win2Ok, win2List: win2List,
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
@@ -1751,8 +1900,7 @@ fn jsonField(json: []const u8, key: []const u8) []const u8 {
                 }
                 continue;
             }
-            if (c == open) depth += 1
-            else if (c == close) {
+            if (c == open) depth += 1 else if (c == close) {
                 depth -= 1;
                 if (depth == 0) return json[begin .. i + 1];
             }

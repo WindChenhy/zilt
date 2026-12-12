@@ -188,6 +188,7 @@ jobs:
           grep -qF "[ios] trait dark=true" ios-dark.log
           # v0.9.3：剪贴板往返 + 设备信息
           grep -qF "[ios] clipboard=zilt-ios" ios-run.log
+          grep -qF "[ios] clipHtmlOk=true bioStatusFields=true pickerApiOk=true" ios-run.log
           grep -qE "\[ios\] sysinfo iOS [0-9]" ios-run.log
           grep -qE "\[ios\] battery level=[0-9]+ state=[0-9] camera=[0-3] mic=[0-3]" ios-run.log
           grep -qF "[ios] share ok=true" ios-run.log

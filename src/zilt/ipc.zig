@@ -1617,6 +1617,46 @@ const runtime_js_head =
     \\          mime_types: Array.isArray(o.mimeTypes) ? o.mimeTypes : [],
     \\        }).catch((e) => finish({ ok: false, cancelled: false, files: [], error: String(e) }));
     \\      }),
+    \\      // v0.10.9：保存文件（系统「另存为」）。path 必须是应用沙盒内已存在的文件；
+    \\      // 返回 {ok,cancelled,path}，path 为用户选择的落盘位置。
+    \\      save: (opts) => new Promise((resolve) => {
+    \\        const o = Object.assign({
+    \\          path: '', suggestedName: 'file', mimeType: 'application/octet-stream',
+    \\        }, opts ?? {});
+    \\        const requestId = 'save-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('mobilePick', (p) => {
+    \\          if (!p || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.mobile', {
+    \\          action: 'save', request_id: requestId, path: o.path,
+    \\          suggested_name: o.suggestedName, mime_type: o.mimeType,
+    \\        }).catch((e) => finish({ ok: false, cancelled: false, path: '', error: String(e) }));
+    \\      }),
+    \\      // v0.10.9：文件夹选择，返回 {ok,cancelled,path,uri}
+    \\      pickFolder: () => new Promise((resolve) => {
+    \\        const requestId = 'folder-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('mobilePick', (p) => {
+    \\          if (!p || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.mobile', { action: 'pickFolder', request_id: requestId })
+    \\          .catch((e) => finish({ ok: false, cancelled: false, path: '', uri: '', error: String(e) }));
+    \\      }),
     \\      // v0.10.7：定位（异步 delegate/回调 → `mobileLocation` 事件）。
     \\      // 返回 {ok, requestId, latitude, longitude, accuracy, altitude?, heading?, speed?, timestamp?}
     \\      // 或 {ok:false, requestId, error}。
@@ -1636,12 +1676,14 @@ const runtime_js_head =
     \\        builtin('__zilt.mobile', { action: 'location', request_id: requestId })
     \\          .catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
     \\      }),
-    \\      // v0.10.7：生物识别。available() 同步返回 {available,type}；
-    \\      // authenticate(reason) → Promise，结果走 `mobileBiometric` 事件：
-    \\      //   {ok:true,requestId} / {ok:false,requestId,error,code}
+    \\      // v0.10.7：生物识别。available() 同步返回 {available,type,deviceCredential}；
+    \\      // authenticate(reason, {allowDeviceCredential}) → Promise，结果走
+    \\      // `mobileBiometric` 事件：{ok:true,requestId} / {ok:false,requestId,error,code}
+    \\      // v0.10.9：allowDeviceCredential=true 时允许回退到设备密码/图案。
     \\      biometric: {
     \\        available: () => builtin('__zilt.mobile', { action: 'biometricStatus' }),
-    \\        authenticate: (reason) => new Promise((resolve) => {
+    \\        authenticate: (reason, opts) => new Promise((resolve) => {
+    \\          const o = opts ?? {};
     \\          const requestId = 'bio-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
     \\          let done = false;
     \\          const finish = (v) => {
@@ -1656,6 +1698,7 @@ const runtime_js_head =
     \\          });
     \\          builtin('__zilt.mobile', {
     \\            action: 'biometric', request_id: requestId, reason: String(reason ?? ''),
+    \\            allow_device_credential: !!o.allowDeviceCredential,
     \\          }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
     \\        }),
     \\      },

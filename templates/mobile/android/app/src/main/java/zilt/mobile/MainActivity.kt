@@ -9,6 +9,8 @@ package zilt.mobile
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
@@ -45,6 +47,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -60,6 +63,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 
@@ -79,8 +83,10 @@ open class MainActivity : FragmentActivity() {
     @Volatile
     private var injectInHtml: Boolean = true
 
-    // picker（SAF）状态
+    // picker（SAF）状态；pick / save / pickFolder 共用同一 pending 槽位（单飞）
     private var pendingPickId: String? = null
+    // v0.10.9：save 的源文件（弹窗期间保留）
+    private var pendingSaveSource: String? = null
     private var pickSeq: Long = 0
     private var lastDeepLink: String? = null
     private var lastDeepLinkAt: Long = 0
@@ -105,6 +111,18 @@ open class MainActivity : FragmentActivity() {
     }
     private val pickImages = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         finishPick(uris)
+    }
+    // v0.10.9：另存为（ACTION_CREATE_DOCUMENT）/ 文件夹选择（ACTION_OPEN_DOCUMENT_TREE）。
+    // 结果同样走 Bridge.nativeOnPickResult → `mobilePick` 事件（不新增事件名）。
+    private val createDocument = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        finishSave(result.resultCode, result.data?.data)
+    }
+    private val openDocumentTree = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        finishPickFolder(result.resultCode, result.data?.data)
     }
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -445,10 +463,12 @@ open class MainActivity : FragmentActivity() {
 
     // ------------------------------------------------------------------
     // v0.10.3：SAF picker（异步 delegate：结果/取消都回 mobilePick 事件）
+    // v0.10.9：pick / save / pickFolder 共用 pendingPickId 单飞；第二个请求
+    //           立即以 pickError(...,"PickInProgress") 结束，不会覆盖在途结果。
     // ------------------------------------------------------------------
     fun presentPicker(requestId: String, kind: String, multiple: Boolean) {
         runOnUiThread {
-            pendingPickId = requestId
+            if (!beginPick(requestId)) return@runOnUiThread
             try {
                 if (kind == "image") {
                     if (multiple) pickImages.launch("image/*") else pickImage.launch("image/*")
@@ -458,8 +478,172 @@ open class MainActivity : FragmentActivity() {
             } catch (e: Exception) {
                 pendingPickId = null
                 Log.w(TAG, "[android] picker launch failed: ${e.message}")
+                Bridge.nativeOnPickResult(pickError(requestId, "PickerLaunchFailed"))
             }
         }
+    }
+
+    // v0.10.9：另存为。sourcePath 必须是应用沙盒内已存在的文件；用户选定目标后
+    // 用 contentResolver.openOutputStream 把源文件内容写进去。
+    fun presentSave(requestId: String, sourcePath: String, suggestedName: String, mimeType: String) {
+        runOnUiThread {
+            if (sourcePath.isEmpty()) {
+                Bridge.nativeOnPickResult(saveError(requestId, "MissingPath"))
+                return@runOnUiThread
+            }
+            if (!beginPick(requestId)) return@runOnUiThread
+            val src = File(sourcePath)
+            if (!src.isFile) {
+                pendingPickId = null
+                Bridge.nativeOnPickResult(saveError(requestId, "SourceNotFound"))
+                return@runOnUiThread
+            }
+            pendingSaveSource = sourcePath
+            try {
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = mimeType.ifEmpty { "application/octet-stream" }
+                    putExtra(Intent.EXTRA_TITLE, suggestedName.ifEmpty { src.name })
+                }
+                createDocument.launch(intent)
+            } catch (e: Exception) {
+                pendingPickId = null
+                pendingSaveSource = null
+                Log.w(TAG, "[android] save launch failed: ${e.message}")
+                Bridge.nativeOnPickResult(saveError(requestId, "PickerLaunchFailed"))
+            }
+        }
+    }
+
+    // v0.10.9：文件夹选择（SAF 目录树）。成功时尝试持久化读写授权，
+    // 事件载荷与 save 同形：{requestId, ok, cancelled, path:<uri>, uri}。
+    fun presentPickFolder(requestId: String) {
+        runOnUiThread {
+            if (!beginPick(requestId)) return@runOnUiThread
+            try {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                    )
+                }
+                openDocumentTree.launch(intent)
+            } catch (e: Exception) {
+                pendingPickId = null
+                Log.w(TAG, "[android] pickFolder launch failed: ${e.message}")
+                Bridge.nativeOnPickResult(saveError(requestId, "PickerLaunchFailed"))
+            }
+        }
+    }
+
+    /** 占用单飞槽位；已被占用时给本次请求发一条明确的错误事件并返回 false。 */
+    private fun beginPick(requestId: String): Boolean {
+        if (pendingPickId != null) {
+            Log.w(TAG, "[android] picker busy, reject id=$requestId")
+            Bridge.nativeOnPickResult(pickError(requestId, "PickInProgress"))
+            return false
+        }
+        pendingPickId = requestId
+        return true
+    }
+
+    private fun pickError(requestId: String, err: String): String = JSONObject()
+        .put("requestId", requestId)
+        .put("ok", false)
+        .put("cancelled", false)
+        .put("files", JSONArray())
+        .put("error", err)
+        .toString()
+
+    private fun saveError(requestId: String, err: String): String = JSONObject()
+        .put("requestId", requestId)
+        .put("ok", false)
+        .put("cancelled", false)
+        .put("path", "")
+        .put("uri", "")
+        .put("error", err)
+        .toString()
+
+    private fun finishSave(resultCode: Int, uri: Uri?) {
+        val id = pendingPickId ?: return
+        val source = pendingSaveSource
+        pendingPickId = null
+        pendingSaveSource = null
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            Log.i(TAG, "[android] save cancelled id=$id")
+            Bridge.nativeOnPickResult(
+                JSONObject()
+                    .put("requestId", id)
+                    .put("ok", true)
+                    .put("cancelled", true)
+                    .put("path", "")
+                    .put("uri", "")
+                    .toString(),
+            )
+            return
+        }
+        val src = source?.let { File(it) }
+        if (src == null || !src.isFile) {
+            Bridge.nativeOnPickResult(saveError(id, "SourceNotFound"))
+            return
+        }
+        try {
+            val out = contentResolver.openOutputStream(uri)
+                ?: throw IllegalStateException("openOutputStream returned null")
+            out.use { dst -> FileInputStream(src).use { input -> input.copyTo(dst) } }
+        } catch (e: Exception) {
+            Log.w(TAG, "[android] save copy failed: ${e.message}")
+            Bridge.nativeOnPickResult(saveError(id, e.javaClass.simpleName ?: "SaveFailed"))
+            return
+        }
+        Log.i(TAG, "[android] save ok id=$id bytes=${src.length()}")
+        Bridge.nativeOnPickResult(
+            JSONObject()
+                .put("requestId", id)
+                .put("ok", true)
+                .put("cancelled", false)
+                .put("path", uri.toString())
+                .put("uri", uri.toString())
+                .toString(),
+        )
+    }
+
+    private fun finishPickFolder(resultCode: Int, uri: Uri?) {
+        val id = pendingPickId ?: return
+        pendingPickId = null
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            Log.i(TAG, "[android] pickFolder cancelled id=$id")
+            Bridge.nativeOnPickResult(
+                JSONObject()
+                    .put("requestId", id)
+                    .put("ok", true)
+                    .put("cancelled", true)
+                    .put("path", "")
+                    .put("uri", "")
+                    .toString(),
+            )
+            return
+        }
+        // 部分 provider 不授予持久化权限：仍返回路径（本次进程内可用），只记日志。
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (e: SecurityException) {
+            Log.w(TAG, "[android] pickFolder persist failed: ${e.message}")
+        }
+        Log.i(TAG, "[android] pickFolder ok id=$id uri=$uri")
+        Bridge.nativeOnPickResult(
+            JSONObject()
+                .put("requestId", id)
+                .put("ok", true)
+                .put("cancelled", false)
+                .put("path", uri.toString())
+                .put("uri", uri.toString())
+                .toString(),
+        )
     }
 
     private fun finishPick(uris: List<Uri>?) {
@@ -572,6 +756,62 @@ open class MainActivity : FragmentActivity() {
     fun clipboardWrite(text: String) {
         val manager = getSystemService(ClipboardManager::class.java) ?: return
         manager.setPrimaryClip(ClipData.newPlainText("zilt", text))
+    }
+
+    // v0.10.9：HTML 片段（primaryClip 首项的 htmlText；无则 null）
+    fun clipboardReadHtml(): String? {
+        val manager = getSystemService(ClipboardManager::class.java) ?: return null
+        val clip = manager.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        return clip.getItemAt(0).htmlText
+    }
+
+    // v0.10.9：文件列表（每项为 content:// 或 file:// URI 的 JSON 数组；空则 null）
+    fun clipboardReadFiles(): String? {
+        val manager = getSystemService(ClipboardManager::class.java) ?: return null
+        val clip = manager.primaryClip ?: return null
+        val files = JSONArray()
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i).uri?.let { files.put(it.toString()) }
+        }
+        return if (files.length() == 0) null else files.toString()
+    }
+
+    fun clipboardWriteHtml(html: String) {
+        val manager = getSystemService(ClipboardManager::class.java) ?: return
+        manager.setPrimaryClip(ClipData.newHtmlText("zilt", html, html))
+    }
+
+    // v0.10.9：文件写入。入参是本地路径的 JSON 数组（应用沙盒内），每项经
+    // FileProvider 转成 content:// 后放进同一个 ClipData。返回 "ok" /
+    // "error:<原因>"（String 而非 Boolean——JNI 侧不做拆箱）。
+    fun clipboardWriteFiles(json: String): String {
+        val manager = getSystemService(ClipboardManager::class.java)
+            ?: return "error:ClipboardUnavailable"
+        val paths = try {
+            val arr = JSONArray(json)
+            val list = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) list.add(arr.getString(i))
+            list
+        } catch (e: Exception) {
+            return "error:InvalidFilesJson"
+        }
+        val uris = ArrayList<Uri>(paths.size)
+        for (path in paths) {
+            try {
+                uris.add(
+                    FileProvider.getUriForFile(this, "$packageName.zilt.files", File(path)),
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "[android] clipboard file uri failed: ${e.message}")
+                return "error:FileProviderFailed"
+            }
+        }
+        if (uris.isEmpty()) return "error:EmptyFiles"
+        val clip = ClipData.newUri(contentResolver, "zilt", uris[0])
+        for (i in 1 until uris.size) clip.addItem(ClipData.Item(uris[i]))
+        manager.setPrimaryClip(clip)
+        return "ok"
     }
 
     fun notify(title: String, body: String) {
@@ -699,6 +939,7 @@ open class MainActivity : FragmentActivity() {
         .toString()
 
     // v0.10.7：生物识别
+    // v0.10.9：available/type 语义不变，新增 deviceCredential（是否已设锁屏密码/图案）。
     fun biometricStatus(): String {
         val can = BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
         val type = when {
@@ -706,13 +947,17 @@ open class MainActivity : FragmentActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT) -> "touch"
             else -> "none"
         }
+        val keyguard = getSystemService(KeyguardManager::class.java)
         return JSONObject()
             .put("available", can == BiometricManager.BIOMETRIC_SUCCESS)
             .put("type", type)
+            .put("deviceCredential", keyguard?.isDeviceSecure ?: false)
             .toString()
     }
 
-    fun authenticateBiometric(requestId: String, reason: String) {
+    // v0.10.9：allowDeviceCredential=true 时允许回退到设备密码/图案——此时
+    // authenticators 必须含 DEVICE_CREDENTIAL，且不能设 negativeButtonText。
+    fun authenticateBiometric(requestId: String, reason: String, allowDeviceCredential: Boolean) {
         runOnUiThread {
             val prompt = BiometricPrompt(
                 this,
@@ -740,13 +985,20 @@ open class MainActivity : FragmentActivity() {
                     }
                 },
             )
-            val info = BiometricPrompt.PromptInfo.Builder()
+            val authenticators = if (allowDeviceCredential) {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            } else {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK
+            }
+            val builder = BiometricPrompt.PromptInfo.Builder()
                 .setTitle("Zilt")
                 .setSubtitle(if (reason.isEmpty()) "请验证身份" else reason)
-                .setNegativeButtonText("取消")
-                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
-                .build()
-            prompt.authenticate(info)
+                .setAllowedAuthenticators(authenticators)
+            // DEVICE_CREDENTIAL 组合下不允许 negativeButtonText（系统自带取消）；
+            // 纯生物识别必须给取消按钮，否则 PromptInfo.build() 抛异常。
+            if (!allowDeviceCredential) builder.setNegativeButtonText("取消")
+            prompt.authenticate(builder.build())
         }
     }
 

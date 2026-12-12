@@ -196,6 +196,7 @@ jobs:
             grep -qF "[android] keystore store ok" android-run.log
             grep -qF "[android] store ok=true" android-run.log
             grep -qF "[android] clipboard=zilt-android" android-run.log
+            grep -qF "[android] clipHtmlOk=true bioStatusFields=true pickerApiOk=true" android-run.log
             grep -qE "\[android\] sysinfo Android [0-9]" android-run.log
             grep -qE "\[android\] battery level=[0-9-]+ state=[0-9-]+ network=" android-run.log
             grep -qE "\[android\] safe area top=[0-9]+ bottom=[0-9]+" android-run.log

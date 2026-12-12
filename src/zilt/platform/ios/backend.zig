@@ -55,6 +55,13 @@ const probe_js =
     \\    const r = await window.zilt.invoke("__zilt.clipboard", { action: "read", format: "text" });
     \\    clip = r === null ? "null" : (typeof r === "string" ? r : (r && (r.text || r.value)) || "empty");
     \\  } catch (e) { clip = "ERR:" + String(e); }
+    \\  let clipHtmlOk = false;
+    \\  try {
+    \\    await window.zilt.invoke("__zilt.clipboard", { action: "write", format: "html", html: "<b>zilt-ios</b>" });
+    \\    const rh = await window.zilt.invoke("__zilt.clipboard", { action: "read", format: "html" });
+    \\    const vh = typeof rh === "string" ? rh : ((rh && (rh.html || rh.value)) || "");
+    \\    clipHtmlOk = String(vh).indexOf("<b>zilt-ios</b>") >= 0;
+    \\  } catch (e) { clipHtmlOk = false; }
     \\  try {
     \\    await window.zilt.store.set("zilt-smoke", "ios-store");
     \\    storeOk = (await window.zilt.store.get("zilt-smoke")) === "ios-store";
@@ -76,6 +83,9 @@ const probe_js =
     \\  try { await window.zilt.invoke("__zilt.mobile", { action: "biometric" }); }
     \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
+    \\  const bioStatusFields = !!(bioAvail && typeof bioAvail.deviceCredential === "boolean");
+    \\  const pickerApiOk = typeof window.zilt.mobile.save === "function"
+    \\    && typeof window.zilt.mobile.pickFolder === "function";
     \\  let nativeOk = false, nativeList = null, nativeErr = null;
     \\  try {
     \\    nativeList = await window.zilt.nativePlugins.list();
@@ -128,7 +138,9 @@ const probe_js =
     \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList, nativeErr: nativeErr,
     \\             winListOk: winListOk, winList: winList,
     \\             winSingleOk: winSingleOk, winGhostOk: winGhostOk,
-    \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList}});
+    \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList,
+    \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields,
+    \\             pickerApiOk: pickerApiOk}});
     \\})();
 ;
 /// 统一日志：`log show --predicate 'processImagePath CONTAINS "ZiltApp"'` 能抓到。
@@ -142,6 +154,9 @@ pub fn run(comptime config: Config) !void {
     const App = Backend(config);
     return App.main();
 }
+
+/// v0.10.9：UIDocumentPicker 的三类用途共用一套 delegate。
+const PickMode = enum { import, save, folder };
 
 fn Backend(comptime config: Config) type {
     return struct {
@@ -164,6 +179,8 @@ fn Backend(comptime config: Config) type {
         doc_picker_delegate: ?Id = null,
         image_picker_delegate: ?Id = null,
         pending_pick_id: ?[]u8 = null,
+        /// v0.10.9：picker 模式（import / save / folder）——同一个 delegate 复用
+        pending_pick_mode: PickMode = .import,
         /// v0.10.7：定位（CLLocationManager 单次 requestLocation；delegate 回调）
         location_manager: ?Id = null,
         location_delegate: ?Id = null,
@@ -597,7 +614,8 @@ fn Backend(comptime config: Config) type {
                 for (self.wins[0..self.win_count], 0..) |maybe, i| {
                     const row = maybe orelse continue;
                     if (i > 0) out.append(alloc, ',') catch return null;
-                    const js = std.fmt.allocPrint(alloc,
+                    const js = std.fmt.allocPrint(
+                        alloc,
                         "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
                         .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
                     ) catch return null;
@@ -610,7 +628,8 @@ fn Backend(comptime config: Config) type {
             for (self.wins[0..self.win_count]) |maybe| {
                 const row = maybe orelse continue;
                 if (row.id != window_id) continue;
-                return std.fmt.allocPrint(alloc,
+                return std.fmt.allocPrint(
+                    alloc,
                     "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
                     .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
                 ) catch null;
@@ -1005,6 +1024,11 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "href"),
                         });
                         ilog("[ios] clipboard={s}", .{jsonField(ev.payload_json, "clip")});
+                        ilog("[ios] clipHtmlOk={s} bioStatusFields={s} pickerApiOk={s}", .{
+                            jsonField(ev.payload_json, "clipHtmlOk"),
+                            jsonField(ev.payload_json, "bioStatusFields"),
+                            jsonField(ev.payload_json, "pickerApiOk"),
+                        });
                         ilog("[ios] sysinfo {s} {s}", .{
                             jsonField(ev.payload_json, "osName"),
                             jsonField(ev.payload_json, "osVersion"),
@@ -1029,14 +1053,14 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "bioWired"), jsonField(ev.payload_json, "bioAvail"),
                         });
                         ilog("[ios] nativeOk={s} nativeList={s} nativeErr={s}", .{
-                            jsonField(ev.payload_json, "nativeOk"), jsonField(ev.payload_json, "nativeList"),
+                            jsonField(ev.payload_json, "nativeOk"),  jsonField(ev.payload_json, "nativeList"),
                             jsonField(ev.payload_json, "nativeErr"),
                         });
                         ilog("[ios] winListOk={s} winList={s}", .{
                             jsonField(ev.payload_json, "winListOk"), jsonField(ev.payload_json, "winList"),
                         });
                         ilog("[ios] winSingleOk={s} winGhostOk={s} winCreateBlocked={s} evtOnceOk={s}", .{
-                            jsonField(ev.payload_json, "winSingleOk"), jsonField(ev.payload_json, "winGhostOk"),
+                            jsonField(ev.payload_json, "winSingleOk"),      jsonField(ev.payload_json, "winGhostOk"),
                             jsonField(ev.payload_json, "winCreateBlocked"), jsonField(ev.payload_json, "evtOnceOk"),
                         });
                         ilog("[ios] scene count={d} windows={d}", .{ inst.scene_count, inst.win_count });
@@ -1088,20 +1112,85 @@ fn Backend(comptime config: Config) type {
         // v0.9.3：系统集成（剪贴板 / 设备信息）
         // ------------------------------------------------------------------
         fn clipReadData(_: *anyopaque, _: u32, alloc: std.mem.Allocator, format: clipboard.Format) anyerror!?clipboard.Data {
-            if (format != .text) return null;
             const pb = msg0(Id, objc.cls("UIPasteboard"), "generalPasteboard");
-            const s = msg0(?Id, pb, "string") orelse return null;
-            const text = try nsToUtf8(alloc, s);
-            return clipboard.Data{ .text = text };
+            switch (format) {
+                .text => {
+                    const s = msg0(?Id, pb, "string") orelse return null;
+                    return clipboard.Data{ .text = try nsToUtf8(alloc, s) };
+                },
+                .html => {
+                    const v = msg1(?Id, pb, "valueForPasteboardType:", objc.nsStringZ("public.html")) orelse return null;
+                    // UIPasteboard 通常返回 NSString；部分来源（如从网页复制）可能是 NSData。
+                    const is_string = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) bool)(
+                        v,
+                        objc.sel("isKindOfClass:"),
+                        objc.cls("NSString"),
+                    );
+                    var s: Id = v;
+                    if (!is_string) {
+                        s = objc.msgSend(*const fn (Id, Sel, Id, c_ulong) callconv(.c) Id)(
+                            msg0(Id, objc.cls("NSString"), "alloc"),
+                            objc.sel("initWithData:encoding:"),
+                            v,
+                            4, // NSUTF8StringEncoding
+                        );
+                        if (@intFromPtr(s) == 0) return null;
+                    }
+                    return clipboard.Data{ .html = try nsToUtf8(alloc, s) };
+                },
+                .files => {
+                    const urls = msg0(?Id, pb, "URLs") orelse return null;
+                    const count: c_ulong = msg0(c_ulong, urls, "count");
+                    if (count == 0) return null;
+                    var list: std.ArrayListUnmanaged([]const u8) = .empty;
+                    defer list.deinit(alloc);
+                    errdefer for (list.items) |p| alloc.free(p);
+                    var i: c_ulong = 0;
+                    while (i < count) : (i += 1) {
+                        const url = msg1(Id, urls, "objectAtIndex:", i);
+                        const p = msg0(?Id, url, "path") orelse continue;
+                        const owned = try nsToUtf8(alloc, p);
+                        list.append(alloc, owned) catch |e| {
+                            alloc.free(owned);
+                            return e;
+                        };
+                    }
+                    if (list.items.len == 0) return null;
+                    return clipboard.Data{ .files = try list.toOwnedSlice(alloc) };
+                },
+                // 图片是 RGBA 裸数据，UIPasteboard 只接受 UIImage/CGImage；
+                // 本切片不引入 CGImage 逐像素转换，明确返回不支持。
+                .image => return error.ClipboardFormatUnavailable,
+            }
         }
 
         fn clipWriteData(_: *anyopaque, _: u32, data: clipboard.Data) anyerror!void {
+            const pb = msg0(Id, objc.cls("UIPasteboard"), "generalPasteboard");
             switch (data) {
                 .text => |t| {
-                    const pb = msg0(Id, objc.cls("UIPasteboard"), "generalPasteboard");
                     _ = msg1(void, pb, "setString:", objc.nsString(t.ptr, t.len));
                 },
-                else => return error.ClipboardWriteFailed,
+                .html => |h| {
+                    _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                        pb,
+                        objc.sel("setValue:forPasteboardType:"),
+                        objc.nsString(h.ptr, h.len),
+                        objc.nsStringZ("public.html"),
+                    );
+                },
+                .files => |files| {
+                    const arr = objc.allocInit(objc.cls("NSMutableArray"));
+                    for (files) |path| {
+                        const url = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                            objc.cls("NSURL"),
+                            objc.sel("fileURLWithPath:"),
+                            objc.nsString(path.ptr, path.len),
+                        );
+                        _ = msg1(void, arr, "addObject:", url);
+                    }
+                    _ = msg1(void, pb, "setURLs:", arr);
+                },
+                .image => return error.ClipboardFormatUnavailable,
             }
         }
 
@@ -1118,6 +1207,10 @@ fn Backend(comptime config: Config) type {
             request_id: []const u8 = "",
             multiple: bool = false,
             mime_types: []const []const u8 = &.{},
+            path: []const u8 = "",
+            suggested_name: []const u8 = "",
+            mime_type: []const u8 = "",
+            allow_device_credential: bool = false,
         };
 
         fn mobileEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
@@ -1128,6 +1221,8 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "share")) return shareSheet(alloc, a.text, a.url, a.title);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
             if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a);
+            if (std.mem.eql(u8, action, "save")) return presentSave(alloc, a);
+            if (std.mem.eql(u8, action, "pickFolder")) return presentPickFolder(alloc, a);
             if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a);
             if (std.mem.eql(u8, action, "biometricStatus")) return biometricStatus(alloc);
             if (std.mem.eql(u8, action, "biometric")) return authenticateBiometric(alloc, a);
@@ -1214,12 +1309,14 @@ fn Backend(comptime config: Config) type {
             inst.pending_location_id = null;
             defer inst.alloc.free(rid);
             const payload = if (ok)
-                std.fmt.allocPrint(inst.alloc,
+                std.fmt.allocPrint(
+                    inst.alloc,
                     "{{\"ok\":true,\"requestId\":{f},\"latitude\":{d},\"longitude\":{d},\"accuracy\":{d},\"altitude\":{d},\"heading\":{d},\"speed\":{d},\"timestamp\":{d}}}",
                     .{ std.json.fmt(rid, .{}), lat, lon, acc, alt, heading, speed, ts },
                 ) catch return
             else
-                std.fmt.allocPrint(inst.alloc,
+                std.fmt.allocPrint(
+                    inst.alloc,
                     "{{\"ok\":false,\"requestId\":{f},\"error\":{f}}}",
                     .{ std.json.fmt(rid, .{}), std.json.fmt(err orelse "LocationFailed", .{}) },
                 ) catch return;
@@ -1256,7 +1353,17 @@ fn Backend(comptime config: Config) type {
             const ctx = objc.allocInit(objc.cls("LAContext"));
             var err: ?Id = null;
             const ok = objc.msgSend(*const fn (Id, Sel, c_long, *?Id) callconv(.c) bool)(
-                ctx, objc.sel("canEvaluatePolicy:error:"), 1, &err,
+                ctx,
+                objc.sel("canEvaluatePolicy:error:"),
+                1,
+                &err,
+            );
+            var dc_err: ?Id = null;
+            const device_credential = objc.msgSend(*const fn (Id, Sel, c_long, *?Id) callconv(.c) bool)(
+                ctx,
+                objc.sel("canEvaluatePolicy:error:"),
+                2,
+                &dc_err,
             );
             const bt: c_long = msg0(c_long, ctx, "biometryType");
             const kind = switch (bt) {
@@ -1264,9 +1371,11 @@ fn Backend(comptime config: Config) type {
                 2 => "face",
                 else => "none",
             };
-            ilog("[ios] biometric status ok={s} type={s}", .{ boolStr(ok), kind });
-            return std.fmt.allocPrint(alloc, "{{\"available\":{s},\"type\":\"{s}\"}}", .{
-                if (ok) "true" else "false", kind,
+            ilog("[ios] biometric status ok={s} type={s} deviceCredential={s}", .{
+                boolStr(ok), kind, boolStr(device_credential),
+            });
+            return std.fmt.allocPrint(alloc, "{{\"available\":{s},\"type\":\"{s}\",\"deviceCredential\":{s}}}", .{
+                if (ok) "true" else "false", kind, if (device_credential) "true" else "false",
             });
         }
 
@@ -1275,9 +1384,15 @@ fn Backend(comptime config: Config) type {
             if (inst.pending_biometric_id != null) return error.BiometricInProgress;
             inst.pending_biometric_id = try inst.alloc.dupe(u8, a.request_id);
             const ctx = objc.allocInit(objc.cls("LAContext"));
+            // LAPolicyDeviceOwnerAuthenticationWithBiometrics = 1
+            // LAPolicyDeviceOwnerAuthentication = 2（生物特征 + 设备密码/图案）
+            const policy: c_long = if (a.allow_device_credential) 2 else 1;
             var err: ?Id = null;
             const can = objc.msgSend(*const fn (Id, Sel, c_long, *?Id) callconv(.c) bool)(
-                ctx, objc.sel("canEvaluatePolicy:error:"), 1, &err,
+                ctx,
+                objc.sel("canEvaluatePolicy:error:"),
+                policy,
+                &err,
             );
             if (!can) {
                 finishBiometric(false, err);
@@ -1289,11 +1404,11 @@ fn Backend(comptime config: Config) type {
             const rz = inst.alloc.allocSentinel(u8, reason.len, 0) catch return error.OutOfMemory;
             defer inst.alloc.free(rz);
             @memcpy(rz[0..reason.len], reason);
-            ilog("[ios] biometric evaluate reason={s}", .{reason});
+            ilog("[ios] biometric evaluate reason={s} policy={d}", .{ reason, policy });
             _ = objc.msgSend(*const fn (Id, Sel, c_long, Id, *const ReplyBlock) callconv(.c) void)(
                 ctx,
                 objc.sel("evaluatePolicy:localizedReason:reply:"),
-                1,
+                policy,
                 objc.nsStringZ(rz.ptr),
                 &biometric_block,
             );
@@ -1311,8 +1426,7 @@ fn Backend(comptime config: Config) type {
             inst.pending_biometric_id = null;
             defer inst.alloc.free(rid);
             if (ok) {
-                const payload = std.fmt.allocPrint(inst.alloc,
-                    "{{\"ok\":true,\"requestId\":{f}}}", .{std.json.fmt(rid, .{})}) catch return;
+                const payload = std.fmt.allocPrint(inst.alloc, "{{\"ok\":true,\"requestId\":{f}}}", .{std.json.fmt(rid, .{})}) catch return;
                 defer inst.alloc.free(payload);
                 emitEvent("mobileBiometric", payload);
                 ilog("[ios] biometric ok=true id={s}", .{rid});
@@ -1331,9 +1445,7 @@ fn Backend(comptime config: Config) type {
                 -10 => "InvalidContext",
                 else => "BiometricFailed",
             };
-            const payload = std.fmt.allocPrint(inst.alloc,
-                "{{\"ok\":false,\"requestId\":{f},\"error\":\"{s}\",\"code\":{d}}}",
-                .{ std.json.fmt(rid, .{}), name, code }) catch return;
+            const payload = std.fmt.allocPrint(inst.alloc, "{{\"ok\":false,\"requestId\":{f},\"error\":\"{s}\",\"code\":{d}}}", .{ std.json.fmt(rid, .{}), name, code }) catch return;
             defer inst.alloc.free(payload);
             emitEvent("mobileBiometric", payload);
             ilog("[ios] biometric ok=false error={s} code={d}", .{ name, code });
@@ -1346,9 +1458,11 @@ fn Backend(comptime config: Config) type {
             if (a.request_id.len == 0) return error.MissingRequestId;
             if (inst.pending_pick_id != null) return error.PickInProgress;
             inst.pending_pick_id = try inst.alloc.dupe(u8, a.request_id);
+            inst.pending_pick_mode = .import;
             errdefer {
                 inst.alloc.free(inst.pending_pick_id.?);
                 inst.pending_pick_id = null;
+                inst.pending_pick_mode = .import;
             }
 
             const root = inst.root_vc orelse return error.NoRootViewController;
@@ -1399,8 +1513,113 @@ fn Backend(comptime config: Config) type {
             });
         }
 
+        // ------------------------------------------------------------------
+        // v0.10.9：保存文件 / 选择文件夹（复用 UIDocumentPicker delegate）
+        // ------------------------------------------------------------------
+        fn presentSave(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (a.path.len == 0) return error.MissingPath;
+            if (inst.pending_pick_id != null) return error.PickInProgress;
+
+            inst.pending_pick_id = try inst.alloc.dupe(u8, a.request_id);
+            inst.pending_pick_mode = .save;
+            errdefer {
+                inst.alloc.free(inst.pending_pick_id.?);
+                inst.pending_pick_id = null;
+                inst.pending_pick_mode = .import;
+            }
+            const root = inst.root_vc orelse return error.NoRootViewController;
+            const urls = objc.allocInit(objc.cls("NSMutableArray"));
+            const url = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                objc.cls("NSURL"),
+                objc.sel("fileURLWithPath:"),
+                objc.nsString(a.path.ptr, a.path.len),
+            );
+            _ = msg1(void, urls, "addObject:", url);
+            const picker = objc.msgSend(*const fn (Id, Sel, Id, bool) callconv(.c) Id)(
+                msg0(Id, objc.cls("UIDocumentPickerViewController"), "alloc"),
+                objc.sel("initForExportingURLs:asCopy:"),
+                urls,
+                true,
+            );
+            if (@intFromPtr(picker) == 0) return error.SaveUnavailable;
+            if (inst.doc_picker_delegate == null) {
+                inst.doc_picker_delegate = objc.allocInit(objc.cls("ZiltDocumentPickerDelegate"));
+            }
+            _ = msg1(void, picker, "setDelegate:", inst.doc_picker_delegate.?);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, bool, ?Id) callconv(.c) void)(
+                root,
+                objc.sel("presentViewController:animated:completion:"),
+                picker,
+                true,
+                @as(?Id, null),
+            );
+            ilog("[ios] save presented src={s} name={s} id={s}", .{ a.path, a.suggested_name, a.request_id });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn presentPickFolder(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.pending_pick_id != null) return error.PickInProgress;
+            inst.pending_pick_id = try inst.alloc.dupe(u8, a.request_id);
+            inst.pending_pick_mode = .folder;
+            errdefer {
+                inst.alloc.free(inst.pending_pick_id.?);
+                inst.pending_pick_id = null;
+                inst.pending_pick_mode = .import;
+            }
+            const root = inst.root_vc orelse return error.NoRootViewController;
+            const types = objc.allocInit(objc.cls("NSMutableArray"));
+            _ = msg1(void, types, "addObject:", objc.nsStringZ("public.folder"));
+            const picker = objc.msgSend(*const fn (Id, Sel, Id, c_long) callconv(.c) Id)(
+                msg0(Id, objc.cls("UIDocumentPickerViewController"), "alloc"),
+                objc.sel("initWithDocumentTypes:inMode:"),
+                types,
+                0, // UIDocumentPickerModeOpen
+            );
+            if (@intFromPtr(picker) == 0) return error.FolderPickerUnavailable;
+            _ = msg1(void, picker, "setAllowsMultipleSelection:", false);
+            if (inst.doc_picker_delegate == null) {
+                inst.doc_picker_delegate = objc.allocInit(objc.cls("ZiltDocumentPickerDelegate"));
+            }
+            _ = msg1(void, picker, "setDelegate:", inst.doc_picker_delegate.?);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, bool, ?Id) callconv(.c) void)(
+                root,
+                objc.sel("presentViewController:animated:completion:"),
+                picker,
+                true,
+                @as(?Id, null),
+            );
+            ilog("[ios] pickFolder presented id={s}", .{a.request_id});
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
         fn onDocumentsPicked(_: Id, _: Sel, _: Id, urls: Id) callconv(.c) void {
             const count: c_ulong = msg0(c_ulong, urls, "count");
+            if (inst.pending_pick_mode != .import) {
+                if (count == 0) {
+                    finishPickPath(inst.pending_pick_mode, "", true);
+                    return;
+                }
+                const url = msg1(Id, urls, "objectAtIndex:", @as(c_ulong, 0));
+                if (inst.pending_pick_mode == .folder) {
+                    _ = msg0(bool, url, "startAccessingSecurityScopedResource");
+                }
+                const p = msg0(?Id, url, "path") orelse {
+                    finishPickPath(inst.pending_pick_mode, "", true);
+                    return;
+                };
+                const path = nsToUtf8(inst.alloc, p) catch "";
+                defer {
+                    if (path.len > 0) inst.alloc.free(path);
+                }
+                finishPickPath(inst.pending_pick_mode, path, false);
+                return;
+            }
             var files: std.ArrayListUnmanaged([]u8) = .empty;
             defer {
                 for (files.items) |item| inst.alloc.free(item);
@@ -1415,7 +1634,35 @@ fn Backend(comptime config: Config) type {
         }
 
         fn onDocumentPickerCancelled(_: Id, _: Sel, _: Id) callconv(.c) void {
+            if (inst.pending_pick_mode != .import) {
+                finishPickPath(inst.pending_pick_mode, "", true);
+                return;
+            }
             finishPick(&.{}, true);
+        }
+
+        fn finishPickPath(mode: PickMode, path: []const u8, cancelled: bool) void {
+            const request_id = inst.pending_pick_id orelse return;
+            defer {
+                inst.alloc.free(request_id);
+                inst.pending_pick_id = null;
+                inst.pending_pick_mode = .import;
+            }
+            const mode_name = switch (mode) {
+                .save => "save",
+                .folder => "folder",
+                else => "pick",
+            };
+            const p = std.json.Stringify.valueAlloc(inst.alloc, path, .{}) catch return;
+            defer inst.alloc.free(p);
+            const out = std.fmt.allocPrint(
+                inst.alloc,
+                "{{\"requestId\":{f},\"ok\":true,\"cancelled\":{s},\"mode\":\"{s}\",\"path\":{s},\"uri\":{s}}}",
+                .{ std.json.fmt(request_id, .{}), boolStr(cancelled), mode_name, p, p },
+            ) catch return;
+            defer inst.alloc.free(out);
+            ilog("[ios] picker {s} cancelled={s} path={s}", .{ mode_name, boolStr(cancelled), path });
+            emitEvent("mobilePick", out);
         }
 
         fn onImagePicked(_: Id, _: Sel, _: Id, info: Id) callconv(.c) void {
@@ -2041,8 +2288,7 @@ fn jsonField(json: []const u8, key: []const u8) []const u8 {
                 }
                 continue;
             }
-            if (c == open) depth += 1
-            else if (c == close) {
+            if (c == open) depth += 1 else if (c == close) {
                 depth -= 1;
                 if (depth == 0) return json[start .. i + 1];
             }

@@ -1,6 +1,6 @@
 # Zilt 手册
 
-> **本文件是 Zilt 的唯一设计/能力/运维文档**（v0.10.8 更新）。
+> **本文件是 Zilt 的唯一设计/能力/运维文档**（v0.10.9 更新）。
 > 合并自原 `ROADMAP.md`、`DESIGN_v0.5-v0.7_roadmap.md`、`DESIGN_v0.6.0_flavors.md`、
 > `DESIGN_v0.7_plugins.md`、`DESIGN_v0.7.6_plugin_security.md`、`DESIGN_v0.7.7-v0.8.md`、
 > `DESIGN_v0.9-v0.10_mobile.md`、`IMPLEMENTATION_STATUS_v0.8.2-v0.8.4.md`、`MOBILE.md`、
@@ -14,7 +14,7 @@
 > - [`WML.md`](WML.md)——声明式 HTML 绑定（WML）的语法规格，代码注释直接引用它。
 >
 > 定位：基于系统 WebView 的跨平台 GUI 框架（对标 Tauri 2 / Wails v3），框架本体用 **Zig** 实现。
-> 当前基线：**v0.10.8**（桌面三平台 + iOS/Android 移动端 + 插件平台 v2 + HTTP 共享层）。
+> 当前基线：**v0.10.9**（桌面三平台 + iOS/Android 移动端 + 插件平台 v2 + HTTP 共享层）。
 
 ---
 
@@ -227,20 +227,20 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 
 | 能力 | 实际边界 / 受限子能力 | 替代路径 |
 |---|---|---|
-| `.fs_scopes`（移动端） | 仅 `appData`/`appConfig`/`appCache`/`temp`；`fs.watch`、`fs.readStream` 返回 `FsWatchNotAvailable`/`FsStreamNotAvailable`；用户目录 scope 返回 `ScopeUnavailable` | 用户文件走 `mobile.pick` |
+| `.fs_scopes`（移动端） | 仅 `appData`/`appConfig`/`appCache`/`temp`；`fs.watch`、`fs.readStream` 返回 `FsWatchNotAvailable`/`FsStreamNotAvailable`；用户目录 scope 返回 `ScopeUnavailable` | 用户文件走 `mobile.pick` / `mobile.save` / `mobile.pickFolder` |
 | `.capability_acl`（移动端） | 只做**资源级**判定；**不替代**系统运行时权限（相机/定位/通知仍需系统弹窗） | `mobile.requestPermission`（仅 Android 有） |
-| `.clipboard`（移动端） | 仅 `text`；图片/HTML/文件多格式未接线 | — |
+| `.clipboard`（移动端） | v0.10.9：`text`/`html`/`files` 可用；`image` 返回 `ClipboardFormatUnavailable`（裸 RGBA 与平台图片对象之间的转换未接线） | — |
 | `.mobile_plugins`（移动端） | **无进程隔离**（与页面同一 JS 上下文，不宣称沙箱）；只支持内置/预置插件，不支持运行时安装；entry 必须是自包含单文件（Blob URL 下相对 import 不可解析）；启动时全量载入内存，单插件源码 ≤512 KiB；插件能力 = `window.zilt.*` 面，无桌面那种反向 RPC 宿主代理 | 重计算/语言无关需求走后续 WASM 宿主评估（§6.9 方案 A） |
-| `.picker`（移动端） | 异步；`kind` 仅 `image` 或文档；**无保存对话框、无文件夹选择**；单飞（并发第二个 `PickInProgress`） | — |
+| `.picker`（移动端） | v0.10.9：`pick`（document/image）+ `save`（保存文件）+ `pickFolder`（选择文件夹）；均异步、单飞（并发第二个 `PickInProgress`）。iOS 保存以源文件名为准；Android 使用 `suggestedName` | — |
 | `.geolocation`（移动端） | 仅**前台单次**（`requestLocation`）；无后台/持续定位；权限拒绝返回 `PermissionDenied`，超时 15s；并发第二个返回 `LocationInProgress` | Android `requestPermission('location')`；iOS 首次调用弹系统授权 |
-| `.biometrics`（移动端） | 仅**生物特征**（iOS `deviceOwnerAuthenticationWithBiometrics`；Android `BIOMETRIC_WEAK`）；无设备密码回退；`available()` 同步，`authenticate()` 异步；错误码透传（iOS LAError / Android BiometricPrompt code） | — |
+| `.biometrics`（移动端） | v0.10.9：默认仅**生物特征**（iOS `deviceOwnerAuthenticationWithBiometrics`；Android `BIOMETRIC_WEAK`）；`authenticate(reason, {allowDeviceCredential:true})` 可回退到设备密码/图案；`available()` 同步返回 `{available,type,deviceCredential}`，`authenticate()` 异步；错误码透传（iOS LAError / Android BiometricPrompt code） | — |
 | `.native_plugins`（移动端） | 原生插件与应用同进程、同权限，**无沙箱**；插件必须在原生侧注册，命令同步返回 JSON；与 JS 插件宿主（`mobile_plugins`）是两套注册表 | iOS C ABI `zilt_native_plugin_register/resolve`；Android `Bridge.registerNativePlugin` |
-| `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick`（见 §6.5） |
+| `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick` / `mobile.save` / `mobile.pickFolder`（见 §6.5） |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |
 | `.window`（移动端） | v0.10.8：真实窗口注册表；Android 已接多 Activity，`create` 开第二窗口、`close` 关窗、`list` 多窗；iOS 已切 UIScene（窗口由 SceneDelegate 按 scene 建、窗口 id 按 scene 分配），**`create` 仍返回 NotSupported**（`requestSceneSessionActivation` 待接，且 iPhone 同时只显示一个 scene） | Android 第二窗口为独立 Activity/WebView；iOS 多窗口实际形态取决于 iPad/Mac Catalyst |
 | `.store`（iOS 模拟器） | ad-hoc 签名下 Keychain 不可用（`SecItemAdd` 返回 `-34018`）→ 降级明文 | 真机验证 |
-| `.mobile` 动作集 | **两端不对称**：iOS 仅 `share`/`haptic`/`pick`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
+| `.mobile` 动作集 | **两端不对称**：共享 `share`/`haptic`/`pick`/`save`/`pickFolder`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
 | `.fs_watch`（macOS） | `renamed_old` / `renamed_new` 不产生（kqueue 不区分 rename 与 delete+create）；added/modified/removed 已实装 | — |
 | `.headless`（macOS） | 已实装；`.mcp` 经它复用，无独立登记 | — |
 
@@ -854,6 +854,35 @@ const r = await window.zilt.mobile.pick({ kind: "document", multiple: true });
 - 选中文件复制进应用沙盒（Android `filesDir/picked/`，iOS `Documents/<app_id>/picked/`），`path` 是稳定绝对路径。
 - `multiple` 在 iOS 仅对 document 生效（照片选择器单选）。
 
+**保存文件 / 选择文件夹（v0.10.9）**：
+
+```js
+const s = await window.zilt.mobile.save({
+  path: "/data/user/0/<pkg>/files/report.txt", // 应用沙盒内已存在的绝对路径（由 fs / pick 返回）
+  suggestedName: "report.txt",                 // Android 生效；iOS 以源文件名为准
+  mimeType: "text/plain",
+});                                            // → { ok, cancelled, path, uri }
+
+const f = await window.zilt.mobile.pickFolder();
+// → { ok, cancelled, path, uri }；Android 为 tree URI 并持久化授权
+```
+
+- 两者都复用 `mobilePick` 事件与 `requestId` 配对，载荷额外带 `mode: "save"|"folder"`。
+- 单飞：picker / save / pickFolder 任一进行中，第二个调用返回 `PickInProgress`。
+- Android 的 `path`/`uri` 是 `content://` URI；iOS 的 `path` 是文件系统路径（文件夹会保持 security-scoped 访问）。
+
+**生物识别（v0.10.9 扩展）**：
+
+```js
+const a = await window.zilt.mobile.biometric.available();
+// { available, type: "face"|"touch"|"none", deviceCredential }
+
+const r = await window.zilt.mobile.biometric.authenticate("解锁", {
+  allowDeviceCredential: true,       // true 时允许回退到设备密码/图案
+});
+// → { ok:true, requestId } / { ok:false, requestId, error, code }
+```
+
 **事件（两端同名同载荷）**：
 
 | 事件 | 载荷 | 触发 |
@@ -864,7 +893,7 @@ const r = await window.zilt.mobile.pick({ kind: "document", multiple: true });
 | `themeChanged` | `{appearance:"light"/"dark"}` | 系统明暗（与桌面同载荷） |
 | `deepLink` | `{url}` | `zilt://app/...` |
 | `mobilePermission` | `{kind,granted}` | 权限请求结果 |
-| `mobilePick` | `{requestId,ok,cancelled,files}` | picker 结果 |
+| `mobilePick` | `{requestId,ok,cancelled,files,mode?,path?,uri?}` | pick / save / pickFolder 结果 |
 
 两端都维护 `window.__ziltSafeArea`（页面就绪时写初值，事件到达时更新）。
 
@@ -894,7 +923,8 @@ const r = await window.zilt.mobile.pick({ kind: "document", multiple: true });
 | `temp` | `tmp/<app_id>/` | `<pkg>/cache/tmp/` |
 
 `home`/`desktop`/`documents`/`downloads`/`pictures`/`videos`/`exe` 在移动端**没有路径模型**
-（SAF 返回 `content://` URI），一律 `ScopeUnavailable`；用户文件访问走 `mobile.pick`（互补而非重叠）。
+（SAF 返回 `content://` URI），一律 `ScopeUnavailable`；用户文件访问走 `mobile.pick` / `mobile.save` /
+`mobile.pickFolder`（互补而非重叠）。
 `fs.watch` / `fs.readStream` 未实装，返回 `FsWatchNotAvailable` / `FsStreamNotAvailable`（不做假实现）。
 
 **运行时授权（`window.zilt.acl.*`）**：判定委托 `security.scopeAllowedWith`，与 Linux/Windows 逐字同语义
@@ -1204,7 +1234,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 
 ### 7.4 测试与基准
 
-- `zig build test`：框架 + 工具链全量单测（当前 621/626 通过，5 项按平台 skipped）。
+- `zig build test`：框架 + 工具链全量单测（当前 622/627 通过，5 项按平台 skipped）。
 - CI 矩阵：Windows / Linux GTK4 / Linux GTK3 legacy / Linux arm64 / macOS / iOS / Android 分 workflow。
 - 性能基准：`scripts/bench_headless.py`（启动时间 / `POST /zilt/ipc` 吞吐 / 峰值 RSS）+
   GUI 探针（`ZILT_BENCH=1` → 200 次 invoke 延迟 + 4MB 二进制通道回环）+ 阈值门禁

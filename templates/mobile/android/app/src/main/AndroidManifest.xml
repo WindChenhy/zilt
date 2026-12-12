@@ -76,6 +76,18 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- v0.10.9：剪贴板写文件时把沙盒路径经 FileProvider 转成 content://。
+             authority 固定为 <applicationId>.zilt.files（Kotlin 侧用 packageName 拼同一串）。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.zilt.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/zilt_file_paths" />
+        </provider>
     </application>
 
 </manifest>

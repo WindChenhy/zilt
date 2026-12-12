@@ -171,6 +171,17 @@ object Bridge {
         activity?.presentPicker(requestId, kind, multiple)
     }
 
+    // v0.10.9：另存为 / 文件夹选择（结果同样走 nativeOnPickResult → mobilePick）
+    @JvmStatic
+    fun presentSave(requestId: String, sourcePath: String, suggestedName: String, mimeType: String) {
+        activity?.presentSave(requestId, sourcePath, suggestedName, mimeType)
+    }
+
+    @JvmStatic
+    fun presentPickFolder(requestId: String) {
+        activity?.presentPickFolder(requestId)
+    }
+
     // v0.10.7：单次定位（结果走 nativeOnLocationResult）
     @JvmStatic
     fun requestLocation(requestId: String) {
@@ -224,11 +235,12 @@ object Bridge {
 
     // v0.10.7：生物识别（结果走 nativeOnBiometricResult）
     @JvmStatic
-    fun biometricStatus(): String = activity?.biometricStatus() ?: "{\"available\":false,\"type\":\"none\"}"
+    fun biometricStatus(): String = activity?.biometricStatus() ?: "{\"available\":false,\"type\":\"none\",\"deviceCredential\":false}"
 
+    // v0.10.9：allowDeviceCredential=true 允许回退到设备密码/图案
     @JvmStatic
-    fun authenticateBiometric(requestId: String, reason: String) {
-        activity?.authenticateBiometric(requestId, reason)
+    fun authenticateBiometric(requestId: String, reason: String, allowDeviceCredential: Boolean) {
+        activity?.authenticateBiometric(requestId, reason, allowDeviceCredential)
     }
 
     @JvmStatic
@@ -246,6 +258,22 @@ object Bridge {
     fun clipboardWrite(text: String) {
         activity?.clipboardWrite(text)
     }
+
+    // v0.10.9：剪贴板多格式（html / files）。files 写入返回 "ok" / "error:<原因>"。
+    @JvmStatic
+    fun clipboardReadHtml(): String? = activity?.clipboardReadHtml()
+
+    @JvmStatic
+    fun clipboardReadFiles(): String? = activity?.clipboardReadFiles()
+
+    @JvmStatic
+    fun clipboardWriteHtml(html: String) {
+        activity?.clipboardWriteHtml(html)
+    }
+
+    @JvmStatic
+    fun clipboardWriteFiles(json: String): String =
+        activity?.clipboardWriteFiles(json) ?: "error:ClipboardUnavailable"
 
     @JvmStatic
     fun notify(title: String, body: String) {
