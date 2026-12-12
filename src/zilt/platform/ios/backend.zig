@@ -179,17 +179,25 @@ fn Backend(comptime config: Config) type {
         doc_picker_delegate: ?Id = null,
         image_picker_delegate: ?Id = null,
         pending_pick_id: ?[]u8 = null,
+        /// v0.10.10：单飞请求发起窗口（回调只回这一个窗口）
+        pending_pick_win: u32 = 1,
         /// v0.10.9：picker 模式（import / save / folder）——同一个 delegate 复用
         pending_pick_mode: PickMode = .import,
         /// v0.10.7：定位（CLLocationManager 单次 requestLocation；delegate 回调）
         location_manager: ?Id = null,
         location_delegate: ?Id = null,
         pending_location_id: ?[]u8 = null,
+        pending_location_win: u32 = 1,
         /// v0.10.7：生物识别（LAContext；reply 用全局 block，无捕获）
         pending_biometric_id: ?[]u8 = null,
+        pending_biometric_win: u32 = 1,
+        /// 原生插件结果回传窗口（按最近的 invoke；插件是同步返回，单飞足够）
+        pending_plugin_win: u32 = 1,
         /// v0.10.8：真实窗口注册表（当前只有首窗口；多窗口后续接入）
         wins: [8]?WinRow = @splat(null),
         win_count: usize = 0,
+        /// 探针是否已注入（只对首窗口跑一次）
+        probe_started: bool = false,
         /// v0.10.8：scene ↔ 窗口映射（iPad 可真多窗口；iPhone 同时只显示一个 scene）
         scenes: [8]?SceneRow = @splat(null),
         scene_count: usize = 0,
@@ -290,7 +298,7 @@ fn Backend(comptime config: Config) type {
             ilog("[ios] nativePluginResult {s}", .{message_json});
             const ev = ipc.encodeEvent(inst.alloc, "nativePluginResult", message_json) catch return;
             defer inst.alloc.free(ev);
-            deliver(ev);
+            inst.deliverTo(inst.pending_plugin_win, ev);
         }
 
         const NativePluginArgs = struct {
@@ -301,13 +309,14 @@ fn Backend(comptime config: Config) type {
             payload: []const u8 = "null",
         };
 
-        fn nativePluginEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
+        fn nativePluginEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
             const parsed = std.json.parseFromSlice(NativePluginArgs, alloc, args_json, .{ .ignore_unknown_fields = true }) catch
                 return error.InvalidArgs;
             defer parsed.deinit();
             const a = parsed.value;
             if (std.mem.eql(u8, action, "list")) return native_plugins.list(alloc);
             if (std.mem.eql(u8, action, "invoke")) {
+                inst.pending_plugin_win = window_id;
                 ilog("[ios] nativePlugin invoke plugin={s} cmd={s} id={s}", .{ a.plugin, a.command, a.request_id });
                 const res = native_plugins.invoke(alloc, a.plugin, a.command, a.payload, a.request_id) catch |e| {
                     ilog("[ios] nativePlugin invoke failed: {s}", .{@errorName(e)});
@@ -490,7 +499,18 @@ fn Backend(comptime config: Config) type {
         }
 
         const WinRow = struct { id: u32, width: u32, height: u32, visible: bool, focused: bool };
-        const SceneRow = struct { scene: Id, window: Id, vc: Id, window_id: u32 };
+        /// v0.10.10：窗口句柄——scene/window/vc/webview 一起登记，
+        /// 事件与 modal 都按 window_id 找自己的 webview / VC。
+        const SceneRow = struct {
+            scene: Id,
+            window: Id,
+            vc: Id,
+            window_id: u32,
+            /// 该窗口的 webview（viewDidLoad 时填入；每个窗口各自一份）
+            webview: ?Id = null,
+            /// window.create 指定的入口 URL；null → 默认入口
+            url: ?[]u8 = null,
+        };
 
         /// v0.10.8：scene 连接时建窗口。
         ///
@@ -508,9 +528,9 @@ fn Backend(comptime config: Config) type {
                 scene,
             );
             const vc = msg0(Id, msg0(Id, objc.cls("ZiltViewController"), "alloc"), "init");
-            _ = msg1(void, window, "setRootViewController:", vc);
-            _ = msg0(void, window, "makeKeyAndVisible");
 
+            // 先登记窗口行，再设 rootViewController —— `viewDidLoad` 里要按 VC 反查
+            // 自己的 window_id，并把 webview 挂到这一行上。
             if (self.scene_count < self.scenes.len) {
                 self.scenes[self.scene_count] = .{ .scene = scene, .window = window, .vc = vc, .window_id = id };
                 self.scene_count += 1;
@@ -518,11 +538,14 @@ fn Backend(comptime config: Config) type {
                 ilog("[ios] scene table full, window id={d} untracked", .{id});
             }
 
-            // 首个窗口仍是"主窗口"：picker / share 等 modal 都从它 present
+            // 首个窗口仍是"主窗口"：无窗口上下文的旧调用回落到它
             if (id == 1) {
                 self.window = window;
                 self.root_vc = vc;
             }
+
+            _ = msg1(void, window, "setRootViewController:", vc);
+            _ = msg0(void, window, "makeKeyAndVisible");
 
             const bounds = structMsg(Rect, window, "bounds");
             const w: u32 = @intFromFloat(bounds.size.width);
@@ -556,6 +579,67 @@ fn Backend(comptime config: Config) type {
                 if (row.scene == scene) return row.window_id;
             }
             return null;
+        }
+
+        /// v0.10.10：窗口句柄查询（vc / webview → window_id 反查，投递与 modal 都用它）
+        fn rowForWindow(self: *Self, id: u32) ?*SceneRow {
+            for (self.scenes[0..self.scene_count]) |*maybe| {
+                if (maybe.*) |*row| {
+                    if (row.window_id == id) return row;
+                }
+            }
+            return null;
+        }
+
+        fn windowIdForVc(self: *Self, vc: Id) ?u32 {
+            for (self.scenes[0..self.scene_count]) |maybe| {
+                const row = maybe orelse continue;
+                if (row.vc == vc) return row.window_id;
+            }
+            return null;
+        }
+
+        fn windowIdForWebview(self: *Self, wv: Id) ?u32 {
+            for (self.scenes[0..self.scene_count]) |maybe| {
+                const row = maybe orelse continue;
+                if (row.webview) |w| {
+                    if (w == wv) return row.window_id;
+                }
+            }
+            return null;
+        }
+
+        /// 该窗口的 VC（picker / share / alert 都从它 present）；无则回落主窗口
+        fn vcForWindow(self: *Self, window_id: u32) ?Id {
+            if (self.rowForWindow(window_id)) |row| return row.vc;
+            return self.root_vc;
+        }
+
+        fn webviewForWindow(self: *Self, window_id: u32) ?Id {
+            const row = self.rowForWindow(window_id) orelse return null;
+            return row.webview;
+        }
+
+        /// 只投递给指定窗口（找不到该窗口的 webview 就丢弃，绝不回落到别的窗口）
+        fn deliverTo(self: *Self, window_id: u32, json: []const u8) void {
+            const wv = self.webviewForWindow(window_id) orelse return;
+            const script = std.fmt.allocPrint(self.alloc, "window.__ziltDeliver({s})", .{json}) catch return;
+            defer self.alloc.free(script);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                wv,
+                objc.sel("evaluateJavaScript:completionHandler:"),
+                objc.nsString(script.ptr, script.len),
+                @as(?Id, null),
+            );
+        }
+
+        /// 应用级事件（生命周期/深链）才广播给所有窗口
+        fn broadcast(self: *Self, json: []const u8) void {
+            for (self.scenes[0..self.scene_count]) |maybe| {
+                const row = maybe orelse continue;
+                if (row.webview == null) continue;
+                self.deliverTo(row.window_id, json);
+            }
         }
 
         fn setSceneState(self: *Self, scene: Id, visible: bool, focused: bool) void {
@@ -694,9 +778,16 @@ fn Backend(comptime config: Config) type {
             _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(wv, objc.sel("setAutoresizingMask:"), 18);
             _ = msg1(void, view, "addSubview:", wv);
             inst.webview = wv;
-            ilog("[ios] webview created", .{});
+            // v0.10.10：webview 挂到自己的窗口行；找不到行（异常路径）才回落到首窗口
+            const self_win: u32 = inst.windowIdForVc(self) orelse 1;
+            if (inst.rowForWindow(self_win)) |row| row.webview = wv;
+            ilog("[ios] webview created win={d}", .{self_win});
 
-            const url_str = std.fmt.allocPrint(inst.alloc, "{s}://{s}{s}", .{ scheme, scheme_host, entry_path }) catch return;
+            const win_url: ?[]const u8 = if (inst.rowForWindow(self_win)) |row| row.url else null;
+            const url_str = if (win_url) |u|
+                std.fmt.allocPrint(inst.alloc, "{s}", .{u}) catch return
+            else
+                std.fmt.allocPrint(inst.alloc, "{s}://{s}{s}", .{ scheme, scheme_host, entry_path }) catch return;
             defer inst.alloc.free(url_str);
             const nsurl = msg1(Id, objc.cls("NSURL"), "URLWithString:", objc.nsString(url_str.ptr, url_str.len));
             const req = msg1(Id, objc.cls("NSURLRequest"), "requestWithURL:", nsurl);
@@ -793,17 +884,19 @@ fn Backend(comptime config: Config) type {
                 @as(i64, @intFromFloat(ins.bottom)), @as(i64, @intFromFloat(ins.left)),
             }) catch return;
             defer inst.alloc.free(payload);
-            emitEvent("safeAreaChanged", payload);
-            applySafeAreaJs();
+            emitEventTo(inst.windowIdForVc(self) orelse 1, "safeAreaChanged", payload);
+            applySafeAreaJsFor(inst.windowIdForVc(self) orelse 1);
         }
 
         fn onTransition(self: Id, _: Sel, size: Size, _: Id) callconv(.c) void {
             ilog("[ios] rotate to {d}x{d}", .{
                 @as(i64, @intFromFloat(size.width)), @as(i64, @intFromFloat(size.height)),
             });
+            const win = inst.windowIdForVc(self) orelse 1;
             layoutWebview(self);
-            inst.registerWindow(1, @intFromFloat(size.width), @intFromFloat(size.height));
-            emitEvent(
+            inst.registerWindow(win, @intFromFloat(size.width), @intFromFloat(size.height));
+            emitEventTo(
+                win,
                 "orientationChanged",
                 if (size.width > size.height) "{\"orientation\":\"landscape\"}" else "{\"orientation\":\"portrait\"}",
             );
@@ -814,16 +907,17 @@ fn Backend(comptime config: Config) type {
             const tc = msg0(Id, self, "traitCollection");
             const style: c_long = msg0(c_long, tc, "userInterfaceStyle");
             ilog("[ios] trait dark={s} (style={d})", .{ boolStr(style == 2), style });
-            emitEvent(
+            emitEventTo(
+                inst.windowIdForVc(self) orelse 1,
                 "themeChanged",
                 if (style == 2) "{\"appearance\":\"dark\"}" else "{\"appearance\":\"light\"}",
             );
         }
 
         /// v0.10.3：把当前安全区写入 `window.__ziltSafeArea`（与 Android 同名）。
-        fn applySafeAreaJs() void {
-            const wv = inst.webview orelse return;
-            const root = inst.root_vc orelse return;
+        fn applySafeAreaJsFor(window_id: u32) void {
+            const wv = inst.webviewForWindow(window_id) orelse return;
+            const root = inst.vcForWindow(window_id) orelse return;
             const view = msg0(Id, root, "view");
             const ins = structMsg(Insets, view, "safeAreaInsets");
             const js = std.fmt.allocPrint(
@@ -845,7 +939,8 @@ fn Backend(comptime config: Config) type {
 
         /// 把 WebView 铺到安全区内（刘海/Home Indicator 之外）。
         fn layoutWebview(self: Id) void {
-            const wv = inst.webview orelse return;
+            const win = inst.windowIdForVc(self) orelse 1;
+            const wv = inst.webviewForWindow(win) orelse return;
             const view = msg0(Id, self, "view");
             const b = structMsg(Rect, view, "bounds");
             const ins = structMsg(Insets, view, "safeAreaInsets");
@@ -859,9 +954,10 @@ fn Backend(comptime config: Config) type {
             _ = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) void)(wv, objc.sel("setFrame:"), frame);
         }
 
-        fn onNavigateFinish(_: Id, _: Sel, _: Id, _: Id) callconv(.c) void {
+        fn onNavigateFinish(_: Id, _: Sel, wv: Id, _: Id) callconv(.c) void {
+            const window_id = inst.windowIdForWebview(wv) orelse 1;
             inst.navigated = true;
-            ilog("[ios] page loaded", .{});
+            ilog("[ios] page loaded win={d}", .{window_id});
             // v0.9.4：冷启动深链在页面就绪后补发，避免 JS 还没订阅就丢事件
             if (inst.pending_deeplink) |url| {
                 defer {
@@ -876,9 +972,12 @@ fn Backend(comptime config: Config) type {
                 }
             }
             // v0.10.3：初始安全区写入 window.__ziltSafeArea（与 Android 同名）
-            const wv = inst.webview orelse return;
-            applySafeAreaJs();
-            // v0.9.1：注入探针 → invoke greet → 事件回传 → 这里断言往返
+            applySafeAreaJsFor(window_id);
+            // v0.9.1：注入探针 → invoke greet → 事件回传 → 这里断言往返。
+            // v0.10.10：探针只给首窗口注入一次——window.create 后探针会再触发，
+            // 不拦就会像 Android 那样递归开窗。
+            if (window_id != 1 or inst.probe_started) return;
+            inst.probe_started = true;
             _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
                 wv,
                 objc.sel("evaluateJavaScript:completionHandler:"),
@@ -985,10 +1084,13 @@ fn Backend(comptime config: Config) type {
             const body = msg0(Id, message, "body");
             const json = objc.jsonFromId(inst.alloc, body) orelse return;
             defer inst.alloc.free(json);
-            handleRaw(json);
+            // v0.10.10：按消息来源 webview 定位窗口，后续 resolve/reject/事件都回这个窗口
+            const src_wv = msg0(?Id, message, "webView");
+            const window_id = if (src_wv) |wv| (inst.windowIdForWebview(wv) orelse 1) else 1;
+            handleRaw(json, window_id);
         }
 
-        fn handleRaw(raw: []const u8) void {
+        fn handleRaw(raw: []const u8, window_id: u32) void {
             var decoded = ipc.decode(inst.alloc, raw) catch return;
             defer decoded.deinit();
             switch (decoded.msg) {
@@ -996,24 +1098,24 @@ fn Backend(comptime config: Config) type {
                     ilog("[ios] ipc invoke {s} id={d}", .{ inv.method, inv.id });
                     var arena = std.heap.ArenaAllocator.init(inst.alloc);
                     defer arena.deinit();
-                    const ctx = context(arena.allocator());
+                    const ctx = context(arena.allocator(), window_id);
                     const result: []const u8 = blk: {
                         if (builtin_cmds.dispatch(ctx, inv.method, inv.args_json)) |maybe| {
                             if (maybe) |json| break :blk json;
                         } else |err| {
                             ilog("[ios] builtin {s} failed: {s}", .{ inv.method, @errorName(err) });
-                            reject(inv.id, @errorName(err));
+                            rejectTo(window_id, inv.id, @errorName(err));
                             return;
                         }
                         break :blk ipc.dispatch(config.commands, ctx, inv.method, inv.args_json) catch |err| {
                             ilog("[ios] invoke {s} failed: {s}", .{ inv.method, @errorName(err) });
-                            reject(inv.id, @errorName(err));
+                            rejectTo(window_id, inv.id, @errorName(err));
                             return;
                         };
                     };
                     const resp = ipc.encodeResolve(inst.alloc, inv.id, result) catch return;
                     defer inst.alloc.free(resp);
-                    deliver(resp);
+                    inst.deliverTo(window_id, resp);
                 },
                 .event => |ev| {
                     if (std.mem.eql(u8, ev.name, "__zilt.iosProbe")) {
@@ -1069,23 +1171,27 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "shareOk"),
                             jsonField(ev.payload_json, "hapticOk"),
                         });
+                        // v0.10.10：带上窗口 id 与自身 URL，多窗口隔离靠这两条断言
+                        ilog("[ios] probe win={d} href={s}", .{
+                            window_id, jsonField(ev.payload_json, "href"),
+                        });
                         ilog("[ios] probe payload {s}", .{ev.payload_json});
                         return;
                     }
                     var arena = std.heap.ArenaAllocator.init(inst.alloc);
                     defer arena.deinit();
-                    _ = ipc.dispatchEvent(config.events, context(arena.allocator()), ev.name, ev.payload_json);
+                    _ = ipc.dispatchEvent(config.events, context(arena.allocator(), window_id), ev.name, ev.payload_json);
                 },
                 .ignore => {},
             }
         }
 
-        fn context(alloc: std.mem.Allocator) ipc.Context {
+        fn context(alloc: std.mem.Allocator, window_id: u32) ipc.Context {
             return .{
                 .allocator = alloc,
                 .msg_allocator = inst.alloc,
                 .backend = @ptrCast(&inst),
-                .window_id = 1,
+                .window_id = window_id,
                 .emit_fn = emitEntry,
                 .quit_fn = quitEntry,
                 // v0.9.3：剪贴板（UIPasteboard）与设备信息
@@ -1099,8 +1205,8 @@ fn Backend(comptime config: Config) type {
             };
         }
 
-        fn emitEntry(_: *anyopaque, _: u32, message_json: []const u8) void {
-            deliver(message_json);
+        fn emitEntry(_: *anyopaque, window_id: u32, message_json: []const u8) void {
+            inst.deliverTo(window_id, message_json);
         }
 
         fn quitEntry(_: *anyopaque, code: u8) void {
@@ -1213,19 +1319,19 @@ fn Backend(comptime config: Config) type {
             allow_device_credential: bool = false,
         };
 
-        fn mobileEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
+        fn mobileEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
             const parsed = std.json.parseFromSlice(MobileArgs, alloc, args_json, .{ .ignore_unknown_fields = true }) catch
                 return error.InvalidArgs;
             defer parsed.deinit();
             const a = parsed.value;
-            if (std.mem.eql(u8, action, "share")) return shareSheet(alloc, a.text, a.url, a.title);
+            if (std.mem.eql(u8, action, "share")) return shareSheet(alloc, a.text, a.url, a.title, window_id);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
-            if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a);
-            if (std.mem.eql(u8, action, "save")) return presentSave(alloc, a);
-            if (std.mem.eql(u8, action, "pickFolder")) return presentPickFolder(alloc, a);
-            if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a);
+            if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a, window_id);
+            if (std.mem.eql(u8, action, "save")) return presentSave(alloc, a, window_id);
+            if (std.mem.eql(u8, action, "pickFolder")) return presentPickFolder(alloc, a, window_id);
+            if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a, window_id);
             if (std.mem.eql(u8, action, "biometricStatus")) return biometricStatus(alloc);
-            if (std.mem.eql(u8, action, "biometric")) return authenticateBiometric(alloc, a);
+            if (std.mem.eql(u8, action, "biometric")) return authenticateBiometric(alloc, a, window_id);
             return error.UnknownMobileAction;
         }
 
@@ -1249,11 +1355,12 @@ fn Backend(comptime config: Config) type {
             return m;
         }
 
-        fn requestLocation(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+        fn requestLocation(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
             if (a.request_id.len == 0) return error.MissingRequestId;
             if (inst.pending_location_id != null) return error.LocationInProgress;
             const m = locationManager() orelse return error.LocationUnavailable;
             inst.pending_location_id = try inst.alloc.dupe(u8, a.request_id);
+            inst.pending_location_win = window_id;
 
             const status: c_long = msg0(c_long, objc.cls("CLLocationManager"), "authorizationStatus");
             if (status == 0) {
@@ -1321,7 +1428,7 @@ fn Backend(comptime config: Config) type {
                     .{ std.json.fmt(rid, .{}), std.json.fmt(err orelse "LocationFailed", .{}) },
                 ) catch return;
             defer inst.alloc.free(payload);
-            emitEvent("mobileLocation", payload);
+            emitEventTo(inst.pending_location_win, "mobileLocation", payload);
             ilog("[ios] location ok={s} lat={d} lon={d} err={s}", .{
                 boolStr(ok), lat, lon, err orelse "",
             });
@@ -1379,10 +1486,11 @@ fn Backend(comptime config: Config) type {
             });
         }
 
-        fn authenticateBiometric(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+        fn authenticateBiometric(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
             if (a.request_id.len == 0) return error.MissingRequestId;
             if (inst.pending_biometric_id != null) return error.BiometricInProgress;
             inst.pending_biometric_id = try inst.alloc.dupe(u8, a.request_id);
+            inst.pending_biometric_win = window_id;
             const ctx = objc.allocInit(objc.cls("LAContext"));
             // LAPolicyDeviceOwnerAuthenticationWithBiometrics = 1
             // LAPolicyDeviceOwnerAuthentication = 2（生物特征 + 设备密码/图案）
@@ -1428,7 +1536,7 @@ fn Backend(comptime config: Config) type {
             if (ok) {
                 const payload = std.fmt.allocPrint(inst.alloc, "{{\"ok\":true,\"requestId\":{f}}}", .{std.json.fmt(rid, .{})}) catch return;
                 defer inst.alloc.free(payload);
-                emitEvent("mobileBiometric", payload);
+                emitEventTo(inst.pending_biometric_win, "mobileBiometric", payload);
                 ilog("[ios] biometric ok=true id={s}", .{rid});
                 return;
             }
@@ -1447,25 +1555,26 @@ fn Backend(comptime config: Config) type {
             };
             const payload = std.fmt.allocPrint(inst.alloc, "{{\"ok\":false,\"requestId\":{f},\"error\":\"{s}\",\"code\":{d}}}", .{ std.json.fmt(rid, .{}), name, code }) catch return;
             defer inst.alloc.free(payload);
-            emitEvent("mobileBiometric", payload);
+            emitEventTo(inst.pending_biometric_win, "mobileBiometric", payload);
             ilog("[ios] biometric ok=false error={s} code={d}", .{ name, code });
         }
 
         // ------------------------------------------------------------------
         // v0.10.3：文档/照片选择（UIDocumentPicker / UIImagePicker）
         // ------------------------------------------------------------------
-        fn presentPicker(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+        fn presentPicker(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
             if (a.request_id.len == 0) return error.MissingRequestId;
             if (inst.pending_pick_id != null) return error.PickInProgress;
             inst.pending_pick_id = try inst.alloc.dupe(u8, a.request_id);
             inst.pending_pick_mode = .import;
+            inst.pending_pick_win = window_id;
             errdefer {
                 inst.alloc.free(inst.pending_pick_id.?);
                 inst.pending_pick_id = null;
                 inst.pending_pick_mode = .import;
             }
 
-            const root = inst.root_vc orelse return error.NoRootViewController;
+            const root = inst.vcForWindow(window_id) orelse return error.NoRootViewController;
             if (std.mem.eql(u8, a.kind, "image")) {
                 const picker = objc.allocInit(objc.cls("UIImagePickerController"));
                 _ = msg1(void, picker, "setSourceType:", @as(c_long, 0)); // photoLibrary
@@ -1516,19 +1625,20 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // v0.10.9：保存文件 / 选择文件夹（复用 UIDocumentPicker delegate）
         // ------------------------------------------------------------------
-        fn presentSave(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+        fn presentSave(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
             if (a.request_id.len == 0) return error.MissingRequestId;
             if (a.path.len == 0) return error.MissingPath;
             if (inst.pending_pick_id != null) return error.PickInProgress;
 
             inst.pending_pick_id = try inst.alloc.dupe(u8, a.request_id);
             inst.pending_pick_mode = .save;
+            inst.pending_pick_win = window_id;
             errdefer {
                 inst.alloc.free(inst.pending_pick_id.?);
                 inst.pending_pick_id = null;
                 inst.pending_pick_mode = .import;
             }
-            const root = inst.root_vc orelse return error.NoRootViewController;
+            const root = inst.vcForWindow(window_id) orelse return error.NoRootViewController;
             const urls = objc.allocInit(objc.cls("NSMutableArray"));
             const url = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
                 objc.cls("NSURL"),
@@ -1560,17 +1670,18 @@ fn Backend(comptime config: Config) type {
             });
         }
 
-        fn presentPickFolder(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
+        fn presentPickFolder(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
             if (a.request_id.len == 0) return error.MissingRequestId;
             if (inst.pending_pick_id != null) return error.PickInProgress;
             inst.pending_pick_id = try inst.alloc.dupe(u8, a.request_id);
             inst.pending_pick_mode = .folder;
+            inst.pending_pick_win = window_id;
             errdefer {
                 inst.alloc.free(inst.pending_pick_id.?);
                 inst.pending_pick_id = null;
                 inst.pending_pick_mode = .import;
             }
-            const root = inst.root_vc orelse return error.NoRootViewController;
+            const root = inst.vcForWindow(window_id) orelse return error.NoRootViewController;
             const types = objc.allocInit(objc.cls("NSMutableArray"));
             _ = msg1(void, types, "addObject:", objc.nsStringZ("public.folder"));
             const picker = objc.msgSend(*const fn (Id, Sel, Id, c_long) callconv(.c) Id)(
@@ -1662,7 +1773,7 @@ fn Backend(comptime config: Config) type {
             ) catch return;
             defer inst.alloc.free(out);
             ilog("[ios] picker {s} cancelled={s} path={s}", .{ mode_name, boolStr(cancelled), path });
-            emitEvent("mobilePick", out);
+            emitEventTo(inst.pending_pick_win, "mobilePick", out);
         }
 
         fn onImagePicked(_: Id, _: Sel, _: Id, info: Id) callconv(.c) void {
@@ -1707,7 +1818,7 @@ fn Backend(comptime config: Config) type {
             }
             out.appendSlice(inst.alloc, "]}") catch return;
             ilog("[ios] pick done cancelled={s} files={d}", .{ boolStr(cancelled), files.len });
-            emitEvent("mobilePick", out.items);
+            emitEventTo(inst.pending_pick_win, "mobilePick", out.items);
         }
 
         fn pickedDir(alloc: std.mem.Allocator) ?[]u8 {
@@ -1808,7 +1919,7 @@ fn Backend(comptime config: Config) type {
             return "application/octet-stream";
         }
 
-        fn shareSheet(alloc: std.mem.Allocator, text: []const u8, url: []const u8, title: []const u8) ![]u8 {
+        fn shareSheet(alloc: std.mem.Allocator, text: []const u8, url: []const u8, title: []const u8, window_id: u32) ![]u8 {
             const items = objc.allocInit(objc.cls("NSMutableArray"));
             var n: u32 = 0;
             if (text.len > 0) {
@@ -1828,7 +1939,7 @@ fn Backend(comptime config: Config) type {
                 items,
                 @as(?Id, null),
             );
-            const root = inst.root_vc orelse return error.NoRootViewController;
+            const root = inst.vcForWindow(window_id) orelse return error.NoRootViewController;
             // iPad 需要 popover 锚点，否则 present 会崩
             const view = msg0(Id, root, "view");
             if (msg0(?Id, activity, "popoverPresentationController")) |pop| {
@@ -1891,7 +2002,7 @@ fn Backend(comptime config: Config) type {
             ilog("[ios] notification requested title={s}", .{options.title});
         }
 
-        fn systemEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
+        fn systemEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
             switch (req) {
                 .info => |kind| return system_api.Result{ .json = try infoJson(alloc, kind) },
                 .store => |op| {
@@ -1903,7 +2014,7 @@ fn Backend(comptime config: Config) type {
                 // v0.10.4：受限文件访问（仅 app 私有 scope；集合外 → ScopeUnavailable）
                 .fs => |op| return fs_shared.runOp(fsEnv(), op, alloc),
                 // v0.10.5：HTTP（NSURLSession + delegate → httpResponse/httpChunk 事件）
-                .http => |op| return runHttpOp(op, alloc),
+                .http => |op| return runHttpOp(op, alloc, window_id),
                 else => return error.SystemNotAvailable,
             }
         }
@@ -1931,11 +2042,13 @@ fn Backend(comptime config: Config) type {
             task: Id,
             id: i64,
             stream: bool,
+            /// v0.10.10：发起请求的窗口（事件只回这一个窗口）
+            win: u32 = 1,
             seq: u64 = 0,
             buf: std.ArrayListUnmanaged(u8) = .empty,
         };
 
-        fn runHttpOp(op: system_api.HttpOp, alloc: std.mem.Allocator) !system_api.Result {
+        fn runHttpOp(op: system_api.HttpOp, alloc: std.mem.Allocator, window_id: u32) !system_api.Result {
             const req = switch (op) {
                 .request => |r| r,
                 .upload_resumable => return error.UploadResumableNotAvailable,
@@ -1946,7 +2059,7 @@ fn Backend(comptime config: Config) type {
             }
             if (req.insecure_tls) return error.InsecureTlsUnsupported;
             if (!req.follow_redirects) return error.FollowRedirectsUnsupported;
-            return httpDispatch(req, alloc);
+            return httpDispatch(req, alloc, window_id);
         }
 
         fn httpSession() ?Id {
@@ -1969,7 +2082,7 @@ fn Backend(comptime config: Config) type {
             return session;
         }
 
-        fn httpDispatch(req: system_api.HttpRequest, alloc: std.mem.Allocator) !system_api.Result {
+        fn httpDispatch(req: system_api.HttpRequest, alloc: std.mem.Allocator, window_id: u32) !system_api.Result {
             const session = httpSession() orelse return error.HttpNotAvailable;
 
             const url_str = objc.nsString(req.url.ptr, req.url.len);
@@ -2044,10 +2157,11 @@ fn Backend(comptime config: Config) type {
                 .task = task,
                 .id = id,
                 .stream = req.stream,
+                .win = window_id,
             }) catch return error.OutOfMemory;
             if (req.upload_progress) {
                 const total: u64 = body.data.len;
-                emitHttpProgress(id, 0, total);
+                emitHttpProgress(window_id, id, 0, total);
             }
             _ = msg0(void, task, "resume");
             return .{ .ok = true };
@@ -2067,16 +2181,16 @@ fn Backend(comptime config: Config) type {
             return null;
         }
 
-        fn emitHttpProgress(id: i64, written: u64, total: u64) void {
+        fn emitHttpProgress(window_id: u32, id: i64, written: u64, total: u64) void {
             const p = http_shared.progressPayload(inst.alloc, id, written, total) catch return;
             defer inst.alloc.free(p);
-            emitEvent("httpUploadProgress", p);
+            emitEventTo(window_id, "httpUploadProgress", p);
         }
 
-        fn emitHttpResponse(id: i64, status: u16, body: []const u8, err: ?[]const u8) void {
+        fn emitHttpResponse(window_id: u32, id: i64, status: u16, body: []const u8, err: ?[]const u8) void {
             const p = http_shared.responsePayload(inst.alloc, id, status, body, err) catch return;
             defer inst.alloc.free(p);
-            emitEvent("httpResponse", p);
+            emitEventTo(window_id, "httpResponse", p);
         }
 
         /// `URLSession:dataTask:didReceiveData:`（主线程）
@@ -2090,10 +2204,10 @@ fn Backend(comptime config: Config) type {
                 const p = http_shared.chunkPayload(inst.alloc, ctx.id, ctx.seq, chunk) catch return;
                 defer inst.alloc.free(p);
                 ctx.seq += 1;
-                emitEvent("httpChunk", p);
+                emitEventTo(ctx.win, "httpChunk", p);
             } else {
                 ctx.buf.appendSlice(inst.alloc, chunk) catch {
-                    emitHttpResponse(ctx.id, 0, "", "OutOfMemory");
+                    emitHttpResponse(ctx.win, ctx.id, 0, "", "OutOfMemory");
                     _ = httpCtxTake(task);
                     return;
                 };
@@ -2104,7 +2218,7 @@ fn Backend(comptime config: Config) type {
         fn onHttpProgress(_: Id, _: Sel, _: Id, task: Id, _: i64, sent: i64, expected: i64) callconv(.c) void {
             const ctx = httpCtxFind(task) orelse return;
             if (sent < 0) return;
-            emitHttpProgress(ctx.id, @intCast(sent), if (expected > 0) @intCast(expected) else @intCast(sent));
+            emitHttpProgress(ctx.win, ctx.id, @intCast(sent), if (expected > 0) @intCast(expected) else @intCast(sent));
         }
 
         /// `URLSession:task:didCompleteWithError:`（主线程）
@@ -2117,7 +2231,7 @@ fn Backend(comptime config: Config) type {
                 // → 映射成可诊断的 CleartextNotAllowed（D-0.10-8）
                 const code: c_long = msg0(c_long, err, "code");
                 const name: []const u8 = if (code == -1022) "CleartextNotAllowed" else "HttpFailed";
-                emitHttpResponse(ctx.id, 0, "", name);
+                emitHttpResponse(ctx.win, ctx.id, 0, "", name);
                 return;
             }
 
@@ -2129,9 +2243,9 @@ fn Backend(comptime config: Config) type {
             }
             if (ctx.stream) {
                 // 流式：body 已在 httpChunk 里发完，httpResponse 的 body 为空
-                emitHttpResponse(ctx.id, status, "", null);
+                emitHttpResponse(ctx.win, ctx.id, status, "", null);
             } else {
-                emitHttpResponse(ctx.id, status, ctx.buf.items, null);
+                emitHttpResponse(ctx.win, ctx.id, status, ctx.buf.items, null);
             }
         }
 
@@ -2175,28 +2289,29 @@ fn Backend(comptime config: Config) type {
             };
         }
 
-        fn reject(id: u64, name: []const u8) void {
+        fn rejectTo(window_id: u32, id: u64, name: []const u8) void {
             const resp = ipc.encodeReject(inst.alloc, id, name) catch return;
             defer inst.alloc.free(resp);
-            deliver(resp);
+            inst.deliverTo(window_id, resp);
         }
 
+        /// v0.10.10：`deliver` 只保留给"应用级事件"（生命周期/深链）——广播给所有窗口。
+        /// 窗口内事件一律走 `deliverTo`，否则单例 webview 时代的老路径会把消息串窗。
         fn deliver(json: []const u8) void {
-            const wv = inst.webview orelse return;
-            const script = std.fmt.allocPrint(inst.alloc, "window.__ziltDeliver({s})", .{json}) catch return;
-            defer inst.alloc.free(script);
-            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
-                wv,
-                objc.sel("evaluateJavaScript:completionHandler:"),
-                objc.nsString(script.ptr, script.len),
-                @as(?Id, null),
-            );
+            inst.broadcast(json);
         }
 
         fn emitEvent(name: []const u8, payload: []const u8) void {
             const ev = ipc.encodeEvent(inst.alloc, name, payload) catch return;
             defer inst.alloc.free(ev);
-            deliver(ev);
+            inst.broadcast(ev);
+        }
+
+        /// 只发给指定窗口的事件
+        fn emitEventTo(window_id: u32, name: []const u8, payload: []const u8) void {
+            const ev = ipc.encodeEvent(inst.alloc, name, payload) catch return;
+            defer inst.alloc.free(ev);
+            inst.deliverTo(window_id, ev);
         }
     };
 }
