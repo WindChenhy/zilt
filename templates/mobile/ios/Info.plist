@@ -45,6 +45,11 @@
 			</array>
 		</dict>
 	</dict>
+	<!-- v0.10.10：window.create 用 NSUserActivity 把窗口 id / URL 带到新 scene -->
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>app.zilt.window</string>
+	</array>
 	<key>UIRequiredDeviceCapabilities</key>
 	<array>
 		<string>arm64</string>

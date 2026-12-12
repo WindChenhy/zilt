@@ -45,6 +45,21 @@ extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, 
 
 /// v0.9.1 冒烟探针：页面加载完成后注入，验证「runtime 注入 + JS→Zig→JS 往返」。
 /// 与 macOS 的 `__zilt.macosProbe` 同构（只是 event 名和 greet 参数换成 ios）。
+/// v0.10.10：`window.create` 开的附加窗口只跑这段——
+/// 统计 600ms 内收到的事件数（应为 0，说明窗口 1 的事件没漏过来），并把自身 URL 报回去。
+const extra_probe_js =
+    \\(async () => {
+    \\  let leaked = 0;
+    \\  const off = window.zilt.on("nativePluginResult", function () { leaked++; });
+    \\  await new Promise(function (r) { setTimeout(r, 600); });
+    \\  try { off(); } catch (e) {}
+    \\  let list = null;
+    \\  try { list = await window.zilt.window.list(); } catch (e) { list = "ERR:" + String(e); }
+    \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
+    \\    name:"__zilt.win2Marker", payload:{href: location.href, leaked: leaked, list: list}});
+    \\})();
+;
+
 const probe_js =
     \\(async () => {
     \\  let greet = null, err = null, clip = null, info = null, storeOk = false;
@@ -98,20 +113,36 @@ const probe_js =
     \\    winList = await window.zilt.window.list();
     \\    winListOk = Array.isArray(winList) && winList.length > 0 && winList[0].id === 1 && winList[0].width > 0;
     \\  } catch (e) { winListOk = false; }
-    \\  // v0.10.8：iPhone 单 scene，验证"不串"——
-    \\  //  state(2) 必须报 WindowNotAvailable（不能把窗口 1 的状态当成窗口 2 返回）
-    \\  //  create 必须被拒（iOS 未接 requestSceneSessionActivation）且不留幽灵窗口行
-    \\  //  一次 invoke 只能投递一次事件（无重复/广播到多个 webview）
+    \\  // v0.10.10：窗口能力按设备分流——
+    \\  //  iPhone：create 如实返回 null（系统只允许一个 scene），且不得留下幽灵窗口行
+    \\  //  iPad：create 真开第二窗口，list 里多一行、state(新 id) 返回自己
+    \\  //  两种模式都要：一次 invoke 只投递一次事件（无重复/广播）
     \\  let winSingleOk = false, winGhostOk = false, winCreateBlocked = false, evtOnceOk = false;
-    \\  let afterList = null;
+    \\  let win2Ok = false, state2Ok = false, afterList = null;
+    \\  let createdId = null, winMode = "single";
     \\  try {
     \\    winSingleOk = Array.isArray(winList) && winList.length === 1 && winList[0].id === 1;
     \\    try { await window.zilt.window.state(2); winGhostOk = false; }
     \\    catch (e) { winGhostOk = String(e).indexOf("WindowNotAvailable") >= 0; }
-    \\    try { await window.zilt.window.create({ url: "index.html?ghost=1" }); winCreateBlocked = false; }
-    \\    catch (e) { winCreateBlocked = String(e).indexOf("WindowNotAvailable") >= 0; }
-    \\    afterList = await window.zilt.window.list();
-    \\    winSingleOk = winSingleOk && Array.isArray(afterList) && afterList.length === 1;
+    \\    try {
+    \\      const r = await window.zilt.window.create({ url: "index.html?win2=1", title: "Second" });
+    \\      createdId = (r && r.id) || null;
+    \\    } catch (e) { createdId = null; }
+    \\    winCreateBlocked = createdId === null;
+    \\    winMode = createdId === null ? "single" : "multi";
+    \\    if (createdId !== null) {
+    \\      await new Promise(function (r) { setTimeout(r, 1500); });
+    \\      afterList = await window.zilt.window.list();
+    \\      win2Ok = Array.isArray(afterList) && afterList.length === 2
+    \\        && afterList.some(function (w) { return w.id === createdId; });
+    \\      try {
+    \\        const st = await window.zilt.window.state(createdId);
+    \\        state2Ok = !!st && st.id === createdId;
+    \\      } catch (e) { state2Ok = false; }
+    \\    } else {
+    \\      afterList = await window.zilt.window.list();
+    \\      winSingleOk = winSingleOk && Array.isArray(afterList) && afterList.length === 1;
+    \\    }
     \\    let evtCount = 0;
     \\    const offEvt = window.zilt.on("nativePluginResult", function () { evtCount++; });
     \\    try {
@@ -137,6 +168,7 @@ const probe_js =
     \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired,
     \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList, nativeErr: nativeErr,
     \\             winListOk: winListOk, winList: winList,
+    \\             winMode: winMode, createdId: createdId, win2Ok: win2Ok, state2Ok: state2Ok,
     \\             winSingleOk: winSingleOk, winGhostOk: winGhostOk,
     \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList,
     \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields,
@@ -198,6 +230,8 @@ fn Backend(comptime config: Config) type {
         win_count: usize = 0,
         /// 探针是否已注入（只对首窗口跑一次）
         probe_started: bool = false,
+        /// 最近活跃窗口（多 scene 激活时作为 requestingScene）
+        last_active_win: u32 = 1,
         /// v0.10.8：scene ↔ 窗口映射（iPad 可真多窗口；iPhone 同时只显示一个 scene）
         scenes: [8]?SceneRow = @splat(null),
         scene_count: usize = 0,
@@ -519,8 +553,19 @@ fn Backend(comptime config: Config) type {
         /// - 冷启动深链在 scene 的 connectionOptions 里，补进 `pending_deeplink`，
         ///   由页面加载完成后统一补发（与 v0.9.4 的单窗口语义一致）。
         fn connectScene(self: *Self, scene: Id, options: ?Id) void {
-            const id = self.next_win_id;
-            self.next_win_id += 1;
+            // v0.10.10：window.create 通过 NSUserActivity 把预留 id 与 URL 带过来；
+            // 没带（系统自己建 scene / 冷启动）就顺序分配。
+            var id: u32 = 0;
+            var win_url: ?[]u8 = null;
+            if (options) |opts| {
+                if (self.sceneActivation(opts)) |act| {
+                    if (self.activityU32(act, "ziltWinId")) |n| id = n;
+                    if (self.activityStr(act, "ziltUrl")) |u| win_url = self.alloc.dupe(u8, u) catch null;
+                    if (self.activityStr(act, "ziltTitle")) |t| ilog("[ios] scene title={s}", .{t});
+                }
+            }
+            if (id == 0) id = self.next_win_id;
+            if (id >= self.next_win_id) self.next_win_id = id + 1;
 
             const window = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
                 msg0(Id, objc.cls("UIWindow"), "alloc"),
@@ -532,7 +577,13 @@ fn Backend(comptime config: Config) type {
             // 先登记窗口行，再设 rootViewController —— `viewDidLoad` 里要按 VC 反查
             // 自己的 window_id，并把 webview 挂到这一行上。
             if (self.scene_count < self.scenes.len) {
-                self.scenes[self.scene_count] = .{ .scene = scene, .window = window, .vc = vc, .window_id = id };
+                self.scenes[self.scene_count] = .{
+                    .scene = scene,
+                    .window = window,
+                    .vc = vc,
+                    .window_id = id,
+                    .url = win_url,
+                };
                 self.scene_count += 1;
             } else {
                 ilog("[ios] scene table full, window id={d} untracked", .{id});
@@ -555,6 +606,153 @@ fn Backend(comptime config: Config) type {
             ilog("[ios] window created {d}x{d}", .{ w, h });
 
             if (options) |opts| self.captureSceneUrl(opts);
+        }
+
+        /// scene 连接时携带的 NSUserActivity（window.create 用它传 id/URL）
+        fn sceneActivation(self: *Self, options: Id) ?Id {
+            _ = self;
+            const acts = msg0(?Id, options, "userActivities") orelse return null;
+            return msg0(?Id, acts, "anyObject");
+        }
+
+        fn activityInfo(act: Id) ?Id {
+            const info = msg0(?Id, act, "userInfo");
+            return info;
+        }
+
+        fn activityStr(self: *Self, act: Id, key: [*:0]const u8) ?[]const u8 {
+            _ = self;
+            const info = activityInfo(act) orelse return null;
+            const v = msg1(?Id, info, "objectForKey:", objc.nsStringZ(key)) orelse return null;
+            const cstr = objc.msgSend(*const fn (Id, Sel) callconv(.c) [*:0]const u8)(
+                v,
+                objc.sel("UTF8String"),
+            );
+            const out = std.mem.span(cstr);
+            if (out.len == 0) return null;
+            return out;
+        }
+
+        fn activityU32(self: *Self, act: Id, key: [*:0]const u8) ?u32 {
+            _ = self;
+            const info = activityInfo(act) orelse return null;
+            const v = msg1(?Id, info, "objectForKey:", objc.nsStringZ(key)) orelse return null;
+            const n: c_int = msg0(c_int, v, "intValue");
+            if (n <= 0) return null;
+            return @intCast(n);
+        }
+
+        fn isPad() bool {
+            const dev = msg0(Id, objc.cls("UIDevice"), "currentDevice");
+            const idiom: c_long = msg0(c_long, dev, "userInterfaceIdiom");
+            return idiom == 1; // UIUserInterfaceIdiomPad
+        }
+
+        fn classIfExists(name: [*:0]const u8) ?Id {
+            const c = objc.objc_getClass(name) orelse return null;
+            return c;
+        }
+
+        /// 当前活跃窗口所在的 UIWindowScene（多 scene 激活时作为 requestingScene）
+        fn activeScene(self: *Self) ?Id {
+            const row = self.rowForWindow(self.last_active_win) orelse return null;
+            return msg0(?Id, row.window, "windowScene");
+        }
+
+        /// v0.10.10：`window.create` → 新 scene。
+        ///
+        /// iPhone 不支持第二 scene（同时只显示一个），这里如实返回 null（= `{id:null}`），
+        /// 不伪造窗口；真多窗口只在 iPad / Mac Catalyst 生效。
+        fn spawnWindowImpl(_: *anyopaque, opts: ipc.WindowOptions) ?u32 {
+            if (!isPad()) {
+                ilog("[ios] window.create blocked: iPhone 单 scene", .{});
+                return null;
+            }
+            const id = inst.next_win_id;
+            inst.next_win_id += 1;
+
+            const raw_url = opts.url orelse entry_path;
+            const rel = if (raw_url.len > 0 and raw_url[0] == '/') raw_url[1..] else raw_url;
+            const url_str = if (std.mem.startsWith(u8, raw_url, "zilt://") or std.mem.startsWith(u8, raw_url, "http"))
+                std.fmt.allocPrint(inst.alloc, "{s}", .{raw_url}) catch return null
+            else
+                std.fmt.allocPrint(inst.alloc, "{s}://{s}/{s}", .{ scheme, scheme_host, rel }) catch return null;
+            defer inst.alloc.free(url_str);
+
+            const act_alloc = msg0(Id, objc.cls("NSUserActivity"), "alloc");
+            const act = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                act_alloc,
+                objc.sel("initWithActivityType:"),
+                objc.nsStringZ("app.zilt.window"),
+            );
+            if (@intFromPtr(act) == 0) return null;
+            _ = msg1(void, act, "setTitle:", objc.nsString(opts.title.ptr, opts.title.len));
+
+            const info = objc.allocInit(objc.cls("NSMutableDictionary"));
+            const num = msg1(Id, objc.cls("NSNumber"), "numberWithInt:", @as(c_long, @intCast(id)));
+            _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                info, objc.sel("setObject:forKey:"), num, objc.nsStringZ("ziltWinId"),
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
+                info, objc.sel("setObject:forKey:"), objc.nsString(url_str.ptr, url_str.len), objc.nsStringZ("ziltUrl"),
+            );
+            _ = msg1(void, act, "setUserInfo:", info);
+            const tcid = std.fmt.allocPrint(inst.alloc, "zilt-win-{d}", .{id}) catch return null;
+            defer inst.alloc.free(tcid);
+            _ = msg1(void, act, "setTargetContentIdentifier:", objc.nsString(tcid.ptr, tcid.len));
+
+            const app = msg0(Id, objc.cls("UIApplication"), "sharedApplication");
+            if (classIfExists("UISceneSessionActivationRequest")) |req_cls| {
+                // iOS 17+：requestWithRole:userActivity: → activateSceneSessionForRequest:errorHandler:
+                const req = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) Id)(
+                    req_cls,
+                    objc.sel("requestWithRole:userActivity:"),
+                    objc.nsStringZ("UIWindowSceneSessionRoleApplication"),
+                    act,
+                );
+                _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                    app, objc.sel("activateSceneSessionForRequest:errorHandler:"), req, @as(?Id, null),
+                );
+            } else {
+                // iOS 15/16：requestSceneSessionActivation:userActivity:options:error:
+                const req_opts = objc.allocInit(objc.cls("UISceneActivationRequestOptions"));
+                if (inst.activeScene()) |sc| _ = msg1(void, req_opts, "setRequestingScene:", sc);
+                _ = objc.msgSend(*const fn (Id, Sel, ?Id, Id, Id, ?*?Id) callconv(.c) bool)(
+                    app,
+                    objc.sel("requestSceneSessionActivation:userActivity:options:error:"),
+                    @as(?Id, null),
+                    act,
+                    req_opts,
+                    null,
+                );
+            }
+
+            // 先占一行，`window.create` 返回后立刻 `window.list()` 就能看到（与 Android 一致）
+            inst.registerWindow(id, opts.width, opts.height);
+            ilog("[ios] window.create id={d} url={s}", .{ id, url_str });
+            return id;
+        }
+
+        /// v0.10.10：`window.close` / `destroy` → requestSceneSessionDestruction
+        fn windowImpl(_: *anyopaque, id: u32, cmd: ipc.WindowCmd) bool {
+            switch (cmd) {
+                .close, .destroy_win => {
+                    const row = inst.rowForWindow(id) orelse return false;
+                    const sess = msg0(?Id, row.scene, "session") orelse return false;
+                    const app = msg0(Id, objc.cls("UIApplication"), "sharedApplication");
+                    const req_opts = objc.allocInit(objc.cls("UISceneDestructionRequestOptions"));
+                    const ok = objc.msgSend(*const fn (Id, Sel, Id, Id, ?*?Id) callconv(.c) bool)(
+                        app,
+                        objc.sel("requestSceneSessionDestruction:options:error:"),
+                        sess,
+                        req_opts,
+                        null,
+                    );
+                    ilog("[ios] window.close id={d} ok={s}", .{ id, boolStr(ok) });
+                    return ok;
+                },
+                else => return false,
+            }
         }
 
         /// scene 连接参数里的首个 URL（深链冷启动/场景激活都会走这里）。
@@ -840,6 +1038,7 @@ fn Backend(comptime config: Config) type {
         }
         fn onSceneDidBecomeActive(_: Id, _: Sel, scene: Id) callconv(.c) void {
             inst.setSceneState(scene, true, true);
+            if (inst.windowIdForScene(scene)) |id| inst.last_active_win = id;
         }
         fn onSceneWillResignActive(_: Id, _: Sel, scene: Id) callconv(.c) void {
             inst.setSceneState(scene, true, false);
@@ -974,8 +1173,18 @@ fn Backend(comptime config: Config) type {
             // v0.10.3：初始安全区写入 window.__ziltSafeArea（与 Android 同名）
             applySafeAreaJsFor(window_id);
             // v0.9.1：注入探针 → invoke greet → 事件回传 → 这里断言往返。
-            // v0.10.10：探针只给首窗口注入一次——window.create 后探针会再触发，
-            // 不拦就会像 Android 那样递归开窗。
+            // v0.10.10：`window.create` 开的窗口只跑"标记"脚本（统计事件泄漏），
+            // 主探针只给首窗口 inject 一次——否则会像 Android 那样递归开窗。
+            const is_extra_win = if (inst.rowForWindow(window_id)) |row| row.url != null else false;
+            if (is_extra_win) {
+                _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                    wv,
+                    objc.sel("evaluateJavaScript:completionHandler:"),
+                    objc.nsString(extra_probe_js.ptr, extra_probe_js.len),
+                    @as(?Id, null),
+                );
+                return;
+            }
             if (window_id != 1 or inst.probe_started) return;
             inst.probe_started = true;
             _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
@@ -1118,6 +1327,14 @@ fn Backend(comptime config: Config) type {
                     inst.deliverTo(window_id, resp);
                 },
                 .event => |ev| {
+                    if (std.mem.eql(u8, ev.name, "__zilt.win2Marker")) {
+                        ilog("[ios] win2 marker win={d} href={s} leaked={s}", .{
+                            window_id,
+                            jsonField(ev.payload_json, "href"),
+                            jsonField(ev.payload_json, "leaked"),
+                        });
+                        return;
+                    }
                     if (std.mem.eql(u8, ev.name, "__zilt.iosProbe")) {
                         inst.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, ios!") != null;
                         ilog("[ios] ipc roundtrip greet={s}", .{boolStr(inst.ipc_ok)});
@@ -1165,6 +1382,10 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "winSingleOk"),      jsonField(ev.payload_json, "winGhostOk"),
                             jsonField(ev.payload_json, "winCreateBlocked"), jsonField(ev.payload_json, "evtOnceOk"),
                         });
+                        ilog("[ios] winMode={s} createdId={s} win2Ok={s} state2Ok={s}", .{
+                            jsonField(ev.payload_json, "winMode"),  jsonField(ev.payload_json, "createdId"),
+                            jsonField(ev.payload_json, "win2Ok"),   jsonField(ev.payload_json, "state2Ok"),
+                        });
                         ilog("[ios] scene count={d} windows={d}", .{ inst.scene_count, inst.win_count });
                         ilog("[ios] afterList={s}", .{jsonField(ev.payload_json, "afterList")});
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
@@ -1201,6 +1422,8 @@ fn Backend(comptime config: Config) type {
                 .mobile_fn = mobileEntry,
                 .native_plugin_fn = nativePluginEntry,
                 .window_query_fn = windowQueryEntry,
+                .window_fn = windowImpl,
+                .spawn_window_fn = spawnWindowImpl,
                 .notification_show_fn = notifShow,
             };
         }

@@ -202,6 +202,7 @@ jobs:
           # v0.10.8：iPhone 单 scene 的"不串"门禁
           #  - list 只有 id=1；state(2) 报 WindowNotAvailable（不返回窗口 1 的状态）
           #  - create 被拒且不留幽灵行；一次 invoke 只投递一次事件
+          grep -qF "[ios] winMode=single" ios-run.log
           grep -qF "[ios] winSingleOk=true" ios-run.log
           grep -qF "winGhostOk=true" ios-run.log
           grep -qF "winCreateBlocked=true" ios-run.log
@@ -230,6 +231,45 @@ jobs:
           fi
           echo "iOS 启动链 + IPC + UI + 系统集成断言通过"
 
+      # v0.10.10：iPad 真多窗口验收（iPhone 单 scene，没法验第二窗口）
+      - name: iPad multi-window
+        timeout-minutes: 15
+        run: |
+          set -uo pipefail
+          APP="build/ios-simulator-arm64/ZiltApp.app"
+          IPAD=$(xcrun simctl list devices available \
+            | grep -m1 -E "^ +iPad .*\(" \
+            | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
+          if [ -z "$IPAD" ] || [ ${#IPAD} -lt 32 ]; then
+            echo "::error::没有可用的 iPad 模拟器"
+            xcrun simctl list devices available | head -30
+            exit 1
+          fi
+          echo "ipad udid=$IPAD"
+          xcrun simctl boot "$IPAD" 2>&1 || true
+          for i in $(seq 1 30); do
+            state=$(xcrun simctl list devices | grep "$IPAD" | sed -E 's/.*\((Booted|Shutdown|Booting)\).*/\1/')
+            echo "[$i] ipad state=$state"
+            [ "$state" = "Booted" ] && break
+            sleep 5
+          done
+          xcrun simctl install "$IPAD" "$APP"
+          BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          xcrun simctl launch --terminate-running-process "$IPAD" "$BID" || true
+          sleep 25
+          xcrun simctl spawn "$IPAD" log show --last 3m --style compact \
+            --predicate 'processImagePath CONTAINS "ZiltApp"' > ios-ipad-run.log 2>&1 || true
+          grep -a "winMode\|win2 marker\|window.create\|loading .*win2=1\|scene willConnect\|win2Ok" ios-ipad-run.log | tail -20 || true
+          xcrun simctl io "$IPAD" screenshot ipad-shot.png || true
+
+          grep -qF "[ios] winMode=multi" ios-ipad-run.log
+          grep -qF "win2Ok=true" ios-ipad-run.log
+          grep -qF "state2Ok=true" ios-ipad-run.log
+          grep -qF "[ios] window.create id=2" ios-ipad-run.log
+          grep -qF "[ios] scene willConnect id=2" ios-ipad-run.log
+          grep -aE "\[ios\] win2 marker win=2 href=[^ ]*win2=1 leaked=0" ios-ipad-run.log
+          echo "iPad 多窗口断言通过（list=2 / state(2) / 第二窗口事件无泄漏）"
+
       - name: Screenshot
         if: always()
         continue-on-error: true
@@ -248,5 +288,7 @@ jobs:
             ios-run.log
             ios-dark.log
             ios-deeplink.log
+            ios-ipad-run.log
             shot.png
+            ipad-shot.png
           if-no-files-found: warn
