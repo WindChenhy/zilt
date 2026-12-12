@@ -85,8 +85,8 @@ zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / �
 | Windows | 10 / 11 | WebView2（四供应模式：download / embed / offline / skip） | 63 |
 | Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 54 |
 | macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 41 |
-| iOS / iPadOS | 15.0+ | WKWebView | 22 |
-| Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 22 |
+| iOS / iPadOS | 15.0+ | WKWebView | 23 |
+| Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 23 |
 
 ## 已实现能力
 
@@ -95,7 +95,7 @@ zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / �
 
 | 能力组 | 项数 | Win | Linux | macOS | iOS | Android |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|
-| 窗口与外观 | 11 | 11/11 | 10/11 | 5/11 | 1/11 | 1/11 |
+| 窗口与外观 | 11 | 11/11 | 10/11 | 5/11 | 2/11 | 2/11 |
 | WebView / 内容 | 16 | 16/16 | 13/16 | 9/16 | 0/16 | 0/16 |
 | IPC / 资产 | 4 | 4/4 | 3/4 | 3/4 | 2/4 | 2/4 |
 | 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 4/7 | 4/7 |
@@ -108,17 +108,20 @@ IPC + 事件、capability ACL、受限 fs、`store`（可加密）、`http`、`s
 托盘 / 菜单 / 通知 / 剪贴板 / 拖放 / 对话框、深链 / 单实例（HMAC 密封）/ 全局快捷键 / shell / sysinfo / 主题、
 headless / MCP / server、更新器、打包。
 
-**移动端（两端对等 22 项）**：窗口 + WebView（Android 多 Activity；iOS 单 scene 注册表）、资产服务、IPC / 事件、
+**移动端（两端对等 23 项）**：窗口 + **多窗口**（Android 多 Activity；iOS UIScene——iPad 可开第二窗口，iPhone 系统只允许单 scene）、资产服务、IPC / 事件、
 capability ACL、受限 fs（仅 app 私有目录）、`store`（Keychain / Keystore）、`http`、通知 / 剪贴板 / 深链 / sysinfo、
 `share` / `haptics` / `safe_area` / `orientation` / `mobile_lifecycle` / `picker` / `mobile_plugins` /
 `geolocation` / `biometrics` / `native_plugins`。
 
-**相对 Tauri 2 / Wails 3 的不同**：差分更新 + 健康回滚；AppImage 自包含 WebKit；Wayland 全局快捷键双路
+**相对 Tauri 2 / Wails 3 的不同**（完整差距登记见 [`docs/COMPARISON_TAURI2_WAILS3.md`](docs/COMPARISON_TAURI2_WAILS3.md)，
+版本安排见 [`docs/ROADMAP.md`](docs/ROADMAP.md)）：差分更新 + 健康回滚；AppImage 自包含 WebKit；Wayland 全局快捷键双路
 （portal + X11）；窗口形状 mask / 子 WebView；MCP（resources / prompts / 工具级 ACL）；Windows `printToPdf`；
 WebView2 四供应模式；插件语言无关（进程外 MCP stdio，任意语言实现）。
 
-**边界（如实标注）**：移动端无 headless / MCP / server / 桌面式进程外插件 / 应用内更新；JS 插件宿主可用，
-Android 可开第二窗口（iOS 单 scene 注册表，`create` 未接）；`dialog` 在移动端不桥接
+**边界（如实标注）**：移动端无 headless / MCP / server / 桌面式进程外插件 / 应用内更新；JS 插件宿主可用；
+多窗口 Android 走多 Activity、iOS 走 UIScene（**iPhone 同时只显示一个 scene，`create` 返回 `{id:null}`**；
+iPad 真多 scene，但场景激活依赖 `UISceneSessionActivationRequest` 的私有桥接初始化器 `_initWithSession:role:`，
+上架合规替换见 `docs/ROADMAP.md`）；`dialog` 在移动端不桥接
 （同步模态与异步 picker 会死锁），文件选择/保存/文件夹走 `mobile.pick` / `mobile.save` / `mobile.pickFolder`；`fs` 仅 app 私有目录；App Links / Universal Links
 需站点文件 + 真机验证；三端 `http` 的 `insecure_tls` 与 `upload_resumable` 一律拒绝，iOS 不支持
 `follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel / 二进制 IPC；

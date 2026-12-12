@@ -174,6 +174,9 @@ pub const linux_target_capabilities = [_]Capability{
 /// 只登记**已实装**项——与 macOS/Linux 清单同一条纪律（见 v0.4.0 L8 测试）。
 pub const ios_capabilities = [_]Capability{
     .window,
+    // v0.10.10：UIScene 多窗口——iPad 可 create/close/list；iPhone 系统只允许一个
+    // scene，create 如实返回 {id:null}（见 docs/ZILT.md §2.8）
+    .multi_window,
     .ipc_events,
     // 资产经 WKURLSchemeHandler 的 zilt://app 服务（无本地端口）
     .asset_server,
@@ -216,6 +219,8 @@ pub const ios_capabilities = [_]Capability{
 /// 系统集成在 0.10.2/0.10.3 补齐——与 iOS 清单逐项对齐）。
 pub const android_capabilities = [_]Capability{
     .window,
+    // v0.10.8：多 Activity 窗口（standard + documentLaunchMode=always，独立 taskAffinity）
+    .multi_window,
     .ipc_events,
     // 资产经 WebViewAssetLoader 的 https://zilt.app 服务（无本地端口）
     .asset_server,
@@ -595,6 +600,8 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         .deep_link,     .sysinfo,     .share,        .haptics,
         .picker,        .safe_area,   .orientation,  .mobile_lifecycle, .mobile_plugins,
         .mobile,        .geolocation,   .biometrics,   .native_plugins,
+        // v0.10.10：移动端多窗口（Android 多 Activity；iOS UIScene，iPad 才有多 scene）
+        .multi_window,
     };
     // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`
@@ -602,7 +609,7 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
     // 因此不桥接、不登记，文件选择用 `window.zilt.mobile.pick`。
     const must_not_have = [_]Capability{
         .dialog,           .fs_watch,          .websocket,         .sql,
-        .multi_window,     .tray,              .menu,              .global_hotkey,
+        .tray,             .menu,              .global_hotkey,
         .drag_drop,        .updater,           .headless,          .mcp,
         .webdriver,        .autostart,         .taskbar,           .window_material,
         .msix,             .authenticode,      .pe_resources,

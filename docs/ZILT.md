@@ -104,7 +104,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | 能力 | Win | macOS | Linux | iOS | Android |
 |---|:-:|:-:|:-:|:-:|:-:|
 | `window` 窗口 | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `multi_window` 多窗口 | ✅ | ✅ | ✅ | — | — |
+| `multi_window` 多窗口 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `window_state` 窗口状态 | ✅ | ✅ | ✅ | — | — |
 | `window_transparency` 透明 | ✅ | ✅ | ✅ | — | — |
 | `titlebar_overlay` 覆盖式标题栏 | ✅ | ✅ | ✅ | — | — |
@@ -117,6 +117,9 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 
 > macOS 走 `config.vibrancy`（NSVisualEffectView），与 Windows 的 `window_material` 不是同一能力，
 > 故不混用枚举。
+>
+> 移动端 `multi_window` 的语义见 §2.8：Android = 多 Activity；iOS = UIScene，
+> **iPad 可开第二 scene，iPhone 系统只允许一个**（`create` 如实返回 `{id:null}`）。
 
 ### 2.2 WebView 与内容面（16）
 
@@ -238,7 +241,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick` / `mobile.save` / `mobile.pickFolder`（见 §6.5） |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |
-| `.window`（移动端） | v0.10.8：真实窗口注册表；Android 已接多 Activity，`create` 开第二窗口、`close` 关窗、`list` 多窗；iOS 已切 UIScene（窗口由 SceneDelegate 按 scene 建、窗口 id 按 scene 分配），**`create` 仍返回 NotSupported**（`requestSceneSessionActivation` 待接，且 iPhone 同时只显示一个 scene） | Android 第二窗口为独立 Activity/WebView；iOS 多窗口实际形态取决于 iPad/Mac Catalyst |
+| `.window`（移动端） | v0.10.10 起：Android 多 Activity（`create`/`close`/`list` 全通）；iOS 已切 UIScene，`create` 经 `UISceneSessionActivationRequest` 激活新 scene，**iPad 可用、iPhone 返回 `{id:null}`**（系统单 scene）；场景激活走的是 Swift `init(role:userActivity:options:)` 的 ObjC 桥接私有初始化器 `_initWithSession:role:`，上架合规替换见 `docs/ROADMAP.md` 0.10.11 | Android 第二窗口为独立 Activity/WebView；iOS 为独立 UIWindowScene |
 | `.store`（iOS 模拟器） | ad-hoc 签名下 Keychain 不可用（`SecItemAdd` 返回 `-34018`）→ 降级明文 | 真机验证 |
 | `.mobile` 动作集 | **两端不对称**：共享 `share`/`haptic`/`pick`/`save`/`pickFolder`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
 | `.fs_watch`（macOS） | `renamed_old` / `renamed_new` 不产生（kqueue 不区分 rename 与 delete+create）；added/modified/removed 已实装 | — |
@@ -246,11 +249,14 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 
 ### 2.9 相对优势（相对 Tauri 2 / Wails 3）
 
+> 完整差距与逐项判定见 [`COMPARISON_TAURI2_WAILS3.md`](COMPARISON_TAURI2_WAILS3.md)；本节只列优势。
+
 - **桌面**：差分更新 + 健康回滚；AppImage 自包含 WebKit；Wayland 全局快捷键双路（portal + X11）；
   窗口形状 mask / 子 WebView；MCP（resources / prompts / 工具级 ACL）；Windows `printToPdf`；
   WebView2 四供应模式（download / embed / offline / skip）。
 - **移动**：与桌面共用同一份 `ipc.runtime_js`、capability ACL、自定义命令；统一异步 picker；
-  Keychain/Keystore 加密 store 语义一致；安全区/方向/生命周期/主题事件两端对齐。
+  Keychain/Keystore 加密 store 语义一致；安全区/方向/生命周期/主题事件两端对齐；
+  **多窗口两端对等**（Android 多 Activity / iOS UIScene），且事件按 window_id 路由、第二窗口不串事件。
 - **横向**：插件语言无关（进程外 MCP stdio，任意语言实现），宿主代理把 fs/http 收口到 ACL；
   同一套 CLI 覆盖桌面打包、移动壳工程、插件运维、更新签名。
 
@@ -761,7 +767,7 @@ bash scripts/macos/bundle-mas.sh
 | 安全区 / 方向 / 生命周期 / 主题事件 | ✅ | ✅ | 事件名两端一致 |
 | 受限 fs（app 私有目录） | ✅ | ✅ | 见 §6.5 |
 | HTTP | ✅ NSURLSession | ✅ OkHttp | 见 §6.6 |
-| 多窗口 | ⚠️ 单 scene 注册表，`create` 未接 | ✅ 多 Activity | Android 可开第二窗口；iOS 见 §2.8 |
+| 多窗口 | ✅ UIScene（iPad 可开第二 scene；iPhone 单 scene，`create` 返回 `{id:null}`） | ✅ 多 Activity | 边界与私有桥接风险见 §2.8 / §9 |
 | 托盘 / 菜单 / 全局快捷键 | ❌ | ❌ | `NotSupported` |
 | 桌面式进程外插件 / headless / MCP / server | ❌ | ❌ | 无子进程/Node；WASM 插件候选 v0.11+；移动端 JS 插件宿主见 §6.9 |
 | 应用内更新器 | ❌ | ❌ | 走商店更新 |
@@ -1300,6 +1306,9 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 - **移动端不是桌面全能力**：菜单/热键/插件/更新器字段被忽略，相关调用返回 `NotSupported`；
   `dialog` 整体不可用；`fs` 仅 app 私有目录。
 - **模拟器 ≠ 真机**：iOS Keychain（ad-hoc 签名 `-34018`）、Universal Links、ATS 行为都需真机验证。
+- **iOS 场景激活依赖私有桥接初始化器**：`UISceneSessionActivationRequest` 在 ObjC 侧只有
+  `_initWithSession:role:`（Apple 的 Swift 公开 init 桥接名）。功能已验证，但属私有 API，
+  上架前需换成 Swift 封装（`docs/ROADMAP.md` 0.10.11）。
 - **AppImage 随包 WebKit 的沙箱随发行版而异**（R-5）；CI 断言按实际能力取值，不写死。
 - **Zig 0.17 的两个目标语义坑**：Android 的 `os.tag` 仍是 `.linux`（按 `abi == .android` 分流）；
   `Io.File.Stat.mode` 已移除（需用 `std.c.chmod`）。
@@ -1318,6 +1327,8 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | [`docs/ZILT.md`](ZILT.md) | 本文件：架构 / 能力矩阵 / 安全 / 插件 / 桌面 / 移动 / 配置 / 决策 | 手写（唯一设计文档） |
 | [`docs/PLUGIN_API.md`](PLUGIN_API.md) | 插件 API 精确参考（manifest v2、反向 RPC、权限矩阵、registry v2） | **生成物**：`zig build gen-plugin-api`；`zig build check-plugin-api` 校验，勿手改 |
 | [`docs/WML.md`](WML.md) | 声明式 HTML 绑定（`data-zilt-event/window/target-window/openurl/confirm`）语法规格 | 手写；代码注释引用 |
+| [`docs/ROADMAP.md`](ROADMAP.md) | 版本规划：v0.10.x 收口项与 v0.11.x 能力切片（含验收口径） | 手写；与差距清单双向映射 |
+| [`docs/COMPARISON_TAURI2_WAILS3.md`](COMPARISON_TAURI2_WAILS3.md) | 与 Tauri 2.13 / Wails 3.0 的差距登记（判定 + 落地版本 + 来源） | 手写；对方每个 minor 复核一次 |
 | [`LICENSE`](../LICENSE) | MIT 许可（Copyright (c) 2026 WindChenhy） | 不动 |
 
 历史规划、逐切片验收与实施状态不再单独维护——需要追溯时查 git 历史与对应 tag。
