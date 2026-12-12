@@ -136,7 +136,9 @@ const probe_js =
     \\    if (createdId !== null) {
     \\      await new Promise(function (r) { setTimeout(r, 1500); });
     \\      afterList = await window.zilt.window.list();
-    \\      win2Ok = Array.isArray(afterList) && afterList.length === 2
+    \\      // 不要求"恰好 2 个"：应用自己也可能再开窗（demo 页就会），
+    \\      // 只断言 create 返回的 id 真在列表里、且窗口数 >= 2。
+    \\      win2Ok = Array.isArray(afterList) && afterList.length >= 2
     \\        && afterList.some(function (w) { return w.id === createdId; });
     \\      try {
     \\        const st = await window.zilt.window.state(createdId);

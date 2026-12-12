@@ -310,7 +310,7 @@ jobs:
           grep -qF "[ios] window.create id=2" ios-ipad-run.log
           grep -qF "[ios] scene willConnect id=2" ios-ipad-run.log
           grep -aE "\[ios\] win2 marker win=2 href=[^ ]*win2=1 leaked=0" ios-ipad-run.log
-          echo "iPad 多窗口断言通过（list=2 / state(2) / 第二窗口事件无泄漏）"
+          echo "iPad 多窗口断言通过（create id 在列表 / state(id) / 第二窗口事件无泄漏）"
 
       - name: Upload evidence
         if: always()
