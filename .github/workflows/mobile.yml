@@ -231,12 +231,28 @@ jobs:
           fi
           echo "iOS 启动链 + IPC + UI + 系统集成断言通过"
 
-      # v0.10.10：iPad 真多窗口验收（iPhone 单 scene，没法验第二窗口）
+      - name: Screenshot
+        if: always()
+        continue-on-error: true
+        run: |
+          UDID="${{ steps.pick.outputs.udid }}"
+          [ -n "$UDID" ] || exit 0
+          xcrun simctl io "$UDID" screenshot shot.png || true
+          ls -la shot.png 2>/dev/null || true
+
+      # v0.10.10：iPad 真多窗口验收（iPhone 单 scene，验不了第二窗口）
+      #
+      # 独立跑在 iPhone 之后并先关掉 iPhone 模拟器：runner 没有虚拟化，
+      # 两个模拟器同时开着会让 `simctl install` 卡死（实测 15 分钟超时）。
       - name: iPad multi-window
-        timeout-minutes: 15
+        timeout-minutes: 14
         run: |
           set -uo pipefail
           APP="build/ios-simulator-arm64/ZiltApp.app"
+          UDID_IPHONE="${{ steps.pick.outputs.udid }}"
+          xcrun simctl shutdown "$UDID_IPHONE" 2>/dev/null || true
+          sleep 5
+
           IPAD=$(xcrun simctl list devices available \
             | grep -m1 -E "^ +iPad .*\(" \
             | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
@@ -253,13 +269,39 @@ jobs:
             [ "$state" = "Booted" ] && break
             sleep 5
           done
-          xcrun simctl install "$IPAD" "$APP"
+          # SpringBoard 起来之前 install 会挂住，先等一会儿
+          sleep 25
+
+          # install 加看门狗：卡住就杀掉并重试，绝不静默等到 step 超时
+          ok=0
+          for attempt in 1 2 3; do
+            xcrun simctl install "$IPAD" "$APP" &
+            pid=$!
+            waited=0
+            while kill -0 "$pid" 2>/dev/null; do
+              [ "$waited" -ge 90 ] && break
+              sleep 5
+              waited=$((waited + 5))
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+              echo "::warning::install 第 $attempt 次卡住，重试"
+              kill -9 "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              sleep 10
+              continue
+            fi
+            if wait "$pid"; then ok=1; break; fi
+            echo "::warning::install 第 $attempt 次失败，重试"
+            sleep 10
+          done
+          [ "$ok" = "1" ] || { echo "::error::iPad 安装失败"; exit 1; }
+
           BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
           xcrun simctl launch --terminate-running-process "$IPAD" "$BID" || true
           sleep 25
           xcrun simctl spawn "$IPAD" log show --last 3m --style compact \
             --predicate 'processImagePath CONTAINS "ZiltApp"' > ios-ipad-run.log 2>&1 || true
-          grep -a "winMode\|win2 marker\|window.create\|loading .*win2=1\|scene willConnect\|win2Ok" ios-ipad-run.log | tail -20 || true
+          grep -a "winMode\|win2 marker\|window.create\|scene willConnect\|win2Ok" ios-ipad-run.log | tail -20 || true
           xcrun simctl io "$IPAD" screenshot ipad-shot.png || true
 
           grep -qF "[ios] winMode=multi" ios-ipad-run.log
@@ -269,15 +311,6 @@ jobs:
           grep -qF "[ios] scene willConnect id=2" ios-ipad-run.log
           grep -aE "\[ios\] win2 marker win=2 href=[^ ]*win2=1 leaked=0" ios-ipad-run.log
           echo "iPad 多窗口断言通过（list=2 / state(2) / 第二窗口事件无泄漏）"
-
-      - name: Screenshot
-        if: always()
-        continue-on-error: true
-        run: |
-          UDID="${{ steps.pick.outputs.udid }}"
-          [ -n "$UDID" ] || exit 0
-          xcrun simctl io "$UDID" screenshot shot.png || true
-          ls -la shot.png 2>/dev/null || true
 
       - name: Upload evidence
         if: always()
