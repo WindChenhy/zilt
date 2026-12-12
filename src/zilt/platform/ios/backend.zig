@@ -745,11 +745,19 @@ fn Backend(comptime config: Config) type {
                         req_cls, objc.sel("requestWithRole:userActivity:"), role, act,
                     );
                     if (@intFromPtr(r) != 0) req = r;
-                } else if (responds(req_cls, "initWithRole:userActivity:options:")) {
-                    const r = objc.msgSend(*const fn (Id, Sel, Id, Id, Id) callconv(.c) Id)(
-                        msg0(Id, req_cls, "alloc"), objc.sel("initWithRole:userActivity:options:"), role, act, req_opts,
+                } else if (responds(req_cls, "_initWithSession:role:")) {
+                    // Apple 的 Swift `UISceneSessionActivationRequest(role:userActivity:options:)`
+                    // 在 ObjC 侧只桥接成这个私有初始化器（方法表实测：只有 _initWithSession:role:
+                    // 以及 role/session/userActivity/options 存取器）。session=nil + role 表示
+                    // "按 role 新建会话"，正是 window.create 要的语义。
+                    const r = objc.msgSend(*const fn (Id, Sel, ?Id, Id) callconv(.c) Id)(
+                        msg0(Id, req_cls, "alloc"), objc.sel("_initWithSession:role:"), @as(?Id, null), role,
                     );
-                    if (@intFromPtr(r) != 0) req = r;
+                    if (@intFromPtr(r) != 0) {
+                        _ = msg1(void, r, "setUserActivity:", act);
+                        _ = msg1(void, r, "setOptions:", req_opts);
+                        req = r;
+                    }
                 } else {
                     ilog("[ios] scene api: role+act+opts={s} role+act={s} init={s} activate={s}", .{
                         boolStr(responds(req_cls, "requestWithRole:userActivity:options:")),
