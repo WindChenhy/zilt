@@ -653,6 +653,13 @@ fn Backend(comptime config: Config) type {
             return c;
         }
 
+        /// 先问再发：场景激活 API 在不同 iOS 版本上被增删过，硬发未实现的选择器会直接崩。
+        fn responds(obj: Id, name: [*:0]const u8) bool {
+            return objc.msgSend(*const fn (Id, Sel, Sel) callconv(.c) bool)(
+                obj, objc.sel("respondsToSelector:"), objc.sel(name),
+            );
+        }
+
         /// 当前活跃窗口所在的 UIWindowScene（多 scene 激活时作为 requestingScene）
         fn activeScene(self: *Self) ?Id {
             const row = self.rowForWindow(self.last_active_win) orelse return null;
@@ -702,22 +709,42 @@ fn Backend(comptime config: Config) type {
             _ = msg1(void, act, "setTargetContentIdentifier:", objc.nsString(tcid.ptr, tcid.len));
 
             const app = msg0(Id, objc.cls("UIApplication"), "sharedApplication");
-            // 统一走 requestSceneSessionActivation:userActivity:options:error:（iOS 13+ 稳定可用）。
-            // iOS 17 的 UISceneSessionActivationRequest 在不同 SDK 上选择器名不一致
-            // （实测 +requestWithRole:userActivity: 直接 unrecognized selector 崩掉），
-            // 这里不赌 ABI：老 API 虽被标注 deprecated，但在 15/16/17+ 都能建新 scene。
             const req_opts = objc.allocInit(objc.cls("UISceneActivationRequestOptions"));
             if (inst.activeScene()) |sc| _ = msg1(void, req_opts, "setRequestingScene:", sc);
-            const ok = objc.msgSend(*const fn (Id, Sel, ?Id, Id, Id, ?*?Id) callconv(.c) bool)(
-                app,
-                objc.sel("requestSceneSessionActivation:userActivity:options:error:"),
-                @as(?Id, null),
-                act,
-                req_opts,
-                null,
-            );
+
+            var ok = false;
+            if (classIfExists("UISceneSessionActivationRequest")) |req_cls| {
+                // iOS 17+：[[UISceneSessionActivationRequest alloc] initWithRole:userActivity:options:]
+                // → [UIApplication activateSceneSessionForRequest:errorHandler:]
+                if (responds(req_cls, "alloc") and responds(app, "activateSceneSessionForRequest:errorHandler:")) {
+                    const req = objc.msgSend(*const fn (Id, Sel, Id, Id, Id) callconv(.c) Id)(
+                        msg0(Id, req_cls, "alloc"),
+                        objc.sel("initWithRole:userActivity:options:"),
+                        objc.nsStringZ("UIWindowSceneSessionRoleApplication"),
+                        act,
+                        req_opts,
+                    );
+                    if (@intFromPtr(req) != 0) {
+                        _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                            app, objc.sel("activateSceneSessionForRequest:errorHandler:"), req, @as(?Id, null),
+                        );
+                        ok = true;
+                    }
+                }
+            }
+            if (!ok and responds(app, "requestSceneSessionActivation:userActivity:options:error:")) {
+                // iOS 15/16 老 API（iOS 17+ 起标记 deprecated，新 SDK 运行时可能已移除）
+                ok = objc.msgSend(*const fn (Id, Sel, ?Id, Id, Id, ?*?Id) callconv(.c) bool)(
+                    app,
+                    objc.sel("requestSceneSessionActivation:userActivity:options:error:"),
+                    @as(?Id, null),
+                    act,
+                    req_opts,
+                    null,
+                );
+            }
             if (!ok) {
-                ilog("[ios] requestSceneSessionActivation failed", .{});
+                ilog("[ios] scene activation unavailable on this OS", .{});
                 return null;
             }
 
@@ -735,13 +762,21 @@ fn Backend(comptime config: Config) type {
                     const sess = msg0(?Id, row.scene, "session") orelse return false;
                     const app = msg0(Id, objc.cls("UIApplication"), "sharedApplication");
                     const req_opts = objc.allocInit(objc.cls("UISceneDestructionRequestOptions"));
-                    const ok = objc.msgSend(*const fn (Id, Sel, Id, Id, ?*?Id) callconv(.c) bool)(
-                        app,
-                        objc.sel("requestSceneSessionDestruction:options:error:"),
-                        sess,
-                        req_opts,
-                        null,
-                    );
+                    var ok = false;
+                    if (responds(app, "requestSceneSessionDestruction:options:error:")) {
+                        ok = objc.msgSend(*const fn (Id, Sel, Id, Id, ?*?Id) callconv(.c) bool)(
+                            app,
+                            objc.sel("requestSceneSessionDestruction:options:error:"),
+                            sess,
+                            req_opts,
+                            null,
+                        );
+                    } else if (responds(app, "requestSceneSessionDestruction:options:errorHandler:")) {
+                        _ = objc.msgSend(*const fn (Id, Sel, Id, Id, ?Id) callconv(.c) void)(
+                            app, objc.sel("requestSceneSessionDestruction:options:errorHandler:"), sess, req_opts, @as(?Id, null),
+                        );
+                        ok = true;
+                    }
                     ilog("[ios] window.close id={d} ok={s}", .{ id, boolStr(ok) });
                     return ok;
                 },
