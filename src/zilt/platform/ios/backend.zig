@@ -671,6 +671,13 @@ fn Backend(comptime config: Config) type {
             return c;
         }
 
+        /// 实例方法探测（类对象上的 respondsToSelector: 只查类方法，会漏掉 init*）
+        fn instancesRespond(cls: Id, name: [*:0]const u8) bool {
+            return objc.msgSend(*const fn (Id, Sel, Sel) callconv(.c) bool)(
+                cls, objc.sel("instancesRespondToSelector:"), objc.sel(name),
+            );
+        }
+
         /// 先问再发：场景激活 API 在不同 iOS 版本上被增删过，硬发未实现的选择器会直接崩。
         fn responds(obj: Id, name: [*:0]const u8) bool {
             return objc.msgSend(*const fn (Id, Sel, Sel) callconv(.c) bool)(
@@ -745,7 +752,7 @@ fn Backend(comptime config: Config) type {
                         req_cls, objc.sel("requestWithRole:userActivity:"), role, act,
                     );
                     if (@intFromPtr(r) != 0) req = r;
-                } else if (responds(req_cls, "_initWithSession:role:")) {
+                } else if (instancesRespond(req_cls, "_initWithSession:role:")) {
                     // Apple 的 Swift `UISceneSessionActivationRequest(role:userActivity:options:)`
                     // 在 ObjC 侧只桥接成这个私有初始化器（方法表实测：只有 _initWithSession:role:
                     // 以及 role/session/userActivity/options 存取器）。session=nil + role 表示
@@ -762,10 +769,11 @@ fn Backend(comptime config: Config) type {
                     ilog("[ios] scene api: role+act+opts={s} role+act={s} init={s} activate={s}", .{
                         boolStr(responds(req_cls, "requestWithRole:userActivity:options:")),
                         boolStr(responds(req_cls, "requestWithRole:userActivity:")),
-                        boolStr(responds(req_cls, "initWithRole:userActivity:options:")),
+                        boolStr(instancesRespond(req_cls, "initWithRole:userActivity:options:")),
                         boolStr(responds(app, "activateSceneSessionForRequest:errorHandler:")),
                     });
                     dumpSceneClsMethods(req_cls);
+                    ilog("[ios] scene init private={s}", .{boolStr(instancesRespond(req_cls, "_initWithSession:role:"))});
                 }
                 if (req) |r| {
                     if (responds(app, "activateSceneSessionForRequest:errorHandler:")) {
