@@ -702,29 +702,23 @@ fn Backend(comptime config: Config) type {
             _ = msg1(void, act, "setTargetContentIdentifier:", objc.nsString(tcid.ptr, tcid.len));
 
             const app = msg0(Id, objc.cls("UIApplication"), "sharedApplication");
-            if (classIfExists("UISceneSessionActivationRequest")) |req_cls| {
-                // iOS 17+：requestWithRole:userActivity: → activateSceneSessionForRequest:errorHandler:
-                const req = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) Id)(
-                    req_cls,
-                    objc.sel("requestWithRole:userActivity:"),
-                    objc.nsStringZ("UIWindowSceneSessionRoleApplication"),
-                    act,
-                );
-                _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
-                    app, objc.sel("activateSceneSessionForRequest:errorHandler:"), req, @as(?Id, null),
-                );
-            } else {
-                // iOS 15/16：requestSceneSessionActivation:userActivity:options:error:
-                const req_opts = objc.allocInit(objc.cls("UISceneActivationRequestOptions"));
-                if (inst.activeScene()) |sc| _ = msg1(void, req_opts, "setRequestingScene:", sc);
-                _ = objc.msgSend(*const fn (Id, Sel, ?Id, Id, Id, ?*?Id) callconv(.c) bool)(
-                    app,
-                    objc.sel("requestSceneSessionActivation:userActivity:options:error:"),
-                    @as(?Id, null),
-                    act,
-                    req_opts,
-                    null,
-                );
+            // 统一走 requestSceneSessionActivation:userActivity:options:error:（iOS 13+ 稳定可用）。
+            // iOS 17 的 UISceneSessionActivationRequest 在不同 SDK 上选择器名不一致
+            // （实测 +requestWithRole:userActivity: 直接 unrecognized selector 崩掉），
+            // 这里不赌 ABI：老 API 虽被标注 deprecated，但在 15/16/17+ 都能建新 scene。
+            const req_opts = objc.allocInit(objc.cls("UISceneActivationRequestOptions"));
+            if (inst.activeScene()) |sc| _ = msg1(void, req_opts, "setRequestingScene:", sc);
+            const ok = objc.msgSend(*const fn (Id, Sel, ?Id, Id, Id, ?*?Id) callconv(.c) bool)(
+                app,
+                objc.sel("requestSceneSessionActivation:userActivity:options:error:"),
+                @as(?Id, null),
+                act,
+                req_opts,
+                null,
+            );
+            if (!ok) {
+                ilog("[ios] requestSceneSessionActivation failed", .{});
+                return null;
             }
 
             // 先占一行，`window.create` 返回后立刻 `window.list()` 就能看到（与 Android 一致）
