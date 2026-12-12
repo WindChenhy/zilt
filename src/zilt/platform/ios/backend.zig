@@ -42,6 +42,9 @@ const scheme_host = "app";
 const entry_path = "/index.html";
 
 extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, delegate: ?Id) c_int;
+extern "c" fn class_copyMethodList(cls: ?*anyopaque, out_count: *c_uint) ?[*]?*anyopaque;
+extern "c" fn method_getName(m: ?*anyopaque) ?*anyopaque;
+extern "c" fn sel_getName(s: ?*anyopaque) [*:0]const u8;
 
 /// v0.9.1 冒烟探针：页面加载完成后注入，验证「runtime 注入 + JS→Zig→JS 往返」。
 /// 与 macOS 的 `__zilt.macosProbe` 同构（只是 event 名和 greet 参数换成 ios）。
@@ -189,6 +192,21 @@ pub fn run(comptime config: Config) !void {
 
 /// v0.10.9：UIDocumentPicker 的三类用途共用一套 delegate。
 const PickMode = enum { import, save, folder };
+
+/// 诊断用：把某类的方法表打进日志（选择器名不确定时不再靠猜）
+fn dumpSceneClsMethods(cls: Id) void {
+    var n: c_uint = 0;
+    const list = class_copyMethodList(cls, &n) orelse {
+        ilog("[ios] scene cls: no methods", .{});
+        return;
+    };
+    var i: c_uint = 0;
+    while (i < n) : (i += 1) {
+        const m = list[i] orelse continue;
+        const sel = method_getName(m) orelse continue;
+        ilog("[ios] scene cls m={s}", .{std.mem.span(sel_getName(sel))});
+    }
+}
 
 fn Backend(comptime config: Config) type {
     return struct {
@@ -714,21 +732,41 @@ fn Backend(comptime config: Config) type {
 
             var ok = false;
             if (classIfExists("UISceneSessionActivationRequest")) |req_cls| {
-                // iOS 17+：[[UISceneSessionActivationRequest alloc] initWithRole:userActivity:options:]
-                // → [UIApplication activateSceneSessionForRequest:errorHandler:]
-                if (responds(req_cls, "alloc") and responds(app, "activateSceneSessionForRequest:errorHandler:")) {
-                    const req = objc.msgSend(*const fn (Id, Sel, Id, Id, Id) callconv(.c) Id)(
-                        msg0(Id, req_cls, "alloc"),
-                        objc.sel("initWithRole:userActivity:options:"),
-                        objc.nsStringZ("UIWindowSceneSessionRoleApplication"),
-                        act,
-                        req_opts,
+                // Swift struct 在 ObjC 侧的选择器名不稳定，逐个探测后再发（硬发会崩）
+                const role = objc.nsStringZ("UIWindowSceneSessionRoleApplication");
+                var req: ?Id = null;
+                if (responds(req_cls, "requestWithRole:userActivity:options:")) {
+                    const r = objc.msgSend(*const fn (Id, Sel, Id, Id, Id) callconv(.c) Id)(
+                        req_cls, objc.sel("requestWithRole:userActivity:options:"), role, act, req_opts,
                     );
-                    if (@intFromPtr(req) != 0) {
+                    if (@intFromPtr(r) != 0) req = r;
+                } else if (responds(req_cls, "requestWithRole:userActivity:")) {
+                    const r = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) Id)(
+                        req_cls, objc.sel("requestWithRole:userActivity:"), role, act,
+                    );
+                    if (@intFromPtr(r) != 0) req = r;
+                } else if (responds(req_cls, "initWithRole:userActivity:options:")) {
+                    const r = objc.msgSend(*const fn (Id, Sel, Id, Id, Id) callconv(.c) Id)(
+                        msg0(Id, req_cls, "alloc"), objc.sel("initWithRole:userActivity:options:"), role, act, req_opts,
+                    );
+                    if (@intFromPtr(r) != 0) req = r;
+                } else {
+                    ilog("[ios] scene api: role+act+opts={s} role+act={s} init={s} activate={s}", .{
+                        boolStr(responds(req_cls, "requestWithRole:userActivity:options:")),
+                        boolStr(responds(req_cls, "requestWithRole:userActivity:")),
+                        boolStr(responds(req_cls, "initWithRole:userActivity:options:")),
+                        boolStr(responds(app, "activateSceneSessionForRequest:errorHandler:")),
+                    });
+                    dumpSceneClsMethods(req_cls);
+                }
+                if (req) |r| {
+                    if (responds(app, "activateSceneSessionForRequest:errorHandler:")) {
                         _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
-                            app, objc.sel("activateSceneSessionForRequest:errorHandler:"), req, @as(?Id, null),
+                            app, objc.sel("activateSceneSessionForRequest:errorHandler:"), r, @as(?Id, null),
                         );
                         ok = true;
+                    } else {
+                        ilog("[ios] activateSceneSessionForRequest: missing", .{});
                     }
                 }
             }
