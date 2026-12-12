@@ -54,6 +54,13 @@
 	<array>
 		<string>arm64</string>
 	</array>
+	<!-- v0.10.10：同时支持 iPhone(1) / iPad(2)。缺这个键时 iPad 会以 iPhone 兼容模式
+	     运行（320x480、userInterfaceIdiom=phone），第二窗口不可能成立。 -->
+	<key>UIDeviceFamily</key>
+	<array>
+		<integer>1</integer>
+		<integer>2</integer>
+	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
