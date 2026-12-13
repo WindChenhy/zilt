@@ -110,7 +110,7 @@ jobs:
           exit 1
 
       - name: Install + launch
-        timeout-minutes: 6
+        timeout-minutes: 12
         run: |
           set -uo pipefail
           UDID="${{ steps.pick.outputs.udid }}"
@@ -119,7 +119,34 @@ jobs:
           codesign -dv "$APP" 2>&1 | head -5 || true
           codesign -d --entitlements :- "$APP" 2>&1 | head -20 || true
           codesign --verify --deep --strict "$APP" || true
-          xcrun simctl install "$UDID" "$APP"
+          # 模拟器刚 Booted 时 SpringBoard 可能还没就绪，install 会挂住（CI 实证多次超时）。
+          # 等一会儿 + 看门狗 + 重试，避免整个 step 干等到 6 分钟超时。
+          sleep 20
+          installed=0
+          for attempt in 1 2 3; do
+            xcrun simctl install "$UDID" "$APP" &
+            pid=$!
+            waited=0
+            while kill -0 "$pid" 2>/dev/null; do
+              [ "$waited" -ge 90 ] && break
+              sleep 5
+              waited=$((waited + 5))
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+              echo "::warning::install 第 $attempt 次卡住，重试"
+              kill -9 "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              sleep 10
+              continue
+            fi
+            if wait "$pid"; then installed=1; break; fi
+            echo "::warning::install 第 $attempt 次失败，重试"
+            sleep 10
+          done
+          if [ "$installed" != "1" ]; then
+            echo "::error::模拟器安装失败（三次）"
+            exit 1
+          fi
           BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
           echo "bundle=$BID"
           echo "== 包内 URL scheme =="
