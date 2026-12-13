@@ -14,7 +14,7 @@
 | 版本 | 状态 | 主题 | 内容 | 验收 |
 |---|---|---|---|---|
 | **0.10.10** | ✅ 已落地 | 文档漂移收口 | README / `docs/ZILT.md` 同步 iOS 多窗口事实；移动端登记 `.multi_window`（两端 22→23）；§2.8 补边界 | `zig build test` 绿（含移动端双向防漂移契约）；README 数字与 `interface.zig` 一致 |
-| **0.10.11** | ✅ 已落地 | 去掉 iOS 私有 API（P0） | 模板加 `ZiltScene.swift`，`build.sh` 走 `swiftc` 编译并链接；私有初始化器降级为旧环境兜底 | iPad CI 绿 + 日志出现 `scene activation via Swift shim` |
+| **0.10.11** | ✅ 已落地 | 去掉 iOS 私有 API（P0） | 模板加 `ZiltScene.swift`，`build.sh` 走 `swiftc` 编译并链接；私有初始化器降级为旧环境兜底 | iPad CI 绿（run 49133894234）+ `scene activation via Swift shim` 出现两次（id=2/3） |
 | **0.10.12** | 待发 | 窗口边界收口 | `scenes` / `wins` 表满（8）时 `create` 返回显式错误而非静默；窗口 id 复用策略 | 新增单测覆盖表满路径；iPhone / iPad CI 各一条断言 |
 | **0.10.13** | 待发 | 文档数字自动校验 | README 能力计数、§2.1 / §2.7 数字由 `interface.zig` 校验（`zig build check-docs`） | 故意改错一个数字 → CI 红 |
 
