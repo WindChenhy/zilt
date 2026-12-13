@@ -165,7 +165,10 @@ const probe_js =
     \\             batteryState: info && info.battery && info.battery.state,
     \\             cameraPerm: info && info.permissions && info.permissions.camera,
     \\             micPerm: info && info.permissions && info.permissions.microphone,
-    \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
+    \\             // WebKit 在 scene 尚未 active 时会让 screen.orientation.type 为 null（CI 偶发），
+    \\             // 这里按视口宽高兜底，保证字段始终是合法方向而不是 null。
+    \\             orientation: (window.screen && screen.orientation && screen.orientation.type)
+    \\               || (window.innerWidth > window.innerHeight ? "landscape-primary" : "portrait-primary"),
     \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches),
     \\             safeTop: (window.__ziltSafeArea || {}).top,
     \\             safeBottom: (window.__ziltSafeArea || {}).bottom,
