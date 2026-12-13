@@ -120,8 +120,7 @@ WebView2 四供应模式；插件语言无关（进程外 MCP stdio，任意语�
 
 **边界（如实标注）**：移动端无 headless / MCP / server / 桌面式进程外插件 / 应用内更新；JS 插件宿主可用；
 多窗口 Android 走多 Activity、iOS 走 UIScene（**iPhone 同时只显示一个 scene，`create` 返回 `{id:null}`**；
-iPad 真多 scene，但场景激活依赖 `UISceneSessionActivationRequest` 的私有桥接初始化器 `_initWithSession:role:`，
-上架合规替换见 `docs/ROADMAP.md`）；`dialog` 在移动端不桥接
+iPad 真多 scene，场景激活经模板自带的 Swift 薄封装走公开 API；构建环境缺 `swiftc` 时才回落到私有桥接初始化器）；`dialog` 在移动端不桥接
 （同步模态与异步 picker 会死锁），文件选择/保存/文件夹走 `mobile.pick` / `mobile.save` / `mobile.pickFolder`；`fs` 仅 app 私有目录；App Links / Universal Links
 需站点文件 + 真机验证；三端 `http` 的 `insecure_tls` 与 `upload_resumable` 一律拒绝，iOS 不支持
 `follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel / 二进制 IPC；

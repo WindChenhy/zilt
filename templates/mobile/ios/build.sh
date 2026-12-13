@@ -43,12 +43,39 @@ echo "==> zig build mobile-ios-lib (${ZIG_ABI})"
 echo "==> 编译 launcher (${CLANG_TARGET})"
 rm -rf "$OUT"
 mkdir -p "$OUT/$APP_NAME.app"
-clang -isysroot "$SDK_PATH" -target "$CLANG_TARGET" -fobjc-arc -O2 \
-  -o "$OUT/$APP_NAME.app/$APP_NAME" \
-  "$ROOT/ios/main.m" \
-  "$ZIG_DIR/libzilt.a" \
-  -framework UIKit -framework WebKit -framework Foundation \
-  -framework CoreFoundation -framework CoreGraphics -framework Security -framework QuartzCore -framework CoreLocation
+APP_BIN="$OUT/$APP_NAME.app/$APP_NAME"
+FRAMEWORKS=(-framework UIKit -framework WebKit -framework Foundation
+  -framework CoreFoundation -framework CoreGraphics -framework Security
+  -framework QuartzCore -framework CoreLocation)
+
+# v0.10.11：场景激活的 Swift 薄封装（公开 API）。没有 swiftc 时回落到纯 ObjC 链接，
+# 此时 Zig 侧会用私有桥接初始化器——功能一致但上架有风险，构建日志里显式提示。
+SWIFT_SRC="$ROOT/ios/ZiltScene.swift"
+SWIFTC=""
+if [ -f "$SWIFT_SRC" ]; then
+  SWIFTC="$(xcrun --sdk "$SDK" --find swiftc 2>/dev/null || true)"
+fi
+
+if [ -n "$SWIFTC" ]; then
+  echo "==> Swift 封装 (${SWIFTC##*/})"
+  clang -isysroot "$SDK_PATH" -target "$CLANG_TARGET" -fobjc-arc -O2 -c \
+    "$ROOT/ios/main.m" -o "$OUT/main.o"
+  "$SWIFTC" -sdk "$SDK_PATH" -target "$CLANG_TARGET" -O -parse-as-library -c \
+    "$SWIFT_SRC" -o "$OUT/ZiltScene.o"
+  # 用 swiftc 当链接驱动：它会把 Swift 运行时 autolink（-lswiftCore 等）与 rpath 一并带上
+  "$SWIFTC" -sdk "$SDK_PATH" -target "$CLANG_TARGET" -O -o "$APP_BIN" \
+    "$OUT/main.o" "$OUT/ZiltScene.o" "$ZIG_DIR/libzilt.a" \
+    "${FRAMEWORKS[@]}" \
+    -Xlinker -rpath -Xlinker /usr/lib/swift
+else
+  echo "   警告：未找到 swiftc 或 ios/ZiltScene.swift，回落到 ObjC 直链"
+  echo "   → iOS 场景激活将使用私有桥接初始化器 _initWithSession:role:（上架有风险）"
+  clang -isysroot "$SDK_PATH" -target "$CLANG_TARGET" -fobjc-arc -O2 \
+    -o "$APP_BIN" \
+    "$ROOT/ios/main.m" \
+    "$ZIG_DIR/libzilt.a" \
+    "${FRAMEWORKS[@]}"
+fi
 
 echo "==> 组装 .app"
 cp "$ROOT/ios/Info.plist" "$OUT/$APP_NAME.app/Info.plist"

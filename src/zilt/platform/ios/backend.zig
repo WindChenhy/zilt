@@ -662,6 +662,19 @@ fn Backend(comptime config: Config) type {
             return @intCast(n);
         }
 
+        /// v0.10.11：优先走 Swift 薄封装（`ZiltSceneOpener.openScene:options:` → 公开 API
+        /// `UISceneSessionActivationRequest(role:userActivity:options:)`）。
+        /// 模板没带 Swift 文件（或系统 < iOS 17）时返回 false，由调用方回落。
+        fn openSceneViaSwift(act: Id, req_opts: Id) bool {
+            const cls = classIfExists("ZiltSceneOpener") orelse return false;
+            if (!responds(cls, "openScene:options:")) return false;
+            const ok = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) bool)(
+                cls, objc.sel("openScene:options:"), act, req_opts,
+            );
+            if (ok) ilog("[ios] scene activation via Swift shim", .{});
+            return ok;
+        }
+
         fn isPad() bool {
             const dev = msg0(Id, objc.cls("UIDevice"), "currentDevice");
             const idiom: c_long = msg0(c_long, dev, "userInterfaceIdiom");
@@ -739,8 +752,9 @@ fn Backend(comptime config: Config) type {
             const req_opts = objc.allocInit(objc.cls("UISceneActivationRequestOptions"));
             if (inst.activeScene()) |sc| _ = msg1(void, req_opts, "setRequestingScene:", sc);
 
-            var ok = false;
-            if (classIfExists("UISceneSessionActivationRequest")) |req_cls| {
+            var ok = openSceneViaSwift(act, req_opts);
+            const req_cls_opt: ?Id = if (ok) null else classIfExists("UISceneSessionActivationRequest");
+            if (req_cls_opt) |req_cls| {
                 // Swift struct 在 ObjC 侧的选择器名不稳定，逐个探测后再发（硬发会崩）
                 const role = objc.nsStringZ("UIWindowSceneSessionRoleApplication");
                 var req: ?Id = null;

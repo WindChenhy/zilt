@@ -241,7 +241,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick` / `mobile.save` / `mobile.pickFolder`（见 §6.5） |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |
-| `.window`（移动端） | v0.10.10 起：Android 多 Activity（`create`/`close`/`list` 全通）；iOS 已切 UIScene，`create` 经 `UISceneSessionActivationRequest` 激活新 scene，**iPad 可用、iPhone 返回 `{id:null}`**（系统单 scene）；场景激活走的是 Swift `init(role:userActivity:options:)` 的 ObjC 桥接私有初始化器 `_initWithSession:role:`，上架合规替换见 `docs/ROADMAP.md` 0.10.11 | Android 第二窗口为独立 Activity/WebView；iOS 为独立 UIWindowScene |
+| `.window`（移动端） | v0.10.10 起：Android 多 Activity（`create`/`close`/`list` 全通）；iOS 已切 UIScene，`create` 经 `UISceneSessionActivationRequest` 激活新 scene，**iPad 可用、iPhone 返回 `{id:null}`**（系统单 scene）；场景激活走模板自带的 Swift 薄封装（公开 API `UISceneSessionActivationRequest(role:userActivity:options:)`，v0.10.11）；仅在未编入 Swift 的构建里回落到私有桥接 `_initWithSession:role:` | Android 第二窗口为独立 Activity/WebView；iOS 为独立 UIWindowScene |
 | `.store`（iOS 模拟器） | ad-hoc 签名下 Keychain 不可用（`SecItemAdd` 返回 `-34018`）→ 降级明文 | 真机验证 |
 | `.mobile` 动作集 | **两端不对称**：共享 `share`/`haptic`/`pick`/`save`/`pickFolder`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
 | `.fs_watch`（macOS） | `renamed_old` / `renamed_new` 不产生（kqueue 不区分 rename 与 delete+create）；added/modified/removed 已实装 | — |
@@ -1306,9 +1306,9 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 - **移动端不是桌面全能力**：菜单/热键/插件/更新器字段被忽略，相关调用返回 `NotSupported`；
   `dialog` 整体不可用；`fs` 仅 app 私有目录。
 - **模拟器 ≠ 真机**：iOS Keychain（ad-hoc 签名 `-34018`）、Universal Links、ATS 行为都需真机验证。
-- **iOS 场景激活依赖私有桥接初始化器**：`UISceneSessionActivationRequest` 在 ObjC 侧只有
-  `_initWithSession:role:`（Apple 的 Swift 公开 init 桥接名）。功能已验证，但属私有 API，
-  上架前需换成 Swift 封装（`docs/ROADMAP.md` 0.10.11）。
+- **iOS 场景激活需要 Swift 封装**：`UISceneSessionActivationRequest` 是 Swift struct，ObjC 侧只有
+  私有桥接初始化器。正常构建（`ios/build.sh` 带 `swiftc`）走模板里的 `ZiltScene.swift` 调公开 API；
+  若环境缺 `swiftc`，会回落到 `_initWithSession:role:`（功能一致，上架有风险，构建日志会显式警告）。
 - **AppImage 随包 WebKit 的沙箱随发行版而异**（R-5）；CI 断言按实际能力取值，不写死。
 - **Zig 0.17 的两个目标语义坑**：Android 的 `os.tag` 仍是 `.linux`（按 `abi == .android` 分流）；
   `Io.File.Stat.mode` 已移除（需用 `std.c.chmod`）。

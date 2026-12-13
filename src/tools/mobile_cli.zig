@@ -280,7 +280,7 @@ fn runInit(raw_args: []const []const u8) !u8 {
     else
         // v0.10.4：ZiltApp.entitlements 承载 associated-domains（Universal Links）；
         // 真机签名时由 codesign --entitlements 传入，模拟器 ad-hoc 不带受限 entitlements。
-        &.{ "Info.plist", "main.m", "build.sh", "project.yml", "PrivacyInfo.xcprivacy", "ZiltApp.entitlements" };
+        &.{ "Info.plist", "main.m", "ZiltScene.swift", "build.sh", "project.yml", "PrivacyInfo.xcprivacy", "ZiltApp.entitlements" };
     for (names) |n| {
         const tpl_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, n });
         defer alloc.free(tpl_path);

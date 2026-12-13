@@ -12,6 +12,7 @@ targets:
     platform: iOS
     sources:
       - path: main.m
+      - path: ZiltScene.swift
       - path: Info.plist
         buildPhase: none
     settings:

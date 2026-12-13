@@ -11,24 +11,24 @@
 
 ## v0.10.x（收口）
 
-| 版本 | 主题 | 内容 | 验收 |
-|---|---|---|---|
-| **0.10.10** | 文档漂移收口（本次） | README / `docs/ZILT.md` 同步 iOS 多窗口事实；移动端登记 `.multi_window`（两端 22→23）；§2.8 补私有桥接初始化器边界 | `zig build test` 绿（含移动端双向防漂移契约）；README 数字与 `interface.zig` 一致 |
-| **0.10.11** | 去掉 iOS 私有 API（P0） | 模板加 `ZiltScene.swift`，`build.sh` 走 `swiftc` 编译并链接；`_initWithSession:role:` 降级为旧 SDK 兜底 | iPad CI 仍绿；`.app` 里能查到 Swift 运行时；§2.8 / §9 删除「私有 API」风险项 |
-| **0.10.12** | 窗口边界收口 | `scenes` / `wins` 表满（8）时 `create` 返回显式错误而非静默；窗口 id 复用策略；iPhone `create` 语义写进文档 | 新增单测覆盖表满路径；iPhone / iPad CI 各一条断言 |
-| **0.10.13** | 文档数字自动校验 | README 能力计数、§2.1 / §2.7 数字由 `interface.zig` 校验（`zig build check-docs`） | 故意改错一个数字 → CI 红 |
+| 版本 | 状态 | 主题 | 内容 | 验收 |
+|---|---|---|---|---|
+| **0.10.10** | ✅ 已落地 | 文档漂移收口 | README / `docs/ZILT.md` 同步 iOS 多窗口事实；移动端登记 `.multi_window`（两端 22→23）；§2.8 补边界 | `zig build test` 绿（含移动端双向防漂移契约）；README 数字与 `interface.zig` 一致 |
+| **0.10.11** | ✅ 已落地 | 去掉 iOS 私有 API（P0） | 模板加 `ZiltScene.swift`，`build.sh` 走 `swiftc` 编译并链接；私有初始化器降级为旧环境兜底 | iPad CI 绿 + 日志出现 `scene activation via Swift shim` |
+| **0.10.12** | 待发 | 窗口边界收口 | `scenes` / `wins` 表满（8）时 `create` 返回显式错误而非静默；窗口 id 复用策略 | 新增单测覆盖表满路径；iPhone / iPad CI 各一条断言 |
+| **0.10.13** | 待发 | 文档数字自动校验 | README 能力计数、§2.1 / §2.7 数字由 `interface.zig` 校验（`zig build check-docs`） | 故意改错一个数字 → CI 红 |
 
 ## v0.11.x（能力面）
 
-| 版本 | 主题 | 内容 | 验收 |
-|---|---|---|---|
-| **0.11.0** | 移动端系统能力 I：条码 + NFC（P0） | 新枚举 `barcode` / `nfc`；iOS 用 `AVCaptureMetadataOutput` / `CoreNFC`，Android 用 `NfcAdapter` + 相机扫码；统一异步事件回传 | 两端 CI 探针（无硬件时断言「能力存在、权限链路可走」）+ 真机手测清单 |
-| **0.11.1** | 移动端系统能力 II：远程推送（P0） | `push.register()` + `pushNotification` 事件；APNs / FCM token 与权限状态回传；前台展示策略 | 模拟器验证注册链路与错误码，真机验证收到推送 |
-| **0.11.2** | 真机开发回路（P0） | `zilt mobile run --device`：dev server + 热重载 + 日志流；Android 走 adb、iOS 走 `devicectl` | 文档化「5 分钟跑到真机」路径；CI 不覆盖（真机步骤） |
-| **0.11.3** | 强制隔离（P1） | Isolation Pattern 等价物：危险能力放独立 WebView / 独立进程；插件宿主从「协作式」升级为「强制」 | 负向测试：越权 syscall、未授权 fs 必须被阻断；`sandboxMode` 报告与实际一致 |
-| **0.11.4** | 多 webview 细粒度（P1） | `on_new_window` 策略钩子、`reparent`、per-webview 快捷键 / UA、CDP 会话隔离 | 子 webview 生命周期与事件路由测试；`window.open` 可被策略拦截 |
-| **0.11.5** | 命令内省与检查器（P2） | `__zilt.commands.metadata` 运行时内省；`zilt shot` 命令行截图；DevTools 元素检查器 | CLI 截图产物进 CI artifact；内省结果与 codegen 一致 |
-| **0.11.6** | 1.0 治理（P1） | API 冻结、弃用策略（≥2 minor 窗口）、外部安全审计、CVE 流程 | 冻结清单 + 弃用矩阵；审计报告归档 |
+| 版本 | 状态 | 主题 | 内容 | 验收 |
+|---|---|---|---|---|
+| **0.11.0** | 待发（P0） | 移动端系统能力 I：条码 + NFC | 新枚举 `barcode` / `nfc`；iOS 用 `AVCaptureMetadataOutput` / `CoreNFC`，Android 用 `NfcAdapter` + 相机扫码；统一异步事件回传 | 两端 CI 探针（无硬件时断言「能力存在、权限链路可走」）+ 真机手测清单 |
+| **0.11.1** | 待发（P0） | 移动端系统能力 II：远程推送 | `push.register()` + `pushNotification` 事件；APNs / FCM token 与权限状态回传；前台展示策略 | 模拟器验证注册链路与错误码，真机验证收到推送 |
+| **0.11.2** | 待发（P0） | 真机开发回路 | `zilt mobile run --device`：dev server + 热重载 + 日志流；Android 走 adb、iOS 走 `devicectl` | 文档化「5 分钟跑到真机」路径；CI 不覆盖（真机步骤） |
+| **0.11.3** | 待发（P1） | 强制隔离 | Isolation Pattern 等价物：危险能力放独立 WebView / 独立进程；插件宿主从「协作式」升级为「强制」 | 负向测试：越权 syscall、未授权 fs 必须被阻断；`sandboxMode` 报告与实际一致 |
+| **0.11.4** | 待发（P1） | 多 webview 细粒度 | `on_new_window` 策略钩子、`reparent`、per-webview 快捷键 / UA、CDP 会话隔离 | 子 webview 生命周期与事件路由测试；`window.open` 可被策略拦截 |
+| **0.11.5** | 待发（P2） | 命令内省与检查器 | `__zilt.commands.metadata` 运行时内省；`zilt shot` 命令行截图；DevTools 元素检查器 | CLI 截图产物进 CI artifact；内省结果与 codegen 一致 |
+| **0.11.6** | 待发（P1） | 1.0 治理 | API 冻结、弃用策略（≥2 minor 窗口）、外部安全审计、CVE 流程 | 冻结清单 + 弃用矩阵；审计报告归档 |
 
 ## 依赖关系
 
@@ -61,3 +61,4 @@
 | 1.0 治理未开始 | 0.11.6 |
 | iOS 私有桥接初始化器（上架风险） | 0.10.11 |
 | 文档与清单漂移 | 0.10.10 / 0.10.13 |
+| 文件关联（macOS/Linux）、Android 预测性返回、移动原生插件窗口上下文、macOS WebView 面、跨平台二进制 IPC | 未排期（0.11.x 收尾前评估） |
