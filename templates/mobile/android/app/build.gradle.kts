@@ -63,6 +63,12 @@ dependencies {
     // v0.10.7：生物识别（BiometricPrompt 需要 FragmentActivity）
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
+    // v0.11.0：条码扫描（CameraX 预览 + ML Kit bundled 解码，不依赖 Play Services 运行时下载）
+    implementation("androidx.camera:camera-core:1.4.0")
+    implementation("androidx.camera:camera-camera2:1.4.0")
+    implementation("androidx.camera:camera-lifecycle:1.4.0")
+    implementation("androidx.camera:camera-view:1.4.0")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
 }
 
 // 构建前先跑 Zig（渠道：release 变体用 ReleaseSmall，debug 用 Debug）

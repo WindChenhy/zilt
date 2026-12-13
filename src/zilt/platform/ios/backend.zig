@@ -42,6 +42,7 @@ const scheme_host = "app";
 const entry_path = "/index.html";
 
 extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, delegate: ?Id) c_int;
+extern "c" fn dispatch_get_main_queue() ?*anyopaque;
 extern "c" fn class_copyMethodList(cls: ?*anyopaque, out_count: *c_uint) ?[*]?*anyopaque;
 extern "c" fn method_getName(m: ?*anyopaque) ?*anyopaque;
 extern "c" fn sel_getName(s: ?*anyopaque) [*:0]const u8;
@@ -102,6 +103,16 @@ const probe_js =
     \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
     \\  const bioStatusFields = !!(bioAvail && typeof bioAvail.deviceCredential === "boolean");
+    \\  // v0.11.0：条码扫描 API；模拟器无相机 → 期望 ok:false / error，绝不允许挂住
+    \\  const barcodeApiOk = !!(window.zilt.mobile && window.zilt.mobile.barcode
+    \\    && typeof window.zilt.mobile.barcode.scan === "function");
+    \\  let barcodeProbe = null;
+    \\  if (barcodeApiOk) {
+    \\    try {
+    \\      const r = await window.zilt.mobile.barcode.scan();
+    \\      barcodeProbe = r && r.ok ? "ok" : ("err:" + ((r && (r.error || (r.cancelled ? "cancelled" : "unknown"))) || "null"));
+    \\    } catch (e) { barcodeProbe = "reject:" + String(e); }
+    \\  }
     \\  const pickerApiOk = typeof window.zilt.mobile.save === "function"
     \\    && typeof window.zilt.mobile.pickFolder === "function";
     \\  let nativeOk = false, nativeList = null, nativeErr = null;
@@ -180,6 +191,7 @@ const probe_js =
     \\             winSingleOk: winSingleOk, winGhostOk: winGhostOk,
     \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList,
     \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields,
+    \\             barcodeApiOk: barcodeApiOk, barcodeProbe: barcodeProbe,
     \\             pickerApiOk: pickerApiOk}});
     \\})();
 ;
@@ -253,6 +265,11 @@ fn Backend(comptime config: Config) type {
         win_count: usize = 0,
         /// 探针是否已注入（只对首窗口跑一次）
         probe_started: bool = false,
+        /// v0.11.0：扫码（AVCaptureMetadataOutput）状态——单飞，一次只开一个扫码页
+        barcode_vc: ?Id = null,
+        barcode_session: ?Id = null,
+        barcode_request: ?[]u8 = null,
+        barcode_win: u32 = 1,
         /// 最近活跃窗口（多 scene 激活时作为 requestingScene）
         last_active_win: u32 = 1,
         /// v0.10.8：scene ↔ 窗口映射（iPad 可真多窗口；iPhone 同时只显示一个 scene）
@@ -323,6 +340,13 @@ fn Backend(comptime config: Config) type {
             });
             _ = objc.defineClass("ZiltNavigationDelegate", "WKNavigationDelegate", &.{
                 .{ .name = "webView:didFinishNavigation:", .imp = imp(&onNavigateFinish), .types = "v@:@@" },
+            });
+            // v0.11.0：扫码页（AVCaptureSession + AVCaptureMetadataOutput）
+            _ = objc.defineSubclass("ZiltBarcodeVC", "UIViewController", &.{"AVCaptureMetadataOutputObjectsDelegate"}, &.{
+                .{ .name = "viewDidLoad", .imp = imp(&onBarcodeViewDidLoad), .types = "v@:" },
+                .{ .name = "viewDidLayoutSubviews", .imp = imp(&onBarcodeLayout), .types = "v@:" },
+                .{ .name = "captureOutput:didOutputMetadataObjects:fromConnection:", .imp = imp(&onBarcodeOutput), .types = "v@:@@@" },
+                .{ .name = "cancelTapped", .imp = imp(&onBarcodeCancelTapped), .types = "v@:@" },
             });
             // v0.10.3：文档 / 照片选择（异步 delegate：didPick / cancel）
             _ = objc.defineSubclass("ZiltDocumentPickerDelegate", "NSObject", &.{"UIDocumentPickerDelegate"}, &.{
@@ -1450,6 +1474,10 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "bioStatusFields"),
                             jsonField(ev.payload_json, "pickerApiOk"),
                         });
+                        ilog("[ios] barcode api={s} probe={s}", .{
+                            jsonField(ev.payload_json, "barcodeApiOk"),
+                            jsonField(ev.payload_json, "barcodeProbe"),
+                        });
                         ilog("[ios] sysinfo {s} {s}", .{
                             jsonField(ev.payload_json, "osName"),
                             jsonField(ev.payload_json, "osVersion"),
@@ -1651,6 +1679,8 @@ fn Backend(comptime config: Config) type {
             const a = parsed.value;
             if (std.mem.eql(u8, action, "share")) return shareSheet(alloc, a.text, a.url, a.title, window_id);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
+            // v0.11.0：条码扫描（结果经 mobileBarcode 事件回传）
+            if (std.mem.eql(u8, action, "barcode")) return startBarcode(alloc, a, window_id);
             if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a, window_id);
             if (std.mem.eql(u8, action, "save")) return presentSave(alloc, a, window_id);
             if (std.mem.eql(u8, action, "pickFolder")) return presentPickFolder(alloc, a, window_id);
@@ -1887,6 +1917,204 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // v0.10.3：文档/照片选择（UIDocumentPicker / UIImagePicker）
         // ------------------------------------------------------------------
+        // ------------------------------------------------------------------
+        // v0.11.0：条码 / 二维码扫描（相机 → mobileBarcode 事件）
+        // ------------------------------------------------------------------
+        fn startBarcode(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.barcode_vc != null) return error.BarcodeInProgress;
+            const root = inst.vcForWindow(window_id) orelse return error.NoRootViewController;
+
+            // 相机授权：2=denied、1=restricted；未决定(0)时 startRunning 会弹系统提示
+            const status: c_long = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) c_long)(
+                objc.cls("AVCaptureDevice"),
+                objc.sel("authorizationStatusForMediaType:"),
+                objc.nsStringZ("vide"),
+            );
+            if (status == 2) return error.BarcodePermissionDenied;
+            if (status == 1) return error.BarcodePermissionRestricted;
+
+            const vc = objc.allocInit(objc.cls("ZiltBarcodeVC"));
+            inst.barcode_vc = vc;
+            inst.barcode_win = window_id;
+            inst.barcode_request = try inst.alloc.dupe(u8, a.request_id);
+
+            // 全屏弹出（相机页不需要用户拖动关闭）
+            _ = objc.msgSend(*const fn (Id, Sel, c_long) callconv(.c) void)(
+                vc, objc.sel("setModalPresentationStyle:"), @as(c_long, 0),
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, bool, ?Id) callconv(.c) void)(
+                root,
+                objc.sel("presentViewController:animated:completion:"),
+                vc,
+                true,
+                @as(?Id, null),
+            );
+            ilog("[ios] barcode presented id={s} win={d}", .{ a.request_id, window_id });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn onBarcodeViewDidLoad(self: Id, _: Sel) callconv(.c) void {
+            const view = msg0(Id, self, "view");
+            _ = msg1(void, view, "setBackgroundColor:", objc.allocInit(objc.cls("UIColor")));
+
+            const dev = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                objc.cls("AVCaptureDevice"), objc.sel("defaultDeviceWithMediaType:"), objc.nsStringZ("vide"),
+            );
+            if (@intFromPtr(dev) == 0) {
+                finishBarcodeErr("BarcodeUnavailable");
+                return;
+            }
+            const input = objc.msgSend(*const fn (Id, Sel, Id, ?*?Id) callconv(.c) ?Id)(
+                objc.cls("AVCaptureDeviceInput"), objc.sel("deviceInputWithDevice:error:"), dev, null,
+            );
+            const inp = input orelse {
+                finishBarcodeErr("BarcodeUnavailable");
+                return;
+            };
+
+            const session = objc.allocInit(objc.cls("AVCaptureSession"));
+            inst.barcode_session = session;
+            _ = msg1(void, session, "addInput:", inp);
+
+            const output = objc.allocInit(objc.cls("AVCaptureMetadataOutput"));
+            _ = msg1(void, session, "addOutput:", output);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                output, objc.sel("setMetadataObjectsDelegate:queue:"), self, dispatch_get_main_queue(),
+            );
+            // 常用码制：QR / EAN13 / EAN8 / Code128 / Code39 / PDF417
+            const types = objc.allocInit(objc.cls("NSMutableArray"));
+            const names = [_][*:0]const u8{
+                "org.iso.QRCode", "org.gs1.EAN-13", "org.gs1.EAN-8",
+                "org.iso.Code128", "org.iso.Code39", "org.iso.PDF417",
+            };
+            for (names) |n| _ = msg1(void, types, "addObject:", objc.nsStringZ(n));
+            _ = msg1(void, output, "setMetadataObjectTypes:", types);
+
+            // 预览层
+            const layer = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                objc.cls("AVCaptureVideoPreviewLayer"), objc.sel("layerWithSession:"), session,
+            );
+            const b = structMsg(Rect, view, "bounds");
+            _ = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) void)(layer, objc.sel("setFrame:"), b);
+            // kCALayerWidthSizable(2) | kCALayerHeightSizable(16)
+            _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(layer, objc.sel("setAutoresizingMask:"), 18);
+            const vl = msg0(Id, view, "layer");
+            _ = msg1(void, vl, "addSublayer:", layer);
+
+            // 取消按钮（右下角，避免遮挡取景）
+            const btn = objc.msgSend(*const fn (Id, Sel, c_long) callconv(.c) Id)(
+                objc.allocInit(objc.cls("UIButton")), objc.sel("buttonWithType:"), @as(c_long, 1),
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, c_ulong) callconv(.c) void)(
+                btn, objc.sel("setTitle:forState:"), objc.nsStringZ("取消"), @as(c_ulong, 0),
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) void)(
+                btn, objc.sel("setFrame:"), Rect{ .origin = .{ .x = b.size.width - 96, .y = b.size.height - 88 }, .size = .{ .width = 88, .height = 44 } },
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, Id, c_ulong) callconv(.c) void)(
+                btn, objc.sel("addTarget:action:forControlEvents:"), self, objc.sel("cancelTapped"), @as(c_ulong, 64),
+            );
+            _ = msg1(void, view, "addSubview:", btn);
+
+            _ = msg0(void, session, "startRunning");
+            ilog("[ios] barcode session started", .{});
+        }
+
+        fn onBarcodeLayout(self: Id, _: Sel) callconv(.c) void {
+            const view = msg0(Id, self, "view");
+            const vl = msg0(?Id, view, "layer");
+            if (vl) |layer| {
+                const subs = msg0(?Id, layer, "sublayers");
+                if (subs) |sublayers| {
+                    const n = msg0(c_ulong, sublayers, "count");
+                    if (n > 0) {
+                        const first = msg1(Id, sublayers, "objectAtIndex:", @as(c_ulong, 0));
+                        const b = structMsg(Rect, view, "bounds");
+                        _ = objc.msgSend(*const fn (Id, Sel, Rect) callconv(.c) void)(first, objc.sel("setFrame:"), b);
+                    }
+                }
+            }
+        }
+
+        fn onBarcodeOutput(_: Id, _: Sel, _: Id, objects: Id, _: Id) callconv(.c) void {
+            if (inst.barcode_vc == null) return;
+            const count: c_ulong = msg0(c_ulong, objects, "count");
+            if (count == 0) return;
+            const obj = msg1(Id, objects, "objectAtIndex:", @as(c_ulong, 0));
+            const value = msg0(?Id, obj, "stringValue");
+            const kind = msg0(?Id, obj, "type");
+            const v = if (value) |id| nsToUtf8(inst.alloc, id) catch "" else "";
+            defer if (v.len > 0) inst.alloc.free(v);
+            const t = if (kind) |id| nsToUtf8(inst.alloc, id) catch "" else "";
+            defer if (t.len > 0) inst.alloc.free(t);
+            finishBarcodeOk(v, t);
+        }
+
+        fn onBarcodeCancelTapped(_: Id, _: Sel, _: Id) callconv(.c) void {
+            finishBarcodeCancel();
+        }
+
+        fn finishBarcodeOk(value: []const u8, format: []const u8) void {
+            const rid = inst.barcode_request orelse return;
+            defer {
+                inst.alloc.free(rid);
+                inst.barcode_request = null;
+            }
+            stopBarcodeUi();
+            const payload = std.fmt.allocPrint(inst.alloc,
+                "{{\"requestId\":{f},\"ok\":true,\"value\":{f},\"format\":{f}}}",
+                .{ std.json.fmt(rid, .{}), std.json.fmt(value, .{}), std.json.fmt(format, .{}) }) catch return;
+            defer inst.alloc.free(payload);
+            ilog("[ios] barcode detected format={s}", .{format});
+            emitEventTo(inst.barcode_win, "mobileBarcode", payload);
+        }
+
+        fn finishBarcodeCancel() void {
+            const rid = inst.barcode_request orelse return;
+            defer {
+                inst.alloc.free(rid);
+                inst.barcode_request = null;
+            }
+            stopBarcodeUi();
+            const payload = std.fmt.allocPrint(inst.alloc,
+                "{{\"requestId\":{f},\"ok\":false,\"cancelled\":true}}",
+                .{std.json.fmt(rid, .{})}) catch return;
+            defer inst.alloc.free(payload);
+            ilog("[ios] barcode cancelled", .{});
+            emitEventTo(inst.barcode_win, "mobileBarcode", payload);
+        }
+
+        fn finishBarcodeErr(name: []const u8) void {
+            const rid = inst.barcode_request orelse return;
+            defer {
+                inst.alloc.free(rid);
+                inst.barcode_request = null;
+            }
+            stopBarcodeUi();
+            const payload = std.fmt.allocPrint(inst.alloc,
+                "{{\"requestId\":{f},\"ok\":false,\"error\":{f}}}",
+                .{ std.json.fmt(rid, .{}), std.json.fmt(name, .{}) }) catch return;
+            defer inst.alloc.free(payload);
+            ilog("[ios] barcode error {s}", .{name});
+            emitEventTo(inst.barcode_win, "mobileBarcode", payload);
+        }
+
+        fn stopBarcodeUi() void {
+            if (inst.barcode_session) |sess| {
+                _ = msg0(void, sess, "stopRunning");
+                inst.barcode_session = null;
+            }
+            if (inst.barcode_vc) |vc| {
+                _ = objc.msgSend(*const fn (Id, Sel, bool, ?Id) callconv(.c) void)(
+                    vc, objc.sel("dismissViewControllerAnimated:completion:"), true, @as(?Id, null),
+                );
+                inst.barcode_vc = null;
+            }
+        }
+
         fn presentPicker(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
             if (a.request_id.len == 0) return error.MissingRequestId;
             if (inst.pending_pick_id != null) return error.PickInProgress;

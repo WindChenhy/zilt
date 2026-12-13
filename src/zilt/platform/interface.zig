@@ -119,6 +119,9 @@ pub const Capability = enum {
     /// v0.10.7：原生插件（iOS C 注册表 / Android Kotlin 注册表；
     /// `nativePlugins.list()` + `invoke()` → `nativePluginResult` 事件）
     native_plugins,
+    /// v0.11.0：条码/二维码扫描（iOS AVCaptureMetadataOutput / Android CameraX + ML Kit；
+    /// `mobile.barcode.scan()` → `mobileBarcode` 事件）
+    barcode,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
@@ -205,6 +208,8 @@ pub const ios_capabilities = [_]Capability{
     .biometrics,
     // v0.10.7：原生插件（C/Kotlin 注册表）
     .native_plugins,
+    // v0.11.0：条码扫描（AVCaptureMetadataOutput）
+    .barcode,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -248,6 +253,8 @@ pub const android_capabilities = [_]Capability{
     .biometrics,
     // v0.10.7：原生插件（C/Kotlin 注册表）
     .native_plugins,
+    // v0.11.0：条码扫描（CameraX + ML Kit bundled）
+    .barcode,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -602,6 +609,8 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         .mobile,        .geolocation,   .biometrics,   .native_plugins,
         // v0.10.10：移动端多窗口（Android 多 Activity；iOS UIScene，iPad 才有多 scene）
         .multi_window,
+        // v0.11.0：条码扫描（两端对等：CameraX+ML Kit / AVCaptureMetadataOutput）
+        .barcode,
     };
     // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`

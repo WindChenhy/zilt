@@ -17,6 +17,9 @@ pub const onLocationResult = backend.onLocationResult;
 pub const onBiometricResult = backend.onBiometricResult;
 // v0.10.7：原生插件结果
 pub const onNativePluginResult = backend.onNativePluginResult;
+// v0.11.0：条码扫描 / NFC 结果
+pub const onBarcodeResult = backend.onBarcodeResult;
+pub const onNfcResult = backend.onNfcResult;
 // v0.10.8：真实窗口尺寸
 pub const onWindowSize = backend.onWindowSize;
 pub const onPermissionResult = backend.onPermissionResult;

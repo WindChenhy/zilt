@@ -225,6 +225,9 @@ jobs:
           grep -qF "[ios] geoWired=true" ios-run.log
           grep -qF "[ios] bioWired=true" ios-run.log
           grep -qF "[ios] nativeOk=true" ios-run.log
+          # v0.11.0：条码 API 注入 + 模拟器无相机时应返回错误而不是挂住
+          grep -qF "[ios] barcode api=true" ios-run.log
+          grep -qE "\[ios\] barcode api=true probe=(err:|reject:)" ios-run.log
           grep -qF "[ios] winListOk=true" ios-run.log
           # v0.10.8：iPhone 单 scene 的"不串"门禁
           #  - list 只有 id=1；state(2) 报 WindowNotAvailable（不返回窗口 1 的状态）

@@ -59,6 +59,9 @@ var g_start: ?StartFn = null;
 var g_post: ?*const fn (window_id: u32, json: []const u8) void = null;
 var g_page_finished: ?*const fn (window_id: u32) void = null;
 var g_pick_result: ?*const fn (json: []const u8) void = null;
+/// v0.11.0：扫码 / NFC 结果（Kotlin → Zig）
+var g_barcode_result: ?*const fn (json: []const u8) void = null;
+var g_nfc_result: ?*const fn (json: []const u8) void = null;
 /// v0.10.7：定位结果（LocationManager 回调 → mobileLocation 事件）
 var g_location_result: ?*const fn (json: []const u8) void = null;
 /// v0.10.7：生物识别结果（BiometricPrompt → mobileBiometric）
@@ -108,6 +111,14 @@ pub fn onPageFinished(window_id: u32) void {
 
 pub fn onPickResult(json: []const u8) void {
     if (g_pick_result) |f| f(json);
+}
+
+pub fn onBarcodeResult(json: []const u8) void {
+    if (g_barcode_result) |f| f(json);
+}
+
+pub fn onNfcResult(json: []const u8) void {
+    if (g_nfc_result) |f| f(json);
 }
 
 pub fn onLocationResult(json: []const u8) void {
@@ -209,6 +220,9 @@ fn Backend(comptime config: Config) type {
         /// 第二次请求在 JNI 派发前就返回 error.PickInProgress，避免两个 SAF 流程
         /// 争抢同一个 pending 槽位（Kotlin 侧另有同样的兜底保护）。
         pick_pending: bool = false,
+        /// v0.11.0：扫码 / NFC 的发起窗口（结果只回这一个窗口）
+        barcode_win: u32 = 1,
+        nfc_win: u32 = 1,
 
         fn install() void {
             inst = .{ .alloc = std.heap.page_allocator };
@@ -217,6 +231,8 @@ fn Backend(comptime config: Config) type {
             g_post = &postImpl;
             g_page_finished = &pageFinishedImpl;
             g_pick_result = &pickResultImpl;
+            g_barcode_result = &barcodeResultImpl;
+            g_nfc_result = &nfcResultImpl;
             g_location_result = &locationResultImpl;
             g_biometric_result = &biometricResultImpl;
             g_native_plugin_result = &nativePluginResultImpl;
@@ -713,6 +729,13 @@ fn Backend(comptime config: Config) type {
             deliver(ev);
         }
 
+        /// v0.11.0：只发给指定窗口的事件（扫码 / NFC 结果用）
+        fn emitEventTo(window_id: u32, name: []const u8, payload: []const u8) void {
+            const ev = ipc.encodeEvent(inst.alloc, name, payload) catch return;
+            defer inst.alloc.free(ev);
+            deliverTo(window_id, ev);
+        }
+
         fn evalJsIn(window_id: u32, script: []const u8) void {
             var g = jni.acquire() orelse return;
             defer g.deinit();
@@ -1002,9 +1025,12 @@ fn Backend(comptime config: Config) type {
             mime_type: []const u8 = "",
             /// v0.10.9：生物识别是否允许回退到设备密码/图案
             allow_device_credential: bool = false,
+            /// v0.11.0：扫码格式列表 / NFC 待写记录（JSON 字符串，原样转交 Kotlin）
+            formats_json: []const u8 = "[]",
+            records_json: []const u8 = "[]",
         };
 
-        fn mobileEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
+        fn mobileEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
             const parsed = std.json.parseFromSlice(MobileArgs, alloc, args_json, .{ .ignore_unknown_fields = true }) catch
                 return error.InvalidArgs;
             defer parsed.deinit();
@@ -1017,6 +1043,10 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "location")) return requestLocation(alloc, a);
             if (std.mem.eql(u8, action, "biometricStatus")) return biometricStatus(alloc);
             if (std.mem.eql(u8, action, "biometric")) return authenticateBiometric(alloc, a);
+            // v0.11.0：条码 / NFC（结果经 nativeOnBarcodeResult / nativeOnNfcResult 回传）
+            if (std.mem.eql(u8, action, "barcode")) return startBarcode(alloc, a, window_id);
+            if (std.mem.eql(u8, action, "nfcRead")) return startNfc(alloc, a, window_id, "read");
+            if (std.mem.eql(u8, action, "nfcWrite")) return startNfc(alloc, a, window_id, "write");
             if (std.mem.eql(u8, action, "permissionStatus")) return permissionStatus(alloc, a.kind);
             if (std.mem.eql(u8, action, "requestPermission")) return requestPermission(alloc, a.kind);
             return error.UnknownMobileAction;
@@ -1175,6 +1205,60 @@ fn Backend(comptime config: Config) type {
             return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
                 std.json.fmt(a.request_id, .{}),
             });
+        }
+
+        /// v0.11.0：打开扫码页（CameraX + ML Kit）；结果经 nativeOnBarcodeResult 回传
+        fn startBarcode(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+            const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+            const fmts = jni.newString(g.env, a.formats_json) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, fmts);
+            var args = [_]jni.jvalue{ .{ .l = rid }, .{ .l = fmts } };
+            inst.barcode_win = window_id;
+            if (!jni.callStaticVoid(g.env, "presentBarcode", "(Ljava/lang/String;Ljava/lang/String;)V", &args)) {
+                return error.BarcodeUnavailable;
+            }
+            alog("[android] barcode presented id={s}", .{a.request_id});
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        /// v0.11.0：NFC NDEF 读 / 写（前台 reader mode）
+        fn startNfc(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32, mode: []const u8) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+            const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+            const m = jni.newString(g.env, mode) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, m);
+            const recs = jni.newString(g.env, a.records_json) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, recs);
+            var args = [_]jni.jvalue{ .{ .l = rid }, .{ .l = m }, .{ .l = recs } };
+            inst.nfc_win = window_id;
+            if (!jni.callStaticVoid(g.env, "startNfc", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &args)) {
+                return error.NfcUnavailable;
+            }
+            alog("[android] nfc {s} id={s}", .{ mode, a.request_id });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        /// v0.11.0：Kotlin 扫码结果 → `mobileBarcode` 事件（只发发起窗口）
+        fn barcodeResultImpl(json: []const u8) void {
+            alog("[android] barcode result {s}", .{json});
+            emitEventTo(inst.barcode_win, "mobileBarcode", json);
+        }
+
+        /// v0.11.0：Kotlin NFC 结果 → `mobileNfc` 事件
+        fn nfcResultImpl(json: []const u8) void {
+            alog("[android] nfc result {s}", .{json});
+            emitEventTo(inst.nfc_win, "mobileNfc", json);
         }
 
         fn permissionStatus(alloc: std.mem.Allocator, kind: []const u8) ![]u8 {
@@ -1785,6 +1869,9 @@ const probe_js =
     \\  try { hapticOk = (await window.zilt.mobile.haptic("medium")).ok === true; } catch (e) {}
     \\  try { await window.zilt.notification.show({ title: "Zilt Android", body: "hello" }); notifOk = true; } catch (e) {}
     \\  // v0.10.6：移动 JS 插件宿主探测（window.zilt.mobilePlugins 是否注入 + 实际调用一次）
+    \\  // v0.11.0：条码扫描 API（只验注入；真开相机会挡住后续断言）
+    \\  const barcodeApiOk = !!(window.zilt.mobile && window.zilt.mobile.barcode
+    \\    && typeof window.zilt.mobile.barcode.scan === "function");
     \\  let pluginCount = -1, pluginNames = null, pluginInvoke = null, pluginErr = null;
     \\  let pluginCatErr = null, pluginCatLen = -1;
     \\  try {
@@ -1853,6 +1940,7 @@ const probe_js =
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,
+    \\             barcodeApiOk: barcodeApiOk,
     \\             pluginInvoke: pluginInvoke, pluginErr: pluginErr,
     \\             pluginCatErr: pluginCatErr, pluginCatLen: pluginCatLen}});
     \\})();

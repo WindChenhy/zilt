@@ -1703,6 +1703,69 @@ const runtime_js_head =
     \\        }),
     \\      },
     \\    },
+    \\    // v0.11.0：条码/二维码扫描（相机；两端统一 modal 扫码页 → `mobileBarcode` 事件）
+    \\    //   scan({formats}) → {ok,requestId,value,format} / {ok:false,cancelled:true} / {ok:false,error}
+    \\    barcode: {
+    \\      scan: (opts) => new Promise((resolve) => {
+    \\        const o = opts ?? {};
+    \\        const requestId = 'bc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('mobileBarcode', (p) => {
+    \\          if (!p || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.mobile', {
+    \\          action: 'barcode', request_id: requestId,
+    \\          formats_json: JSON.stringify(Array.isArray(o.formats) ? o.formats : []),
+    \\        }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
+    \\      }),
+    \\    },
+    \\    // v0.11.0：NFC NDEF 读写（需硬件；模拟器/无 NFC 设备返回 NfcUnavailable）
+    \\    //   read() → {ok,requestId,records:[{tnf,type,id,payload}]}
+    \\    //   write({records}) → {ok,requestId}
+    \\    nfc: {
+    \\      read: () => new Promise((resolve) => {
+    \\        const requestId = 'nfc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('mobileNfc', (p) => {
+    \\          if (!p || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.mobile', { action: 'nfcRead', request_id: requestId })
+    \\          .catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
+    \\      }),
+    \\      write: (opts) => new Promise((resolve) => {
+    \\        const o = opts ?? {};
+    \\        const requestId = 'nfc-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('mobileNfc', (p) => {
+    \\          if (!p || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.mobile', {
+    \\          action: 'nfcWrite', request_id: requestId,
+    \\          records_json: JSON.stringify(Array.isArray(o.records) ? o.records : []),
+    \\        }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
+    \\      }),
+    \\    },
     \\    // v0.10.7：原生插件（iOS/Android；注册表在原生侧）
     \\    nativePlugins: {
     \\      list: () => builtin('__zilt.nativePlugins', { action: 'list' }),

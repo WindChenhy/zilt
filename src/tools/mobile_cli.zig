@@ -268,6 +268,8 @@ fn runInit(raw_args: []const []const u8) !u8 {
             "app/src/main/java/zilt/mobile/MainActivity.kt",
             "app/src/main/java/zilt/mobile/WindowActivity.kt",
             "app/src/main/java/zilt/mobile/StoreCrypto.kt",
+            // v0.11.0：条码扫描页（CameraX + ML Kit）
+            "app/src/main/java/zilt/mobile/BarcodeActivity.kt",
             "app/src/main/res/drawable/ic_launcher.xml",
             "app/src/main/res/values/strings.xml",
             "app/src/main/res/values/styles.xml",

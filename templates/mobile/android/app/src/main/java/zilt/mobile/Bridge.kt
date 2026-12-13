@@ -92,6 +92,13 @@ object Bridge {
     @JvmStatic
     external fun nativeOnBiometricResult(json: String)
 
+    // v0.11.0：条码扫描 / NFC 结果（Kotlin → Zig → mobileBarcode / mobileNfc 事件）
+    @JvmStatic
+    external fun nativeOnBarcodeResult(json: String)
+
+    @JvmStatic
+    external fun nativeOnNfcResult(json: String)
+
     // v0.10.7：原生插件结果（Kotlin 插件 → Zig → nativePluginResult 事件）
     @JvmStatic
     external fun nativeOnNativePluginResult(requestId: String, ok: Boolean, json: String)
@@ -164,6 +171,18 @@ object Bridge {
     @JvmStatic
     fun haptic(style: String) {
         activity?.haptic(style)
+    }
+
+    /// v0.11.0：打开扫码页（CameraX + ML Kit）
+    @JvmStatic
+    fun presentBarcode(requestId: String, formatsJson: String) {
+        activity?.presentBarcode(requestId, formatsJson)
+    }
+
+    /// v0.11.0：NFC NDEF 读写（前台 reader mode）
+    @JvmStatic
+    fun startNfc(requestId: String, mode: String, recordsJson: String) {
+        activity?.startNfc(requestId, mode, recordsJson)
     }
 
     @JvmStatic

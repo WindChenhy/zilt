@@ -18,6 +18,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.nfc.NdefMessage
+import android.nfc.NdefRecord
+import android.nfc.NfcAdapter
+import android.nfc.tech.Ndef
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -124,6 +128,33 @@ open class MainActivity : FragmentActivity() {
     ) { result ->
         finishPickFolder(result.resultCode, result.data?.data)
     }
+    // v0.11.0：条码扫描页结果（相机是独立 Activity，扫码页只回 value/format 或 error）
+    private var barcodeRequestId: String? = null
+    private val scanBarcode = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val rid = barcodeRequestId ?: ""
+        barcodeRequestId = null
+        val data = result.data
+        val json = if (result.resultCode == RESULT_OK && data != null) {
+            JSONObject()
+                .put("requestId", rid)
+                .put("ok", true)
+                .put("value", data.getStringExtra("value") ?: "")
+                .put("format", data.getStringExtra("format") ?: "")
+                .toString()
+        } else {
+            val err = data?.getStringExtra("error")
+            JSONObject()
+                .put("requestId", rid)
+                .put("ok", false)
+                .put("cancelled", err == null)
+                .apply { if (err != null) put("error", err) }
+                .toString()
+        }
+        Bridge.nativeOnBarcodeResult(json)
+    }
+
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -466,6 +497,103 @@ open class MainActivity : FragmentActivity() {
     // v0.10.9：pick / save / pickFolder 共用 pendingPickId 单飞；第二个请求
     //           立即以 pickError(...,"PickInProgress") 结束，不会覆盖在途结果。
     // ------------------------------------------------------------------
+    /// v0.11.0：打开扫码页（CameraX + ML Kit）。结果经 nativeOnBarcodeResult 回 Zig。
+    fun presentBarcode(requestId: String, formatsJson: String) {
+        barcodeRequestId = requestId
+        val formats = try {
+            val arr = JSONArray(formatsJson.ifEmpty { "[]" })
+            Array(arr.length()) { arr.optString(it, "") }
+        } catch (_: Exception) {
+            emptyArray<String>()
+        }
+        val i = Intent(this, BarcodeActivity::class.java)
+            .putExtra("requestId", requestId)
+            .putExtra("formats", formats)
+        scanBarcode.launch(i)
+    }
+
+    // v0.11.0：NFC NDEF 读写（前台 reader mode）
+    private var nfcRequestId: String? = null
+    private var nfcWriteJson: String? = null
+    private var nfcAdapter: NfcAdapter? = null
+    private var nfcMode: String = "read"
+
+    fun startNfc(requestId: String, mode: String, recordsJson: String) {
+        val adapter = NfcAdapter.getDefaultAdapter(this)
+        if (adapter == null) {
+            Bridge.nativeOnNfcResult("{\"requestId\":\"$requestId\",\"ok\":false,\"error\":\"NfcUnavailable\"}")
+            return
+        }
+        if (!adapter.isEnabled) {
+            Bridge.nativeOnNfcResult("{\"requestId\":\"$requestId\",\"ok\":false,\"error\":\"NfcDisabled\"}")
+            return
+        }
+        nfcAdapter = adapter
+        nfcRequestId = requestId
+        nfcMode = mode
+        nfcWriteJson = recordsJson
+        val flags = NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
+            NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V
+        adapter.enableReaderMode(this, { tag -> onNfcTag(tag) }, flags, null)
+    }
+
+    private fun onNfcTag(tag: android.nfc.Tag) {
+        val rid = nfcRequestId ?: return
+        val mode = nfcMode
+        val writeJson = nfcWriteJson
+        nfcRequestId = null
+        nfcWriteJson = null
+        var payload: String
+        try {
+            val ndef = Ndef.get(tag)
+            if (mode == "write") {
+                val msg = buildNdefMessage(writeJson ?: "[]")
+                if (ndef == null) throw IllegalStateException("NfcNotNdef")
+                ndef.connect()
+                try { ndef.writeNdefMessage(msg) } finally { ndef.close() }
+                payload = JSONObject().put("requestId", rid).put("ok", true).toString()
+            } else {
+                if (ndef == null) throw IllegalStateException("NfcNotNdef")
+                ndef.connect()
+                val msg = try { ndef.ndefMessage } finally { ndef.close() }
+                val records = JSONArray()
+                msg?.records?.forEach { r ->
+                    records.put(JSONObject()
+                        .put("tnf", r.tnf)
+                        .put("type", String(r.type ?: ByteArray(0)))
+                        .put("id", String(r.id ?: ByteArray(0)))
+                        .put("payload", String(r.payload ?: ByteArray(0))))
+                }
+                payload = JSONObject()
+                    .put("requestId", rid).put("ok", true).put("records", records).toString()
+            }
+        } catch (e: Exception) {
+            payload = JSONObject()
+                .put("requestId", rid).put("ok", false)
+                .put("error", e.message ?: "NfcFailed").toString()
+        }
+        runOnUiThread {
+            nfcAdapter?.disableReaderMode(this)
+            Bridge.nativeOnNfcResult(payload)
+        }
+    }
+
+    private fun buildNdefMessage(recordsJson: String): NdefMessage {
+        val arr = JSONArray(recordsJson.ifEmpty { "[]" })
+        val records = ArrayList<NdefRecord>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val text = o.optString("text", "")
+            val uri = o.optString("uri", "")
+            when {
+                uri.isNotEmpty() -> records.add(NdefRecord.createUri(uri))
+                else -> records.add(NdefRecord.createTextRecord("en", text))
+            }
+        }
+        if (records.isEmpty()) throw IllegalArgumentException("EmptyNfcRecords")
+        return NdefMessage(records.toTypedArray())
+    }
+
     fun presentPicker(requestId: String, kind: String, multiple: Boolean) {
         runOnUiThread {
             if (!beginPick(requestId)) return@runOnUiThread

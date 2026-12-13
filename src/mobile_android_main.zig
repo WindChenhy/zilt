@@ -110,6 +110,30 @@ pub export fn Java_zilt_mobile_Bridge_nativeOnBiometricResult(
     zilt.mobile_android.onBiometricResult(text);
 }
 
+/// v0.11.0：扫码结果（Kotlin BarcodeActivity → Zig → `mobileBarcode` 事件）
+pub export fn Java_zilt_mobile_Bridge_nativeOnBarcodeResult(
+    env: ?*jni.Env,
+    _: ?*anyopaque,
+    json: jni.jstring,
+) callconv(.c) void {
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onBarcodeResult(text);
+}
+
+/// v0.11.0：NFC 结果（Kotlin reader mode 回调 → Zig → `mobileNfc` 事件）
+pub export fn Java_zilt_mobile_Bridge_nativeOnNfcResult(
+    env: ?*jni.Env,
+    _: ?*anyopaque,
+    json: jni.jstring,
+) callconv(.c) void {
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onNfcResult(text);
+}
+
 pub export fn Java_zilt_mobile_Bridge_nativeOnNativePluginResult(
     env: ?*jni.Env,
     clazz: jni.jclass,

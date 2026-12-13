@@ -85,8 +85,8 @@ zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / �
 | Windows | 10 / 11 | WebView2（四供应模式：download / embed / offline / skip） | 63 |
 | Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 54 |
 | macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 41 |
-| iOS / iPadOS | 15.0+ | WKWebView | 23 |
-| Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 23 |
+| iOS / iPadOS | 15.0+ | WKWebView | 24 |
+| Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 24 |
 
 ## 已实现能力
 
@@ -108,9 +108,9 @@ IPC + 事件、capability ACL、受限 fs、`store`（可加密）、`http`、`s
 托盘 / 菜单 / 通知 / 剪贴板 / 拖放 / 对话框、深链 / 单实例（HMAC 密封）/ 全局快捷键 / shell / sysinfo / 主题、
 headless / MCP / server、更新器、打包。
 
-**移动端（两端对等 23 项）**：窗口 + **多窗口**（Android 多 Activity；iOS UIScene——iPad 可开第二窗口，iPhone 系统只允许单 scene）、资产服务、IPC / 事件、
+**移动端（两端对等 24 项）**：窗口 + **多窗口**（Android 多 Activity；iOS UIScene——iPad 可开第二窗口，iPhone 系统只允许单 scene）、资产服务、IPC / 事件、
 capability ACL、受限 fs（仅 app 私有目录）、`store`（Keychain / Keystore）、`http`、通知 / 剪贴板 / 深链 / sysinfo、
-`share` / `haptics` / `safe_area` / `orientation` / `mobile_lifecycle` / `picker` / `mobile_plugins` /
+`barcode`（无相机/未授权返回错误）/ `share` / `haptics` / `safe_area` / `orientation` / `mobile_lifecycle` / `picker` / `mobile_plugins` /
 `geolocation` / `biometrics` / `native_plugins`。
 
 **相对 Tauri 2 / Wails 3 的不同**（完整差距登记见 [`docs/COMPARISON_TAURI2_WAILS3.md`](docs/COMPARISON_TAURI2_WAILS3.md)，
