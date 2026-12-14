@@ -60,6 +60,7 @@ pub fn mainCmd(args: []const []const u8, env: *const std.process.Environ.Map) !u
     if (std.mem.eql(u8, sub, "init")) return runInit(args[1..]);
     if (std.mem.eql(u8, sub, "doctor")) return runDoctor(args[1..]);
     if (std.mem.eql(u8, sub, "build")) return runBuild(args[1..]);
+    if (std.mem.eql(u8, sub, "run")) return @import("mobile_run.zig").run(args[1..], env);
     if (std.mem.eql(u8, sub, "help") or std.mem.eql(u8, sub, "--help") or std.mem.eql(u8, sub, "-h")) {
         printHelp();
         return 0;
@@ -76,12 +77,14 @@ fn printHelp() void {
         \\用法:
         \\  zilt mobile init --platform ios|android [-d 目录] [-n 应用名] [--force]
         \\  zilt mobile build --platform ios|android [--release] [--arch arm64|x86_64]
+        \\  zilt mobile run   --platform android|ios [--device <id>] [--dev-url <url>] [--no-build] [--dry-run]
         \\  zilt mobile doctor [--platform ios|android]
         \\
         \\说明:
         \\  init   iOS：生成 ios/ 壳工程（Info.plist / main.m / build.sh / project.yml）
         \\         Android：生成 android/ Gradle 工程（MainActivity / Bridge / WebViewAssetLoader）
         \\  build  iOS：包一层 ios/build.sh；Android：debug=assembleDebug，release=bundleRelease(AAB)
+        \\  run    构建 → 安装 → 启动 → 日志流；--dev-url 注入壳工程（热重载）
         \\  doctor iOS 需 macOS + Xcode；Android 需 SDK + NDK r27 + JDK 17
         \\
     , .{});
@@ -264,6 +267,8 @@ fn runInit(raw_args: []const []const u8) !u8 {
             "app/build.gradle.kts",
             "app/proguard-rules.pro",
             "app/src/main/AndroidManifest.xml",
+            // v0.11.2：debug 变体清单（放开明文 HTTP，供 mobile run dev server 用）
+            "app/src/debug/AndroidManifest.xml",
             "app/src/main/java/zilt/mobile/Bridge.kt",
             "app/src/main/java/zilt/mobile/MainActivity.kt",
             "app/src/main/java/zilt/mobile/WindowActivity.kt",

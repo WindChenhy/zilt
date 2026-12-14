@@ -816,6 +816,30 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 `ios/build.sh` 直接 `clang` 链接 `libzilt.a`，不依赖 `.xcodeproj`；需要 Xcode 调试器时用 `project.yml`（xcodegen）。
 `zilt mobile init` **不覆盖已有文件**，重复执行只补缺失项——改了模板要先删生成目录再 init 才会同步。
 
+#### 6.2.1 开发回路（v0.11.2）
+
+```bash
+zilt mobile run -p android --dev-url http://127.0.0.1:5173
+zilt mobile run -p ios     --dev-url http://<mac>.local:5173
+```
+
+| 步骤 | Android | iOS |
+|---|---|---|
+| 构建 | `gradlew assembleDebug` | `ios/build.sh simulator`（真机需 `--release` + 自行签名） |
+| 设备 | `adb devices` 第一台 `device`（或 `--device <serial>`） | `simctl list` 第一台 iPhone（或 `--device <udid>`） |
+| 转发 | `adb reverse tcp:<port>` → 设备侧统一 `127.0.0.1` | 不需要（走 `.local` 局域网） |
+| 安装 | `adb install -r` | `simctl install` / `devicectl install` |
+| 启动 | `am start --es ziltUrl <dev-url>` | `simctl launch … -ZiltDevURL <url>` |
+| 日志 | `adb logcat -s Zilt:I` | `… --console` |
+
+要点：
+- **热重载由前端 dev server 负责**，框架只把 URL 交给 WebView（`startUrl` / `NSUserDefaults`）。
+- Android `app/src/debug/AndroidManifest.xml` 打开明文（release 仍 `usesCleartextTraffic="false"`）；
+  iOS `NSAllowsLocalNetworking` 只覆盖本地网络，不启用 `NSAllowsArbitraryLoads`。
+- iOS 真机安装要求**已签名产物**：`--release` 出来的 `.app` 未签名，需先用 Xcode/工作流签名，
+  再 `--no-build --device <udid>` 安装。
+- `--dry-run` 打印完整命令序列，CI 用它做契约断言（不碰设备）。
+
 ### 6.3 运行链路
 
 **iOS**：

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v0.11.2：debug 变体放开明文 HTTP。
+     用途：zilt mobile run 的 dev server（adb reverse 到 127.0.0.1）需要 http。
+     release 清单仍是 usesCleartextTraffic="false"，不受影响。
+     注意：XML 注释里不能出现双连字符（GP 里踩过一次，manifmerger 报 parsing error）。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:usesCleartextTraffic="true"
+        tools:replace="android:usesCleartextTraffic" />
+</manifest>

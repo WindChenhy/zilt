@@ -66,7 +66,7 @@
 | 系统能力 | share / haptics / picker / geolocation / biometrics（含设备密码回退）/ notification / clipboard / deeplink / sysinfo | 官方插件集另有 **barcode / NFC / upload / stronghold** 等；biometric 设备凭据 Zilt v0.10.9 已对齐 | 依赖 Go 包，移动面薄 | **落后（关键）** | 0.11.0 / 0.11.1 |
 | 原生插件窗口上下文 | 全局注册表，命令同步返回 JSON；未把调用方 `UIViewController` / `Activity` 传给插件 | 2.13 `run_mobile_plugin_with_webview`：按调用 webview 传 controller/activity，支持上下文 UI | — | **落后（小）** | 未排期 |
 | 远程推送 | 仅本地通知 | 需第三方/自接 APNs-FCM（亦无官方推送插件） | 同左 | 持平（都不内置） | 0.11.1（可选领先） |
-| 真机开发 | 模板 + CLI + 模拟器 CI | `tauri android dev` 直连真机（含权限申请、日志） | 实验性 | **落后** | 0.11.2 |
+| 真机开发 | `zilt mobile run`（构建/安装/启动/日志 + `--dev-url` 热重载，`--dry-run` 可测） | `tauri android dev` 直连真机（含权限申请、日志） | 实验性 | 基本对齐（iOS 真机安装仍需外部签名） | — |
 | 真机自动化 | 无（WebDriver 限桌面） | 移动端亦无官方 WebDriver | 无 | 持平 | 观察 |
 | 应用内更新 | 明确不做 | 移动端不支持（桌面才支持） | 移动端不支持 | 持平 | — |
 | iOS 场景激活 | `_initWithSession:role:`（私有桥接） | — | — | **合规风险（Zilt 独有）** | 0.10.11 |

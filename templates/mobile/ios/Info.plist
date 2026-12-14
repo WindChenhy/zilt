@@ -80,6 +80,13 @@
 	<!-- v0.10.3：文档/照片选择与相机/麦克风权限文案（权限探针会读取授权状态） -->
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>__APP_NAME__ 需要访问照片以选择图片。</string>
+	<!-- v0.11.2：`zilt mobile run --dev-url http://<host>.local:<port>` 需要明文访问
+	     本地网络。只放开 LocalNetworking，不放 NSAllowsArbitraryLoads。 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NFCReaderUsageDescription</key>
 	<string>用于读取与写入 NFC 标签（NDEF）。</string>
 	<key>NSCameraUsageDescription</key>

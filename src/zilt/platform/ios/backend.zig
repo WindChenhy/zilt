@@ -1129,7 +1129,10 @@ fn Backend(comptime config: Config) type {
             const win_url: ?[]const u8 = if (inst.rowForWindow(self_win)) |row| row.url else null;
             const url_str = if (win_url) |u|
                 std.fmt.allocPrint(inst.alloc, "{s}", .{u}) catch return
-            else
+            else if (devUrlOverride()) |u| blk: {
+                ilog("[ios] dev url {s}", .{u});
+                break :blk u;
+            } else
                 std.fmt.allocPrint(inst.alloc, "{s}://{s}{s}", .{ scheme, scheme_host, entry_path }) catch return;
             defer inst.alloc.free(url_str);
             const nsurl = msg1(Id, objc.cls("NSURL"), "URLWithString:", objc.nsString(url_str.ptr, url_str.len));
@@ -2202,6 +2205,21 @@ fn Backend(comptime config: Config) type {
             return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
                 std.json.fmt(a.request_id, .{}),
             });
+        }
+
+        /// v0.11.2：`-ZiltDevURL http://<host>.local:5173` 启动参数（NSUserDefaults 自动接管）。
+        /// 给 `.local` 主机名是为了 ATS 只需 `NSAllowsLocalNetworking`，不全局放开明文。
+        fn devUrlOverride() ?[]u8 {
+            const defaults = msg0(Id, objc.cls("NSUserDefaults"), "standardUserDefaults");
+            const v = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) ?Id)(
+                defaults, objc.sel("stringForKey:"), objc.nsStringZ("ZiltDevURL"),
+            ) orelse return null;
+            const out = nsToUtf8(inst.alloc, v) catch return null;
+            if (out.len == 0) {
+                inst.alloc.free(out);
+                return null;
+            }
+            return out;
         }
 
         fn onBarcodeViewDidLoad(self: Id, _: Sel) callconv(.c) void {

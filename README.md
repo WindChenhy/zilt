@@ -58,6 +58,18 @@ zig build test    # 单元测试（当前 622/627 通过，5 项按平台 skip�
 zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / 前端产物
 ```
 
+移动端真机 / 模拟器开发回路（v0.11.2）：
+
+```sh
+zilt mobile init --platform android -d . -n "My App"
+zilt mobile run -p android --dev-url http://127.0.0.1:5173   # adb reverse + 安装 + 启动 + 日志流
+zilt mobile run -p ios --dev-url http://$(scutil --get LocalHostName).local:5173
+zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
+```
+
+> 热重载交给前端 dev server（Vite 等）：壳工程只把 dev URL 交给 WebView。
+> Android 仅 debug 变体放开明文 HTTP；iOS 只开 `NSAllowsLocalNetworking`（`.local` 主机名）。
+
 ## 特性
 
 - **五平台一套代码**：Windows / Linux / macOS / iOS / Android，全部使用系统 WebView
