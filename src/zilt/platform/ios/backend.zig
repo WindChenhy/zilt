@@ -42,7 +42,7 @@ const scheme_host = "app";
 const entry_path = "/index.html";
 
 extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, delegate: ?Id) c_int;
-extern "c" fn dispatch_get_main_queue() ?*anyopaque;
+extern "c" fn dispatch_queue_create(label: [*:0]const u8, attr: ?*anyopaque) ?*anyopaque;
 extern "c" fn class_copyMethodList(cls: ?*anyopaque, out_count: *c_uint) ?[*]?*anyopaque;
 extern "c" fn method_getName(m: ?*anyopaque) ?*anyopaque;
 extern "c" fn sel_getName(s: ?*anyopaque) [*:0]const u8;
@@ -270,6 +270,9 @@ fn Backend(comptime config: Config) type {
         barcode_session: ?Id = null,
         barcode_request: ?[]u8 = null,
         barcode_win: u32 = 1,
+        barcode_value: ?[]u8 = null,
+        barcode_format: ?[]u8 = null,
+        barcode_queue: ?*anyopaque = null,
         /// 最近活跃窗口（多 scene 激活时作为 requestingScene）
         last_active_win: u32 = 1,
         /// v0.10.8：scene ↔ 窗口映射（iPad 可真多窗口；iPhone 同时只显示一个 scene）
@@ -347,6 +350,7 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "viewDidLayoutSubviews", .imp = imp(&onBarcodeLayout), .types = "v@:" },
                 .{ .name = "captureOutput:didOutputMetadataObjects:fromConnection:", .imp = imp(&onBarcodeOutput), .types = "v@:@@@" },
                 .{ .name = "cancelTapped", .imp = imp(&onBarcodeCancelTapped), .types = "v@:@" },
+                .{ .name = "ziltFinishOnMain", .imp = imp(&onBarcodeFinishOnMain), .types = "v@:" },
             });
             // v0.10.3：文档 / 照片选择（异步 delegate：didPick / cancel）
             _ = objc.defineSubclass("ZiltDocumentPickerDelegate", "NSObject", &.{"UIDocumentPickerDelegate"}, &.{
@@ -1958,7 +1962,7 @@ fn Backend(comptime config: Config) type {
 
         fn onBarcodeViewDidLoad(self: Id, _: Sel) callconv(.c) void {
             const view = msg0(Id, self, "view");
-            _ = msg1(void, view, "setBackgroundColor:", objc.allocInit(objc.cls("UIColor")));
+            _ = msg1(void, view, "setBackgroundColor:", msg0(Id, objc.cls("UIColor"), "blackColor"));
 
             const dev = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
                 objc.cls("AVCaptureDevice"), objc.sel("defaultDeviceWithMediaType:"), objc.nsStringZ("vide"),
@@ -1981,17 +1985,30 @@ fn Backend(comptime config: Config) type {
 
             const output = objc.allocInit(objc.cls("AVCaptureMetadataOutput"));
             _ = msg1(void, session, "addOutput:", output);
-            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
-                output, objc.sel("setMetadataObjectsDelegate:queue:"), self, dispatch_get_main_queue(),
+            // 委托队列必须是有效串行队列：`dispatch_get_main_queue` 是 libdispatch 的
+            // inline（链接期没有这个符号），所以自建一条串行队列，回调里再回主线程。
+            const q = dispatch_queue_create("app.zilt.barcode", null);
+            if (q) |queue| inst.barcode_queue = queue;
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?*anyopaque) callconv(.c) void)(
+                output, objc.sel("setMetadataObjectsDelegate:queue:"), self, inst.barcode_queue,
             );
-            // 常用码制：QR / EAN13 / EAN8 / Code128 / Code39 / PDF417
+            // 常用码制：QR / EAN13 / EAN8 / Code128 / Code39 / PDF417（只设设备支持的类型，
+            // 设不支持的类型会抛异常）
             const types = objc.allocInit(objc.cls("NSMutableArray"));
+            const available = msg0(Id, output, "availableMetadataObjectTypes");
             const names = [_][*:0]const u8{
                 "org.iso.QRCode", "org.gs1.EAN-13", "org.gs1.EAN-8",
                 "org.iso.Code128", "org.iso.Code39", "org.iso.PDF417",
             };
-            for (names) |n| _ = msg1(void, types, "addObject:", objc.nsStringZ(n));
-            _ = msg1(void, output, "setMetadataObjectTypes:", types);
+            for (names) |n| {
+                const ns = objc.nsStringZ(n);
+                if (msg1(bool, available, "containsObject:", ns)) {
+                    _ = msg1(void, types, "addObject:", ns);
+                }
+            }
+            if (msg0(c_ulong, types, "count") > 0) {
+                _ = msg1(void, output, "setMetadataObjectTypes:", types);
+            }
 
             // 预览层
             const layer = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
@@ -2006,7 +2023,7 @@ fn Backend(comptime config: Config) type {
 
             // 取消按钮（右下角，避免遮挡取景）
             const btn = objc.msgSend(*const fn (Id, Sel, c_long) callconv(.c) Id)(
-                objc.allocInit(objc.cls("UIButton")), objc.sel("buttonWithType:"), @as(c_long, 1),
+                objc.cls("UIButton"), objc.sel("buttonWithType:"), @as(c_long, 1),
             );
             _ = objc.msgSend(*const fn (Id, Sel, Id, c_ulong) callconv(.c) void)(
                 btn, objc.sel("setTitle:forState:"), objc.nsStringZ("取消"), @as(c_ulong, 0),
@@ -2050,11 +2067,30 @@ fn Backend(comptime config: Config) type {
             defer if (v.len > 0) inst.alloc.free(v);
             const t = if (kind) |id| nsToUtf8(inst.alloc, id) catch "" else "";
             defer if (t.len > 0) inst.alloc.free(t);
-            finishBarcodeOk(v, t);
+            // 先暂存（回调在自建串行队列上），回主线程再做 UI + 事件
+            if (inst.barcode_value) |old| inst.alloc.free(old);
+            inst.barcode_value = inst.alloc.dupe(u8, v) catch null;
+            if (inst.barcode_format) |old| inst.alloc.free(old);
+            inst.barcode_format = inst.alloc.dupe(u8, t) catch null;
+            const vc = inst.barcode_vc orelse return;
+            _ = objc.msgSend(*const fn (Id, Sel, Sel, Id, bool) callconv(.c) void)(
+                vc, objc.sel("performSelectorOnMainThread:withObject:waitUntilDone:"),
+                objc.sel("ziltFinishOnMain"), @as(Id, objc.nsStringZ("")), false,
+            );
         }
 
         fn onBarcodeCancelTapped(_: Id, _: Sel, _: Id) callconv(.c) void {
             finishBarcodeCancel();
+        }
+
+        fn onBarcodeFinishOnMain(_: Id, _: Sel) callconv(.c) void {
+            const v = inst.barcode_value orelse "";
+            const f = inst.barcode_format orelse "";
+            finishBarcodeOk(v, f);
+            if (inst.barcode_value) |old| inst.alloc.free(old);
+            inst.barcode_value = null;
+            if (inst.barcode_format) |old| inst.alloc.free(old);
+            inst.barcode_format = null;
         }
 
         fn finishBarcodeOk(value: []const u8, format: []const u8) void {

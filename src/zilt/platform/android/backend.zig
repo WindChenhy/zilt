@@ -826,6 +826,8 @@ fn Backend(comptime config: Config) type {
             alog("[android] bioWired={s} bioAvail={s}", .{
                 jsonField(payload, "bioWired"), jsonField(payload, "bioAvail"),
             });
+            // v0.11.0：条码 API 是否注入（真开相机会挡住后续断言，故只验存在）
+            alog("[android] barcode api={s}", .{jsonField(payload, "barcodeApiOk")});
             alog("[android] nativeOk={s} nativeList={s}", .{
                 jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
             });
