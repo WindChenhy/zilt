@@ -827,7 +827,9 @@ fn Backend(comptime config: Config) type {
                 jsonField(payload, "bioWired"), jsonField(payload, "bioAvail"),
             });
             // v0.11.0：条码 API 是否注入（真开相机会挡住后续断言，故只验存在）
-            alog("[android] barcode api={s}", .{jsonField(payload, "barcodeApiOk")});
+            alog("[android] barcode api={s} nfc api={s}", .{
+                jsonField(payload, "barcodeApiOk"), jsonField(payload, "nfcApiOk"),
+            });
             alog("[android] nativeOk={s} nativeList={s}", .{
                 jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
             });
@@ -1872,6 +1874,8 @@ const probe_js =
     \\  try { await window.zilt.notification.show({ title: "Zilt Android", body: "hello" }); notifOk = true; } catch (e) {}
     \\  // v0.10.6：移动 JS 插件宿主探测（window.zilt.mobilePlugins 是否注入 + 实际调用一次）
     \\  // v0.11.0：条码扫描 API（只验注入；真开相机会挡住后续断言）
+    \\  const nfcApiOk = !!(window.zilt.mobile && window.zilt.mobile.nfc
+    \\    && typeof window.zilt.mobile.nfc.read === "function");
     \\  const barcodeApiOk = !!(window.zilt.mobile && window.zilt.mobile.barcode
     \\    && typeof window.zilt.mobile.barcode.scan === "function");
     \\  let pluginCount = -1, pluginNames = null, pluginInvoke = null, pluginErr = null;
@@ -1942,7 +1946,7 @@ const probe_js =
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,
-    \\             barcodeApiOk: barcodeApiOk,
+    \\             barcodeApiOk: barcodeApiOk, nfcApiOk: nfcApiOk,
     \\             pluginInvoke: pluginInvoke, pluginErr: pluginErr,
     \\             pluginCatErr: pluginCatErr, pluginCatLen: pluginCatLen}});
     \\})();

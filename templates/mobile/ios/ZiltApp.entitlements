@@ -23,5 +23,12 @@
 		<!-- 与 Android App Links 的 `android:host` 保持同一域名 -->
 		<string>applinks:zilt.app</string>
 	</array>
+	<!-- v0.11.0：NFC NDEF 读 / 写。需要在 Apple Developer 后台为 App ID 勾选
+	     Near Field Communication Tag Reading 并重签描述文件，否则真机 begin 会失败。 -->
+	<key>com.apple.developer.nfc.readersession.formats</key>
+	<array>
+		<string>NDEF</string>
+		<string>TAG</string>
+	</array>
 </dict>
 </plist>

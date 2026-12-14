@@ -113,6 +113,16 @@ const probe_js =
     \\      barcodeProbe = r && r.ok ? "ok" : ("err:" + ((r && (r.error || (r.cancelled ? "cancelled" : "unknown"))) || "null"));
     \\    } catch (e) { barcodeProbe = "reject:" + String(e); }
     \\  }
+    \\  // v0.11.0：NFC NDEF API；模拟器无 NFC（readingAvailable=false）→ 期望 NfcUnavailable
+    \\  const nfcApiOk = !!(window.zilt.mobile && window.zilt.mobile.nfc
+    \\    && typeof window.zilt.mobile.nfc.read === "function");
+    \\  let nfcProbe = null;
+    \\  if (nfcApiOk) {
+    \\    try {
+    \\      const r = await window.zilt.mobile.nfc.read();
+    \\      nfcProbe = r && r.ok ? "ok" : ("err:" + ((r && (r.error || "unknown")) || "null"));
+    \\    } catch (e) { nfcProbe = "reject:" + String(e); }
+    \\  }
     \\  const pickerApiOk = typeof window.zilt.mobile.save === "function"
     \\    && typeof window.zilt.mobile.pickFolder === "function";
     \\  let nativeOk = false, nativeList = null, nativeErr = null;
@@ -192,6 +202,7 @@ const probe_js =
     \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList,
     \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields,
     \\             barcodeApiOk: barcodeApiOk, barcodeProbe: barcodeProbe,
+    \\             nfcApiOk: nfcApiOk, nfcProbe: nfcProbe,
     \\             pickerApiOk: pickerApiOk}});
     \\})();
 ;
@@ -273,6 +284,15 @@ fn Backend(comptime config: Config) type {
         barcode_value: ?[]u8 = null,
         barcode_format: ?[]u8 = null,
         barcode_queue: ?*anyopaque = null,
+        /// v0.11.0：NFC（NDEF 读 / 写）
+        nfc_session: ?Id = null,
+        nfc_delegate: ?Id = null,
+        nfc_request: ?[]u8 = null,
+        nfc_win: u32 = 1,
+        nfc_write: bool = false,
+        nfc_write_json: ?[]u8 = null,
+        nfc_stage: u8 = 0,
+        nfc_queue: ?*anyopaque = null,
         /// 最近活跃窗口（多 scene 激活时作为 requestingScene）
         last_active_win: u32 = 1,
         /// v0.10.8：scene ↔ 窗口映射（iPad 可真多窗口；iPhone 同时只显示一个 scene）
@@ -344,6 +364,13 @@ fn Backend(comptime config: Config) type {
             _ = objc.defineClass("ZiltNavigationDelegate", "WKNavigationDelegate", &.{
                 .{ .name = "webView:didFinishNavigation:", .imp = imp(&onNavigateFinish), .types = "v@:@@" },
             });
+            // v0.11.0：NFC NDEF 读 / 写（CoreNFC；无硬件/无 entitlement → 由调用方拿 NfcUnavailable）
+            _ = objc.defineSubclass("ZiltNfcDelegate", "NSObject", &.{"NFCNDEFReaderSessionDelegate"}, &.{
+                .{ .name = "readerSession:didDetectNDEFs:", .imp = imp(&onNfcDetected), .types = "v@:@@" },
+                .{ .name = "readerSession:didInvalidateWithError:", .imp = imp(&onNfcInvalidated), .types = "v@:@@" },
+                .{ .name = "readerSession:didDetectTags:", .imp = imp(&onNfcTags), .types = "v@:@@" },
+            });
+            nfc_block.isa = @ptrCast(&_NSConcreteGlobalBlock);
             // v0.11.0：扫码页（AVCaptureSession + AVCaptureMetadataOutput）
             _ = objc.defineSubclass("ZiltBarcodeVC", "UIViewController", &.{"AVCaptureMetadataOutputObjectsDelegate"}, &.{
                 .{ .name = "viewDidLoad", .imp = imp(&onBarcodeViewDidLoad), .types = "v@:" },
@@ -1482,6 +1509,9 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "barcodeApiOk"),
                             jsonField(ev.payload_json, "barcodeProbe"),
                         });
+                        ilog("[ios] nfc api={s} probe={s}", .{
+                            jsonField(ev.payload_json, "nfcApiOk"), jsonField(ev.payload_json, "nfcProbe"),
+                        });
                         ilog("[ios] sysinfo {s} {s}", .{
                             jsonField(ev.payload_json, "osName"),
                             jsonField(ev.payload_json, "osVersion"),
@@ -1674,6 +1704,9 @@ fn Backend(comptime config: Config) type {
             suggested_name: []const u8 = "",
             mime_type: []const u8 = "",
             allow_device_credential: bool = false,
+            /// v0.11.0：扫码格式 / NFC 待写记录（JSON 字符串，原生侧解析）
+            formats_json: []const u8 = "[]",
+            records_json: []const u8 = "[]",
         };
 
         fn mobileEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
@@ -1685,6 +1718,8 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
             // v0.11.0：条码扫描（结果经 mobileBarcode 事件回传）
             if (std.mem.eql(u8, action, "barcode")) return startBarcode(alloc, a, window_id);
+            if (std.mem.eql(u8, action, "nfcRead")) return startNfc(alloc, a, window_id, "read");
+            if (std.mem.eql(u8, action, "nfcWrite")) return startNfc(alloc, a, window_id, "write");
             if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a, window_id);
             if (std.mem.eql(u8, action, "save")) return presentSave(alloc, a, window_id);
             if (std.mem.eql(u8, action, "pickFolder")) return presentPickFolder(alloc, a, window_id);
@@ -1921,6 +1956,232 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
         // v0.10.3：文档/照片选择（UIDocumentPicker / UIImagePicker）
         // ------------------------------------------------------------------
+        // ------------------------------------------------------------------
+        // v0.11.0：NFC NDEF 读 / 写（CoreNFC → mobileNfc 事件）
+        // ------------------------------------------------------------------
+
+        const NfcBlock = extern struct {
+            isa: ?*anyopaque,
+            flags: c_int,
+            reserved: c_int,
+            invoke: *const fn (?*anyopaque, ?Id) callconv(.c) void,
+            descriptor: *const BlockDescriptor,
+        };
+        var nfc_block = NfcBlock{
+            .isa = null,
+            .flags = 1 << 28,
+            .reserved = 0,
+            .invoke = &onNfcBlock,
+            .descriptor = &block_descriptor,
+        };
+
+        fn startNfc(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32, mode: []const u8) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.nfc_session != null) return error.NfcInProgress;
+            const reading = objc.msgSend(*const fn (Id, Sel) callconv(.c) bool)(
+                objc.cls("NFCNDEFReaderSession"), objc.sel("readingAvailable"),
+            );
+            if (!reading) return error.NfcUnavailable;
+
+            inst.nfc_win = window_id;
+            inst.nfc_write = std.mem.eql(u8, mode, "write");
+            inst.nfc_stage = 0;
+            inst.nfc_request = try inst.alloc.dupe(u8, a.request_id);
+            if (inst.nfc_write) {
+                inst.nfc_write_json = try inst.alloc.dupe(u8, a.records_json);
+            }
+
+            const del = objc.allocInit(objc.cls("ZiltNfcDelegate"));
+            inst.nfc_delegate = del;
+            const queue = dispatch_queue_create("app.zilt.nfc", null);
+            if (queue) |q| inst.nfc_queue = q;
+            const session = objc.msgSend(*const fn (Id, Sel, Id, ?*anyopaque, bool) callconv(.c) Id)(
+                msg0(Id, objc.cls("NFCNDEFReaderSession"), "alloc"),
+                objc.sel("initWithDelegate:queue:invalidateAfterFirstRead:"),
+                del,
+                inst.nfc_queue,
+                !inst.nfc_write,
+            );
+            if (@intFromPtr(session) == 0) {
+                freeNfcState();
+                return error.NfcUnavailable;
+            }
+            inst.nfc_session = session;
+            _ = msg1(void, session, "setAlertMessage:", objc.nsStringZ(if (inst.nfc_write) "贴近 NFC 标签写入" else "扫描 NFC 标签"));
+            _ = msg0(void, session, "begin");
+            ilog("[ios] nfc begin mode={s} id={s}", .{ mode, a.request_id });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn onNfcDetected(_: Id, _: Sel, _: Id, messages: Id) callconv(.c) void {
+            const count: c_ulong = msg0(c_ulong, messages, "count");
+            if (count == 0) {
+                finishNfcErr("NfcEmptyMessage");
+                return;
+            }
+            const msg = msg1(Id, messages, "objectAtIndex:", @as(c_ulong, 0));
+            const records = nfcRecordsJson(inst.alloc, msg) catch {
+                finishNfcErr("NfcFailed");
+                return;
+            };
+            defer inst.alloc.free(records);
+            finishNfcOk(records);
+        }
+
+        fn onNfcInvalidated(_: Id, _: Sel, _: Id, err: Id) callconv(.c) void {
+            // 我们主动 invalidate（成功后）时 request 已清空，这里直接忽略
+            if (inst.nfc_request == null) return;
+            if (@intFromPtr(err) == 0) return;
+            const desc = msg0(?Id, err, "localizedDescription");
+            const d = if (desc) |id| (nsToUtf8(inst.alloc, id) catch "NfcFailed") else "NfcCancelled";
+            defer if (desc != null) inst.alloc.free(d);
+            // 用户取消：NFCReaderErrorSessionInvalidated / 200
+            finishNfcErr(d);
+        }
+
+        fn onNfcTags(_: Id, _: Sel, _: Id, tags: Id) callconv(.c) void {
+            if (inst.nfc_session == null) return;
+            const count: c_ulong = msg0(c_ulong, tags, "count");
+            if (count == 0) {
+                finishNfcErr("NfcNoTag");
+                return;
+            }
+            const tag = msg1(Id, tags, "objectAtIndex:", @as(c_ulong, 0));
+            inst.nfc_stage = 0;
+            const session = inst.nfc_session orelse return;
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                session, objc.sel("connectToTag:completionHandler:"), tag, @as(?Id, @ptrCast(&nfc_block)),
+            );
+        }
+
+        /// connectToTag / writeNDEF 的 completionHandler（全局 block，无捕获，状态走 inst）
+        fn onNfcBlock(_: ?*anyopaque, err: ?Id) callconv(.c) void {
+            if (inst.nfc_session == null) return;
+            const has_err = err != null and @intFromPtr(err.?) != 0;
+            if (inst.nfc_stage == 0) {
+                if (has_err) {
+                    finishNfcErr("NfcConnectFailed");
+                    return;
+                }
+                const payloads = buildNfcPayloads(inst.alloc, inst.nfc_write_json orelse "[]") catch {
+                    finishNfcErr("NfcInvalidRecords");
+                    return;
+                };
+                const msg = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
+                    objc.cls("NFCNDEFMessage"), objc.sel("ndefMessageWithPayloads:"), payloads,
+                );
+                inst.nfc_stage = 1;
+                _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
+                    inst.nfc_session.?, objc.sel("writeNDEF:completionHandler:"), msg, @as(?Id, @ptrCast(&nfc_block)),
+                );
+                return;
+            }
+            if (has_err) {
+                finishNfcErr("NfcWriteFailed");
+            } else {
+                finishNfcOk("[]");
+            }
+        }
+
+        fn nfcRecordsJson(alloc: std.mem.Allocator, msg: Id) ![]u8 {
+            const records = msg0(?Id, msg, "records") orelse return try alloc.dupe(u8, "[]");
+            const n: c_ulong = msg0(c_ulong, records, "count");
+            var out: std.ArrayListUnmanaged(u8) = .empty;
+            errdefer out.deinit(alloc);
+            try out.appendSlice(alloc, "[");
+            var i: c_ulong = 0;
+            while (i < n) : (i += 1) {
+                const r = msg1(Id, records, "objectAtIndex:", i);
+                const tnf: c_long = msg0(c_long, r, "typeNameFormat");
+                const t = dataToUtf8(alloc, msg0(?Id, r, "type")) catch "";
+                defer if (t.len > 0) alloc.free(t);
+                const idb = dataToUtf8(alloc, msg0(?Id, r, "identifier")) catch "";
+                defer if (idb.len > 0) alloc.free(idb);
+                const p = dataToUtf8(alloc, msg0(?Id, r, "payload")) catch "";
+                defer if (p.len > 0) alloc.free(p);
+                if (i != 0) try out.append(alloc, ',');
+                try out.appendSlice(alloc, try std.fmt.allocPrint(alloc,
+                    "{{\"tnf\":{d},\"type\":{f},\"id\":{f},\"payload\":{f}}}",
+                    .{ tnf, std.json.fmt(t, .{}), std.json.fmt(idb, .{}), std.json.fmt(p, .{}) }));
+            }
+            try out.appendSlice(alloc, "]");
+            return out.toOwnedSlice(alloc);
+        }
+
+        /// 用户传入 [{text} | {uri}] → NSArray<NFCNDEFPayload>
+        fn buildNfcPayloads(alloc: std.mem.Allocator, json: []const u8) !Id {
+            const Rec = struct { text: ?[]const u8 = null, uri: ?[]const u8 = null };
+            const parsed = std.json.parseFromSlice([]Rec, alloc, json, .{ .ignore_unknown_fields = true }) catch
+                return error.InvalidArgs;
+            defer parsed.deinit();
+            const arr = objc.allocInit(objc.cls("NSMutableArray"));
+            for (parsed.value) |rec| {
+                var payload: ?Id = null;
+                if (rec.uri) |u| {
+                    if (u.len > 0) payload = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) ?Id)(
+                        objc.cls("NFCNDEFPayload"), objc.sel("wellKnownTypeURIPayloadWithString:"), objc.nsString(u.ptr, u.len),
+                    );
+                } else if (rec.text) |t| {
+                    payload = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) ?Id)(
+                        objc.cls("NFCNDEFPayload"),
+                        objc.sel("wellKnownTypeTextPayloadWithString:locale:"),
+                        objc.nsString(t.ptr, t.len),
+                        @as(?Id, null),
+                    );
+                }
+                if (payload) |p| _ = msg1(void, arr, "addObject:", p);
+            }
+            return arr;
+        }
+
+        fn dataToUtf8(alloc: std.mem.Allocator, data: ?Id) ![]u8 {
+            const d = data orelse return alloc.dupe(u8, "");
+            const len: c_ulong = msg0(c_ulong, d, "length");
+            if (len == 0) return alloc.dupe(u8, "");
+            const bytes = msg0(?[*]const u8, d, "bytes") orelse return alloc.dupe(u8, "");
+            return alloc.dupe(u8, bytes[0..@intCast(len)]);
+        }
+
+        fn finishNfcOk(records_json: []const u8) void {
+            const rid = inst.nfc_request orelse return;
+            const payload = std.fmt.allocPrint(inst.alloc,
+                "{{\"requestId\":{f},\"ok\":true,\"records\":{s}}}",
+                .{ std.json.fmt(rid, .{}), records_json }) catch return;
+            defer inst.alloc.free(payload);
+            ilog("[ios] nfc ok records={s}", .{records_json});
+            emitEventTo(inst.nfc_win, "mobileNfc", payload);
+            invalidateNfcSession();
+            freeNfcState();
+        }
+
+        fn finishNfcErr(name: []const u8) void {
+            const rid = inst.nfc_request orelse return;
+            const payload = std.fmt.allocPrint(inst.alloc,
+                "{{\"requestId\":{f},\"ok\":false,\"error\":{f}}}",
+                .{ std.json.fmt(rid, .{}), std.json.fmt(name, .{}) }) catch return;
+            defer inst.alloc.free(payload);
+            ilog("[ios] nfc error {s}", .{name});
+            emitEventTo(inst.nfc_win, "mobileNfc", payload);
+            invalidateNfcSession();
+            freeNfcState();
+        }
+
+        fn invalidateNfcSession() void {
+            if (inst.nfc_session) |sess| _ = msg0(void, sess, "invalidate");
+        }
+
+        fn freeNfcState() void {
+            if (inst.nfc_request) |old| inst.alloc.free(old);
+            inst.nfc_request = null;
+            if (inst.nfc_write_json) |old| inst.alloc.free(old);
+            inst.nfc_write_json = null;
+            inst.nfc_session = null;
+            inst.nfc_delegate = null;
+            inst.nfc_stage = 0;
+        }
+
         // ------------------------------------------------------------------
         // v0.11.0：条码 / 二维码扫描（相机 → mobileBarcode 事件）
         // ------------------------------------------------------------------

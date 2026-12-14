@@ -122,6 +122,9 @@ pub const Capability = enum {
     /// v0.11.0：条码/二维码扫描（iOS AVCaptureMetadataOutput / Android CameraX + ML Kit；
     /// `mobile.barcode.scan()` → `mobileBarcode` 事件）
     barcode,
+    /// v0.11.0：NFC NDEF 读 / 写（iOS CoreNFC `NFCNDEFReaderSession` / Android `NfcAdapter`
+    /// reader mode；`mobile.nfc.read()/write()` → `mobileNfc` 事件；无硬件 → `NfcUnavailable`）
+    nfc,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
@@ -208,8 +211,9 @@ pub const ios_capabilities = [_]Capability{
     .biometrics,
     // v0.10.7：原生插件（C/Kotlin 注册表）
     .native_plugins,
-    // v0.11.0：条码扫描（AVCaptureMetadataOutput）
+    // v0.11.0：条码扫描（AVCaptureMetadataOutput）+ NFC NDEF（CoreNFC）
     .barcode,
+    .nfc,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -253,8 +257,9 @@ pub const android_capabilities = [_]Capability{
     .biometrics,
     // v0.10.7：原生插件（C/Kotlin 注册表）
     .native_plugins,
-    // v0.11.0：条码扫描（CameraX + ML Kit bundled）
+    // v0.11.0：条码扫描（CameraX + ML Kit bundled）+ NFC NDEF（NfcAdapter reader mode）
     .barcode,
+    .nfc,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -609,8 +614,9 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         .mobile,        .geolocation,   .biometrics,   .native_plugins,
         // v0.10.10：移动端多窗口（Android 多 Activity；iOS UIScene，iPad 才有多 scene）
         .multi_window,
-        // v0.11.0：条码扫描（两端对等：CameraX+ML Kit / AVCaptureMetadataOutput）
+        // v0.11.0：条码扫描（CameraX+ML Kit / AVCaptureMetadataOutput）与 NFC NDEF 读写
         .barcode,
+        .nfc,
     };
     // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`

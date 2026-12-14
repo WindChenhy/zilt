@@ -236,6 +236,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.mobile_plugins`（移动端） | **无进程隔离**（与页面同一 JS 上下文，不宣称沙箱）；只支持内置/预置插件，不支持运行时安装；entry 必须是自包含单文件（Blob URL 下相对 import 不可解析）；启动时全量载入内存，单插件源码 ≤512 KiB；插件能力 = `window.zilt.*` 面，无桌面那种反向 RPC 宿主代理 | 重计算/语言无关需求走后续 WASM 宿主评估（§6.9 方案 A） |
 | `.picker`（移动端） | v0.10.9：`pick`（document/image）+ `save`（保存文件）+ `pickFolder`（选择文件夹）；均异步、单飞（并发第二个 `PickInProgress`）。iOS 保存以源文件名为准；Android 使用 `suggestedName` | — |
 | `.barcode`（移动端） | 需相机权限：iOS 未决定时由 `AVCaptureSession` 触发系统弹窗，已拒绝返回 `BarcodePermissionDenied`；Android 进页面先申请，拒绝同码。模拟器无相机 → `BarcodeUnavailable`。Android 依赖 ML Kit bundled（APK 约 +3~4MB） | `mobile.pick` 选图后自行解码（应用层兜底） |
+| `.nfc`（移动端） | iOS 需 `com.apple.developer.nfc.readersession.formats` entitlement（模板已写，App ID 需在后台勾选 NFC Tag Reading 并重签描述文件）+ `NFCReaderUsageDescription`；模拟器 `readingAvailable=false` → `NfcUnavailable`。Android 依赖 `NfcAdapter`（无 NFC 设备同码），reader mode 仅前台有效 | 真机验证读 / 写 |
 | `.geolocation`（移动端） | 仅**前台单次**（`requestLocation`）；无后台/持续定位；权限拒绝返回 `PermissionDenied`，超时 15s；并发第二个返回 `LocationInProgress` | Android `requestPermission('location')`；iOS 首次调用弹系统授权 |
 | `.biometrics`（移动端） | v0.10.9：默认仅**生物特征**（iOS `deviceOwnerAuthenticationWithBiometrics`；Android `BIOMETRIC_WEAK`）；`authenticate(reason, {allowDeviceCredential:true})` 可回退到设备密码/图案；`available()` 同步返回 `{available,type,deviceCredential}`，`authenticate()` 异步；错误码透传（iOS LAError / Android BiometricPrompt code） | — |
 | `.native_plugins`（移动端） | 原生插件与应用同进程、同权限，**无沙箱**；插件必须在原生侧注册，命令同步返回 JSON；与 JS 插件宿主（`mobile_plugins`）是两套注册表 | iOS C ABI `zilt_native_plugin_register/resolve`；Android `Bridge.registerNativePlugin` |
@@ -769,6 +770,7 @@ bash scripts/macos/bundle-mas.sh
 | 受限 fs（app 私有目录） | ✅ | ✅ | 见 §6.5 |
 | HTTP | ✅ NSURLSession | ✅ OkHttp | 见 §6.6 |
 | 条码 / 二维码 | ✅ AVCaptureMetadataOutput | ✅ CameraX + ML Kit（bundled） | `mobile.barcode.scan()`；模拟器/无相机返回 `BarcodeUnavailable` |
+| NFC NDEF 读 / 写 | ✅ CoreNFC `NFCNDEFReaderSession` | ✅ `NfcAdapter` reader mode | `mobile.nfc.read()/write()`；无硬件返回 `NfcUnavailable`；iOS 需 NFC entitlement |
 | 多窗口 | ✅ UIScene（iPad 可开第二 scene；iPhone 单 scene，`create` 返回 `{id:null}`） | ✅ 多 Activity | 边界与私有桥接风险见 §2.8 / §9 |
 | 托盘 / 菜单 / 全局快捷键 | ❌ | ❌ | `NotSupported` |
 | 桌面式进程外插件 / headless / MCP / server | ❌ | ❌ | 无子进程/Node；WASM 插件候选 v0.11+；移动端 JS 插件宿主见 §6.9 |
