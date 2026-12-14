@@ -1702,7 +1702,6 @@ const runtime_js_head =
     \\          }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
     \\        }),
     \\      },
-    \\    },
     \\    // v0.11.0：条码/二维码扫描（相机；两端统一 modal 扫码页 → `mobileBarcode` 事件）
     \\    //   scan({formats}) → {ok,requestId,value,format} / {ok:false,cancelled:true} / {ok:false,error}
     \\    barcode: {
@@ -1765,6 +1764,7 @@ const runtime_js_head =
     \\          records_json: JSON.stringify(Array.isArray(o.records) ? o.records : []),
     \\        }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
     \\      }),
+    \\    },
     \\    },
     \\    // v0.10.7：原生插件（iOS/Android；注册表在原生侧）
     \\    nativePlugins: {
