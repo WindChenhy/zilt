@@ -345,6 +345,7 @@ fn runMcpStdio(
         .msg_allocator = alloc,
         .backend = @ptrCast(&dummy),
         .window_id = 0,
+        .commands_metadata_json = zilt.bindings.commandMetadataJson(config.commands, config.events),
         .emit_fn = headlessEmit,
         .plugin_fn = pluginRouteHeadless,
         .plugins_key_fn = pluginsApiHeadless,
@@ -481,6 +482,7 @@ fn handleIpcJson(
         .msg_allocator = alloc,
         .backend = @ptrCast(session),
         .window_id = session.window_id,
+        .commands_metadata_json = zilt.bindings.commandMetadataJson(config.commands, config.events),
         .emit_fn = sessionEmit,
         .quit_fn = headlessQuit,
         .system_fn = headlessSystem,
@@ -697,6 +699,7 @@ fn handleIpc(
         .msg_allocator = alloc, // 长生命周期：ctx 可能被应用捕获后跨线程 emit（消息由 emit 侧释放）
         .backend = @ptrCast(&dummy),
         .window_id = 0,
+        .commands_metadata_json = zilt.bindings.commandMetadataJson(config.commands, config.events),
         .emit_fn = headlessEmit,
         .plugin_fn = pluginRouteHeadless,
         .plugins_key_fn = pluginsApiHeadless,
@@ -749,6 +752,7 @@ fn handleMcp(
         .msg_allocator = alloc, // 长生命周期：ctx 可能被应用捕获后跨线程 emit（消息由 emit 侧释放）
         .backend = @ptrCast(&dummy),
         .window_id = 0,
+        .commands_metadata_json = zilt.bindings.commandMetadataJson(config.commands, config.events),
         .emit_fn = headlessEmit,
         .plugin_fn = pluginRouteHeadless,
         .plugins_key_fn = pluginsApiHeadless,

@@ -16,6 +16,7 @@ const std = @import("std");
 
 const ipc = @import("../../ipc.zig");
 const builtin_cmds = @import("../../builtin.zig");
+const bindings = @import("../../bindings.zig");
 const clipboard = @import("../../clipboard.zig");
 const notification = @import("../../notification.zig");
 const system_api = @import("../../system_api.zig");
@@ -677,6 +678,7 @@ fn Backend(comptime config: Config) type {
                 .msg_allocator = inst.alloc,
                 .backend = @ptrCast(&inst),
                 .window_id = window_id,
+                .commands_metadata_json = bindings.commandMetadataJson(config.commands, config.events),
                 .emit_fn = emitEntry,
                 .quit_fn = quitEntry,
                 .clipboard_read_data_fn = clipReadData,

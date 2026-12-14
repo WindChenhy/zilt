@@ -755,7 +755,7 @@ bash scripts/macos/bundle-mas.sh
 
 ## 6. 移动端（iOS / Android）
 
-> 状态：iOS 0.9.0–0.10.8、Android 0.10.0–0.10.8 全部交付；两端能力矩阵对齐（各 22 项）。
+> 状态：iOS / Android 两端能力矩阵对齐（各 25 项）；0.11.0 条码 / NFC 与 0.11.2 真机开发回路已落地。
 
 ### 6.1 边界（先看这里）
 
@@ -1357,7 +1357,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | [`docs/PLUGIN_API.md`](PLUGIN_API.md) | 插件 API 精确参考（manifest v2、反向 RPC、权限矩阵、registry v2） | **生成物**：`zig build gen-plugin-api`；`zig build check-plugin-api` 校验，勿手改 |
 | [`docs/WML.md`](WML.md) | 声明式 HTML 绑定（`data-zilt-event/window/target-window/openurl/confirm`）语法规格 | 手写；代码注释引用 |
 | [`docs/ROADMAP.md`](ROADMAP.md) | 版本规划：v0.10.x 收口项与 v0.11.x 能力切片（含验收口径） | 手写；与差距清单双向映射 |
-| [`docs/COMPARISON_TAURI2_WAILS3.md`](COMPARISON_TAURI2_WAILS3.md) | 与 Tauri 2.13 / Wails 3.0 的差距登记（判定 + 落地版本 + 来源） | 手写；对方每个 minor 复核一次 |
+| [`docs/COMPARISON_TAURI2_WAILS3.md`](COMPARISON_TAURI2_WAILS3.md) | 与 Tauri 2.13 / Wails 3.1 的差距登记（判定 + 落地版本 + 来源） | 手写；对方每个 minor 复核一次 |
 | [`LICENSE`](../LICENSE) | MIT 许可（Copyright (c) 2026 WindChenhy） | 不动 |
 
 历史规划、逐切片验收与实施状态不再单独维护——需要追溯时查 git 历史与对应 tag。

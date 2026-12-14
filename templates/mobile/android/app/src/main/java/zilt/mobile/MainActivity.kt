@@ -80,6 +80,9 @@ open class MainActivity : FragmentActivity() {
     }
 
     private lateinit var webView: WebView
+    // v0.11.5：预测性返回——仅在有 Web 历史时启用返回回调，首屏交系统处理
+    // （Android 13+ 手势预测动画；Android 15 / targetSdk 35 默认启用）。
+    private var backCallback: OnBackPressedCallback? = null
     private var windowId: Int = 1
     private lateinit var assetLoader: WebViewAssetLoader
     @Volatile
@@ -171,6 +174,10 @@ open class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun syncBackCallback() {
+        backCallback?.isEnabled = webView.canGoBack()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -239,8 +246,13 @@ open class MainActivity : FragmentActivity() {
                 return true
             }
 
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                syncBackCallback()
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 Log.i(TAG, "[android] page finished $url")
+                syncBackCallback()
                 Bridge.nativeOnPageFinished(windowId)
             }
 
@@ -298,16 +310,20 @@ open class MainActivity : FragmentActivity() {
             insets
         }
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+        // v0.11.5：回调默认关闭（首屏无历史 → 系统接管返回并播放预测性返回动画）；
+        // 导航产生历史后由 doUpdateVisitedHistory / onPageFinished 启用。
+        backCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
                 if (webView.canGoBack()) {
                     webView.goBack()
+                    syncBackCallback()
                 } else {
                     Bridge.nativeOnBack()
                     finish()
                 }
             }
-        })
+        }
+        backCallback?.let { onBackPressedDispatcher.addCallback(this, it) }
 
         // 原生库启动：返回 document-start 脚本（transport shim + runtime_js）
         bootJs = Bridge.nativeStart(

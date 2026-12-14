@@ -28,7 +28,7 @@
 | **0.11.2** | ✅ 已落地（Android run 49305490973 / iOS run 49298219448） | 真机开发回路 | `zilt mobile run`：构建 → 设备发现 → 安装 → 启动 → 日志流；`--dev-url` 注入壳工程（Android `adb reverse` + `ziltUrl`，iOS `-ZiltDevURL` + `.local`）；`--no-build` / `--dry-run` | CI 用 `--dry-run` 断言命令序列；真机安装/热重载手测 |
 | **0.11.3** | 待发（P1） | 强制隔离 | Isolation Pattern 等价物：危险能力放独立 WebView / 独立进程；插件宿主从「协作式」升级为「强制」 | 负向测试：越权 syscall、未授权 fs 必须被阻断；`sandboxMode` 报告与实际一致 |
 | **0.11.4** | 待发（P1） | 多 webview 细粒度 | `on_new_window` 策略钩子、`reparent`、per-webview 快捷键 / UA、CDP 会话隔离 | 子 webview 生命周期与事件路由测试；`window.open` 可被策略拦截 |
-| **0.11.5** | 待发（P2） | 命令内省与检查器 | `__zilt.commands.metadata` 运行时内省；`zilt shot` 命令行截图；DevTools 元素检查器 | CLI 截图产物进 CI artifact；内省结果与 codegen 一致 |
+| **0.11.5** | 部分落地（P2） | 命令内省与检查器 | `__zilt.commands.metadata` 运行时内省（✅ 已落地，单测含 codegen 同源断言）；`zilt shot` 命令行截图；DevTools 元素检查器 | CLI 截图产物进 CI artifact；内省结果与 codegen 一致 |
 | **0.11.6** | 待发（P1） | 1.0 治理 | API 冻结、弃用策略（≥2 minor 窗口）、外部安全审计、CVE 流程 | 冻结清单 + 弃用矩阵；审计报告归档 |
 
 ## 依赖关系
@@ -60,8 +60,11 @@
 | 移动端无真机 dev 回路 | 0.11.2（已落地） |
 | 无强制隔离（Isolation Pattern） | 0.11.3 |
 | 多 webview 细粒度控制缺失 | 0.11.4 |
-| 无命令元数据内省 / 可视化检查器 | 0.11.5 |
+| 无命令元数据内省 / 可视化检查器 | 0.11.5（运行时内省已落地；shot / 检查器待做） |
 | 1.0 治理未开始 | 0.11.6 |
 | iOS 私有桥接初始化器（上架风险） | 0.10.11 |
 | 文档与清单漂移 | 0.10.10 / 0.10.13 |
-| 文件关联（macOS/Linux）、Android 预测性返回、移动原生插件窗口上下文、macOS WebView 面、跨平台二进制 IPC | 未排期（0.11.x 收尾前评估） |
+| Android 预测性返回 | 0.11.5（已落地） |
+| 文件关联（桌面 macOS/Linux）、移动原生插件窗口上下文、macOS / 移动端 WebView profile 面、跨平台二进制 IPC | 未排期（0.11.x 收尾前评估） |
+| macOS 更新器补齐（差分 / auto_restart；健康确认 0.11.5 已落地） | 未排期（0.11.x 收尾前评估） |
+| SQL 引擎广度（MySQL/PostgreSQL）、移动端 SQL / WebSocket、移动端消息对话框 | 未排期（0.11.x 收尾前评估） |

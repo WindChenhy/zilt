@@ -340,6 +340,14 @@ pub fn rollbackToBackup(alloc: std.mem.Allocator, exe_path: []const u8) bool {
     return std.c.rename(old_z.ptr, exe_z.ptr) == 0;
 }
 
+/// v0.11.5：macOS `.app` 束备份清理——备份是目录，POSIX `unlink` 不适用。
+/// 与 `cleanupOld` 同语义，在健康确认后调用。
+pub fn cleanupOldBundle(io: std.Io, alloc: std.mem.Allocator, bundle_path: []const u8) void {
+    const old_path = std.fmt.allocPrint(alloc, "{s}.zilt-old", .{bundle_path}) catch return;
+    defer alloc.free(old_path);
+    std.Io.Dir.cwd().deleteTree(io, old_path) catch {};
+}
+
 /// 启动后确认健康：清理上次更新留下的备份（`<exe>.zilt-old`）。
 /// 调用时机很关键——必须在新版本已经跑起来一段时间之后，否则会毁掉回滚凭据。
 pub fn cleanupOld(alloc: std.mem.Allocator, exe_path: []const u8) void {
@@ -911,6 +919,31 @@ test "v0.5.7: stageAppBundle 目录束原子替换 + 备份" {
     try testing.expectEqualStrings("OLD-BUNDLE", bak);
 
     try testing.expectError(error.FileNotFound, cwd.readFileAlloc(io, new ++ "/Contents/MacOS/exe", alloc, .limited(64)));
+}
+
+test "v0.11.5: cleanupOldBundle 删除 .app 备份目录" {
+    const alloc = testing.allocator;
+    var threaded: std.Io.Threaded = .init(alloc, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const cwd = std.Io.Dir.cwd();
+
+    const base = ".zilt-utest-cleanup-bundle";
+    cwd.deleteTree(io, base) catch {};
+    defer cwd.deleteTree(io, base) catch {};
+
+    const cur = base ++ "/Cur.app";
+    try cwd.createDirPath(io, cur ++ ".zilt-old/Contents/MacOS");
+    try cwd.writeFile(io, .{ .sub_path = cur ++ ".zilt-old/Contents/MacOS/exe", .data = "OLD" });
+    try cwd.createDirPath(io, cur ++ "/Contents/MacOS");
+    try cwd.writeFile(io, .{ .sub_path = cur ++ "/Contents/MacOS/exe", .data = "NEW" });
+
+    cleanupOldBundle(io, alloc, cur);
+
+    try testing.expectError(error.FileNotFound, cwd.readFileAlloc(io, cur ++ ".zilt-old/Contents/MacOS/exe", alloc, .limited(64)));
+    const got = try cwd.readFileAlloc(io, cur ++ "/Contents/MacOS/exe", alloc, .limited(64));
+    defer alloc.free(got);
+    try testing.expectEqualStrings("NEW", got);
 }
 
 test "v0.5.7: extractZipTree 整树解压（.app 形态）" {

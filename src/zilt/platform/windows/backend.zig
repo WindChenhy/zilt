@@ -63,6 +63,7 @@ const png_mod = @import("../../png.zig");
 const dpapi_mod = @import("dpapi.zig");
 const app_data = @import("app_data.zig");
 const builtin = @import("../../builtin.zig");
+const bindings_mod = @import("../../bindings.zig");
 const shared_webview = @import("../../webview.zig");
 const shared_clipboard = @import("../../clipboard.zig");
 const shared_drag = @import("../../drag_drop.zig");
@@ -2813,6 +2814,7 @@ fn Backend(comptime config: Config) type {
                 .allocator = self.allocator,
                 .msg_allocator = self.allocator,
                 .backend = self,
+                .commands_metadata_json = bindings_mod.commandMetadataJson(config.commands, config.events),
                 .emit_fn = emitFromThread,
                 .quit_fn = quitFromBackend,
             };
@@ -2825,6 +2827,7 @@ fn Backend(comptime config: Config) type {
                 .msg_allocator = self.allocator,
                 .backend = self,
                 .window_id = w.id,
+                .commands_metadata_json = bindings_mod.commandMetadataJson(config.commands, config.events),
                 .emit_fn = emitFromThread,
                 .quit_fn = quitFromBackend,
                 .notify_fn = notifyFromThread,

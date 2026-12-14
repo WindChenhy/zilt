@@ -353,6 +353,9 @@ pub const Context = struct {
     backend: *anyopaque,
     /// 当前上下文所属窗口 id（0 = 主窗口/应用级）
     window_id: u32 = 0,
+    /// v0.11.5：命令/事件内省元数据 JSON（`bindings.commandMetadataJson` 编译期生成，
+    /// 后端装填；builtin `__zilt.commands.metadata` 原样返回）。null = 不可用。
+    commands_metadata_json: ?[]const u8 = null,
     emit_fn: *const fn (backend: *anyopaque, window_id: u32, message_json: []const u8) void,
     quit_fn: *const fn (backend: *anyopaque, code: u8) void,
     /// 系统通知（由平台后端 marshal 到 UI 线程）。null = 未启用。
@@ -1422,6 +1425,10 @@ const runtime_js_head =
     \\    startDragging: () => builtin('__zilt.startDragging', {}),
     \\    // v0.6.2 WML：声明式 HTML 绑定（opt-in）
     \\    wml: wmlApi,
+    \\    // v0.11.5：运行时命令内省（与 TS codegen 同源）
+    \\    commands: {
+    \\      metadata: () => builtin('__zilt.commands.metadata', {}),
+    \\    },
     \\    // v0.1.11: window.zilt.window
     \\    window: {
     \\      create: (opts) => {
@@ -2402,6 +2409,11 @@ test "v0.3.10 C2: decodeIsolated 密封往返 + 明文伪造区分" {
     var d3 = try decodeIsolated(testing.allocator, raw, null);
     defer d3.deinit();
     try testing.expect(d3.msg == .ignore);
+}
+
+test "v0.11.5: runtime_js exposes commands.metadata" {
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "__zilt.commands.metadata") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "commands: {") != null);
 }
 
 test "v0.1.23: runtime_js 的版本号来自 version.zig（拼接无语法破坏）" {

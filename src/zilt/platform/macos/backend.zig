@@ -17,6 +17,7 @@ const asset_routes = @import("../../asset_routes.zig");
 const protocol = @import("../../protocol.zig");
 const inflate = @import("../../inflate.zig");
 const builtin_cmds = @import("../../builtin.zig");
+const bindings = @import("../../bindings.zig");
 const Config = @import("../../config.zig").Config;
 const config_mod = @import("../../config.zig");
 const objc = @import("objc.zig");
@@ -1701,11 +1702,37 @@ fn Backend(comptime config: Config) type {
                 log.print("[updater] not configured", .{});
                 return;
             };
+            self.armHealthConfirm();
             self.updater_env = self.buildUpdaterEnv(uc) catch |err| {
                 log.print("[updater] env build failed: {s}", .{@errorName(err)});
                 return;
             };
             log.print("[updater] ready (channel={s})", .{@tagName(self.updater_env.?.channel)});
+        }
+
+        /// v0.11.5：更新健康确认（对齐 Windows / Linux）——新版本跑满 10s 才清理
+        /// `.zilt-old` 备份（.app 为目录备份），避免刚启动就删掉回滚凭据。
+        fn armHealthConfirm(self: *Self) void {
+            const t = std.Thread.spawn(.{ .stack_size = 256 * 1024 }, healthConfirmThread, .{self}) catch |err| {
+                log.print("[updater] health timer spawn failed: {s}", .{@errorName(err)});
+                return;
+            };
+            t.detach();
+            log.print("[updater] health timer armed (10s)", .{});
+        }
+
+        fn healthConfirmThread(self: *Self) void {
+            var threaded: std.Io.Threaded = .init(self.alloc, .{});
+            defer threaded.deinit();
+            std.Io.sleep(threaded.io(), .fromMilliseconds(10_000), .awake) catch {};
+            const exe = self.currentExePath(self.alloc) catch return;
+            defer self.alloc.free(exe);
+            if (updater.appBundleRoot(exe)) |bundle| {
+                updater.cleanupOldBundle(threaded.io(), self.alloc, bundle);
+            } else {
+                updater.cleanupOld(self.alloc, exe);
+            }
+            log.print("[updater] health confirmed, backup cleaned", .{});
         }
 
         fn runUpdaterOp(self: *Self, op: system_api.UpdaterOp, alloc: std.mem.Allocator) !system_api.Result {
@@ -1751,7 +1778,7 @@ fn Backend(comptime config: Config) type {
         }
 
         /// 后台更新流：检查 → 下载验签 → staging（.app 束整树替换 / 裸二进制单文件）。
-        /// v0.5.7 仅全量下载（差分/补丁、auto_restart 见 ADR 诚实缺口）。
+        /// v0.5.7 仅全量下载；差分/补丁与 auto_restart 仍为缺口（健康确认 v0.11.5 已对齐）。
         fn updaterFlow(self: *Self) void {
             const uenv = self.updater_env orelse return;
             const ctx = self.context(self.alloc, 0);
@@ -2538,6 +2565,7 @@ fn Backend(comptime config: Config) type {
                 .msg_allocator = self.alloc,
                 .backend = @ptrCast(self),
                 .window_id = window_id,
+                .commands_metadata_json = bindings.commandMetadataJson(config.commands, config.events),
                 .emit_fn = emitEntry,
                 .quit_fn = quitEntry,
                 .window_fn = windowEntry,

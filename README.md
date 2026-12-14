@@ -83,7 +83,7 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
   流式 `httpChunk` 与 `httpUploadProgress` 事件逐字段同形
 - **进程外插件**：MCP stdio 行协议，语言无关；`zilt/fs` / `zilt/http` 宿主代理收口，沙箱三档，
   附带 lock / verify / registry v2 供应链校验
-- **更新器**：ed25519 清单验签 + 差分补丁 + 健康确认与回滚（桌面）
+- **更新器**：ed25519 清单验签 + 差分补丁 + 健康确认与回滚（Windows / Linux；macOS 当前仅全量 staging）
 - **一套打包链**：NSIS / MSI / MSIX / zip、deb / rpm / AppImage / AUR / Flatpak、
   `.app` / DMG / 公证 / Universal / MAS、APK / AAB
 - **绑定与声明式 API**：TS 绑定 codegen、WML 声明式 HTML 绑定（`data-zilt-event` 等）
@@ -102,7 +102,7 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 
 ## 已实现能力
 
-> 能力清单的唯一来源是 `src/zilt/platform/interface.zig`：**74 项 × 5 平台**，两个双向防漂移契约在
+> 能力清单的唯一来源是 `src/zilt/platform/interface.zig`：**76 项 × 5 平台**，两个双向防漂移契约在
 > `zig build test` 里强制——已实装必须在清单里（防漏登记），无实现证据不得登记（防虚报）。
 
 | 能力组 | 项数 | Win | Linux | macOS | iOS | Android |
@@ -113,7 +113,7 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 | 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 4/7 | 4/7 |
 | 系统集成 | 17 | 17/17 | 16/17 | 14/17 | 4/17 | 4/17 |
 | 运行 / 更新 / 分发 | 8 | 8/8 | 5/8 | 3/8 | 0/8 | 0/8 |
-| 移动专属 | 11 | 0/11 | 0/11 | 0/11 | 11/11 | 11/11 |
+| 移动专属 | 13 | 0/13 | 0/13 | 0/13 | 13/13 | 13/13 |
 
 **桌面共有面**：窗口 / 多窗口 / 窗口状态 / 透明 / 覆盖式标题栏 / 每窗 UA、`devtools`、下载、资产服务、
 IPC + 事件、capability ACL、受限 fs、`store`（可加密）、`http`、`sql`、
@@ -126,7 +126,7 @@ capability ACL、受限 fs（仅 app 私有目录）、`store`（Keychain / Keys
 `geolocation` / `biometrics` / `native_plugins`。
 
 **相对 Tauri 2 / Wails 3 的不同**（完整差距登记见 [`docs/COMPARISON_TAURI2_WAILS3.md`](docs/COMPARISON_TAURI2_WAILS3.md)，
-版本安排见 [`docs/ROADMAP.md`](docs/ROADMAP.md)）：差分更新 + 健康回滚；AppImage 自包含 WebKit；Wayland 全局快捷键双路
+版本安排见 [`docs/ROADMAP.md`](docs/ROADMAP.md)）：差分更新 + 健康回滚（Windows / Linux）；AppImage 自包含 WebKit；Wayland 全局快捷键双路
 （portal + X11）；窗口形状 mask / 子 WebView；MCP（resources / prompts / 工具级 ACL）；Windows `printToPdf`；
 WebView2 四供应模式；插件语言无关（进程外 MCP stdio，任意语言实现）。
 

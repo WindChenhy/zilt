@@ -79,6 +79,30 @@ pub fn generateTs(comptime Commands: type, comptime Events: type) []const u8 {
             \\  values: Record<string, unknown>;
             \\}
             \\
+            \\export interface ZiltCommandParamMeta {
+            \\  name: string;
+            \\  type: string;
+            \\  optional: boolean;
+            \\}
+            \\
+            \\export interface ZiltCommandMeta {
+            \\  name: string;
+            \\  argsType: string;
+            \\  result: string;
+            \\  error: string;
+            \\  params: ZiltCommandParamMeta[];
+            \\}
+            \\
+            \\export interface ZiltEventMeta {
+            \\  name: string;
+            \\  payload: string;
+            \\}
+            \\
+            \\export interface ZiltCommandMetadata {
+            \\  commands: ZiltCommandMeta[];
+            \\  events: ZiltEventMeta[];
+            \\}
+            \\
             \\export interface ZiltGlobal {
             \\  invoke<K extends keyof ZiltCommandMap>(method: K, args?: ZiltCommandMap[K]["args"]): Promise<ZiltCommandMap[K]["result"]>;
             \\  invoke(method: string, args?: unknown): Promise<unknown>;
@@ -87,6 +111,10 @@ pub fn generateTs(comptime Commands: type, comptime Events: type) []const u8 {
             \\  on<K extends keyof ZiltEventPayloads>(name: K, cb: (payload: ZiltEventPayloads[K]) => void): void;
             \\  on(name: string, cb: (payload: any) => void): void;
             \\  version: string;
+            \\  commands: {
+            \\    /** v0.11.5：运行时命令/事件元数据（与 TS codegen 同源） */
+            \\    metadata(): Promise<ZiltCommandMetadata>;
+            \\  };
             \\  wml: ZiltWmlApi;
             \\  plugins: {
             \\    status(): Promise<Array<Record<string, unknown>>>;
@@ -446,6 +474,116 @@ pub fn tsType(comptime T: type) []const u8 {
     };
 }
 // ---------------------------------------------------------------------------
+// v0.11.5：运行时命令内省（`__zilt.commands.metadata`）
+// ---------------------------------------------------------------------------
+
+fn jsonQuote(comptime s: []const u8) []const u8 {
+    return comptime blk: {
+        var buf: [s.len * 6 + 2]u8 = undefined;
+        var n: usize = 0;
+        buf[n] = '"';
+        n += 1;
+        const hex = "0123456789abcdef";
+        for (s) |c| {
+            switch (c) {
+                '"' => {
+                    buf[n] = '\\';
+                    buf[n + 1] = '"';
+                    n += 2;
+                },
+                '\\' => {
+                    buf[n] = '\\';
+                    buf[n + 1] = '\\';
+                    n += 2;
+                },
+                '\n' => {
+                    buf[n] = '\\';
+                    buf[n + 1] = 'n';
+                    n += 2;
+                },
+                '\r' => {
+                    buf[n] = '\\';
+                    buf[n + 1] = 'r';
+                    n += 2;
+                },
+                '\t' => {
+                    buf[n] = '\\';
+                    buf[n + 1] = 't';
+                    n += 2;
+                },
+                else => {
+                    if (c < 0x20) {
+                        buf[n] = '\\';
+                        buf[n + 1] = 'u';
+                        buf[n + 2] = '0';
+                        buf[n + 3] = '0';
+                        buf[n + 4] = hex[c >> 4];
+                        buf[n + 5] = hex[c & 0xf];
+                        n += 6;
+                    } else {
+                        buf[n] = c;
+                        n += 1;
+                    }
+                },
+            }
+        }
+        buf[n] = '"';
+        n += 1;
+        const frozen = buf[0..n].*;
+        break :blk &frozen;
+    };
+}
+
+/// 与 TS 绑定 codegen 同源的运行时元数据 JSON：命令/事件排序、args/result/error/payload
+/// 的 TS 类型串均复用 `sortedCommandMetas` / `sortedEventMetas` / `tsType` / `errorTs`，
+/// 保证 `window.zilt.commands.metadata()` 与生成的绑定一致。
+pub fn commandMetadataJson(comptime Commands: type, comptime Events: type) []const u8 {
+    return comptime blk: {
+        @setEvalBranchQuota(200000);
+        var out: []const u8 = "{\"commands\":[";
+        const cmds = sortedCommandMetas(Commands);
+        for (cmds, 0..) |m, i| {
+            if (i > 0) out = out ++ ",";
+            const args_t = if (m.args) |A| tsType(A) else "void";
+            const ret_t = if (m.result == void) "void" else tsType(m.result);
+            out = out ++ "{\"name\":" ++ jsonQuote(m.name) ++
+                ",\"argsType\":" ++ jsonQuote(args_t) ++
+                ",\"result\":" ++ jsonQuote(ret_t) ++
+                ",\"error\":" ++ jsonQuote(errorTs(m.error_type)) ++
+                ",\"params\":[";
+            if (m.args) |A| {
+                const ti = @typeInfo(A);
+                if (ti == .@"struct") {
+                    const st = ti.@"struct";
+                    if (!st.is_tuple) {
+                        const has_json_name = @hasDecl(A, "jsonName");
+                        for (st.field_names, st.field_types, st.field_attrs, 0..) |fname, ftype, fattr, fi| {
+                            if (fi > 0) out = out ++ ",";
+                            const is_opt = @typeInfo(ftype) == .optional;
+                            const has_default = fattr.defaultValue(ftype) != null;
+                            const base_t = if (is_opt) @typeInfo(ftype).optional.child else ftype;
+                            const pname = if (has_json_name) A.jsonName(fname) else fname;
+                            out = out ++ "{\"name\":" ++ jsonQuote(pname) ++
+                                ",\"type\":" ++ jsonQuote(tsType(base_t)) ++
+                                ",\"optional\":" ++ (if (is_opt or has_default) "true" else "false") ++ "}";
+                        }
+                    }
+                }
+            }
+            out = out ++ "]}";
+        }
+        out = out ++ "],\"events\":[";
+        const evs = sortedEventMetas(Events);
+        for (evs, 0..) |e, i| {
+            if (i > 0) out = out ++ ",";
+            out = out ++ "{\"name\":" ++ jsonQuote(e.name) ++
+                ",\"payload\":" ++ jsonQuote(if (e.payload) |P| tsType(P) else "null") ++ "}";
+        }
+        break :blk out ++ "]}";
+    };
+}
+
+// ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
 
@@ -504,6 +642,33 @@ test "v0.1.21: jsonName 映射 TS 属性名" {
     try testing.expectEqualStrings("{ userName: string; retryCount?: number }", comptime tsType(Renamed));
     // 没有 jsonName 的类型保持原字段名
     try testing.expectEqualStrings("{ user_name: string }", comptime tsType(struct { user_name: []const u8 }));
+}
+
+test "v0.11.5: commandMetadataJson 与 codegen 同源" {
+    const meta = comptime commandMetadataJson(SampleCommands, SampleEvents);
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, meta, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    const cmds = root.get("commands").?.array.items;
+    try testing.expectEqual(@as(usize, 3), cmds.len);
+    const greet = cmds[0].object;
+    try testing.expectEqualStrings("greet", greet.get("name").?.string);
+    try testing.expectEqualStrings("{ name: string }", greet.get("argsType").?.string);
+    try testing.expectEqualStrings("{ message: string; length: number }", greet.get("result").?.string);
+    try testing.expectEqualStrings("never", greet.get("error").?.string);
+    const params = greet.get("params").?.array.items;
+    try testing.expectEqual(@as(usize, 1), params.len);
+    try testing.expectEqualStrings("name", params[0].object.get("name").?.string);
+    try testing.expectEqualStrings("string", params[0].object.get("type").?.string);
+    try testing.expectEqual(false, params[0].object.get("optional").?.bool);
+    const ping = cmds[1].object;
+    try testing.expectEqualStrings("ping", ping.get("name").?.string);
+    try testing.expectEqualStrings("void", ping.get("argsType").?.string);
+    try testing.expectEqual(@as(usize, 0), ping.get("params").?.array.items.len);
+    const evs = root.get("events").?.array.items;
+    try testing.expectEqual(@as(usize, 2), evs.len);
+    try testing.expectEqualStrings("log", evs[0].object.get("name").?.string);
+    try testing.expectEqualStrings("tick", evs[1].object.get("name").?.string);
 }
 
 test "v0.3.8 C3: generateTs 命名参数形态 + 事件表" {

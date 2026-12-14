@@ -117,6 +117,7 @@ const asset_routes = @import("../../asset_routes.zig");
 const inflate = @import("../../inflate.zig");
 const security = @import("../../security.zig");
 const builtin_cmds = @import("../../builtin.zig");
+const bindings = @import("../../bindings.zig");
 const log = @import("../../log.zig");
 const system_api = @import("../../system_api.zig");
 const shared_taskbar = @import("../../taskbar.zig");
@@ -1967,6 +1968,7 @@ fn Backend(comptime config: Config) type {
                 .msg_allocator = self.allocator,
                 .backend = @ptrCast(self),
                 .window_id = window_id,
+                .commands_metadata_json = bindings.commandMetadataJson(config.commands, config.events),
                 .emit_fn = emitEntry,
                 .quit_fn = quitEntry,
                 .window_fn = windowEntry,

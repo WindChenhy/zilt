@@ -58,6 +58,30 @@ export interface PluginSettings {
   values: Record<string, unknown>;
 }
 
+export interface ZiltCommandParamMeta {
+  name: string;
+  type: string;
+  optional: boolean;
+}
+
+export interface ZiltCommandMeta {
+  name: string;
+  argsType: string;
+  result: string;
+  error: string;
+  params: ZiltCommandParamMeta[];
+}
+
+export interface ZiltEventMeta {
+  name: string;
+  payload: string;
+}
+
+export interface ZiltCommandMetadata {
+  commands: ZiltCommandMeta[];
+  events: ZiltEventMeta[];
+}
+
 export interface ZiltGlobal {
   invoke<K extends keyof ZiltCommandMap>(method: K, args?: ZiltCommandMap[K]["args"]): Promise<ZiltCommandMap[K]["result"]>;
   invoke(method: string, args?: unknown): Promise<unknown>;
@@ -66,6 +90,10 @@ export interface ZiltGlobal {
   on<K extends keyof ZiltEventPayloads>(name: K, cb: (payload: ZiltEventPayloads[K]) => void): void;
   on(name: string, cb: (payload: any) => void): void;
   version: string;
+  commands: {
+    /** v0.11.5：运行时命令/事件元数据（与 TS codegen 同源） */
+    metadata(): Promise<ZiltCommandMetadata>;
+  };
   wml: ZiltWmlApi;
   plugins: {
     status(): Promise<Array<Record<string, unknown>>>;

@@ -245,6 +245,8 @@ pub fn dispatch(ctx: ipc.Context, method: []const u8, args_json: []const u8) !?[
     if (std.mem.eql(u8, method, "__zilt.dialog")) return try dialogCmd(ctx, a);
     // v0.7.7：插件运行时（status/restart）——后端转发到 plugin_host
     if (std.mem.eql(u8, method, "__zilt.plugins")) return try pluginsCmd(ctx, a);
+    // v0.11.5：运行时命令内省（window.zilt.commands.metadata()）
+    if (std.mem.eql(u8, method, "__zilt.commands.metadata")) return try commandsMetadataCmd(ctx);
     if (isSystemMethod(method)) return try systemCmd(ctx, method, a);
     return error.UnknownBuiltin;
 }
@@ -1343,6 +1345,12 @@ fn logCmd(ctx: ipc.Context, a: Args) ![]u8 {
     return ok(ctx);
 }
 
+/// v0.11.5：运行时命令内省——返回后端装填的元数据 JSON（与 TS codegen 同源）。
+fn commandsMetadataCmd(ctx: ipc.Context) ![]u8 {
+    const meta = ctx.commands_metadata_json orelse return error.CommandsMetadataUnavailable;
+    return ctx.allocator.dupe(u8, meta);
+}
+
 fn systemCmd(ctx: ipc.Context, method: []const u8, a: Args) ![]u8 {
     const req = try systemRequestFromArgs(method, a);
     const result = try ctx.systemRequest(req);
@@ -1442,6 +1450,16 @@ test "builtin method detection and unknown methods" {
     try t.expect(isBuiltin("__zilt.window"));
     try t.expect(!isBuiltin("greet"));
     try t.expectError(error.UnknownBuiltin, dispatch(testContext(t.allocator), "__zilt.nope", "{}"));
+}
+
+test "v0.11.5: commands.metadata returns backend metadata" {
+    const t = std.testing;
+    try t.expectError(error.CommandsMetadataUnavailable, dispatch(testContext(t.allocator), "__zilt.commands.metadata", "{}"));
+    var ctx = testContext(t.allocator);
+    ctx.commands_metadata_json = "{\"commands\":[],\"events\":[]}";
+    const res = try dispatch(ctx, "__zilt.commands.metadata", "{}");
+    defer t.allocator.free(res.?);
+    try t.expectEqualStrings("{\"commands\":[],\"events\":[]}", res.?);
 }
 
 test "window action mapping covers the full JS surface" {
