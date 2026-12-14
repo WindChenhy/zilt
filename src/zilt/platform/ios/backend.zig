@@ -107,16 +107,10 @@ const probe_js =
     \\  // 一直等用户取消，探针会永久挂住（首轮实测）。真机手测见 docs/ZILT.md §2.8。
     \\  const barcodeApiOk = !!(window.zilt.mobile && window.zilt.mobile.barcode
     \\    && typeof window.zilt.mobile.barcode.scan === "function");
-    \\  // v0.11.0：NFC NDEF API；模拟器无 NFC（readingAvailable=false）→ 期望 NfcUnavailable
+    \\  // v0.11.0：NFC NDEF API。同样不在 CI 里真开（模拟器若 readingAvailable=true
+    \\  // 会弹出系统 NFC 界面并等到超时，探针会挂住）。真机手测见 §2.8。
     \\  const nfcApiOk = !!(window.zilt.mobile && window.zilt.mobile.nfc
     \\    && typeof window.zilt.mobile.nfc.read === "function");
-    \\  let nfcProbe = null;
-    \\  if (nfcApiOk) {
-    \\    try {
-    \\      const r = await window.zilt.mobile.nfc.read();
-    \\      nfcProbe = r && r.ok ? "ok" : ("err:" + ((r && (r.error || "unknown")) || "null"));
-    \\    } catch (e) { nfcProbe = "reject:" + String(e); }
-    \\  }
     \\  const pickerApiOk = typeof window.zilt.mobile.save === "function"
     \\    && typeof window.zilt.mobile.pickFolder === "function";
     \\  let nativeOk = false, nativeList = null, nativeErr = null;
@@ -196,7 +190,7 @@ const probe_js =
     \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList,
     \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields,
     \\             barcodeApiOk: barcodeApiOk,
-    \\             nfcApiOk: nfcApiOk, nfcProbe: nfcProbe,
+    \\             nfcApiOk: nfcApiOk,
     \\             pickerApiOk: pickerApiOk}});
     \\})();
 ;
@@ -1500,9 +1494,7 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "pickerApiOk"),
                         });
                         ilog("[ios] barcode api={s}", .{jsonField(ev.payload_json, "barcodeApiOk")});
-                        ilog("[ios] nfc api={s} probe={s}", .{
-                            jsonField(ev.payload_json, "nfcApiOk"), jsonField(ev.payload_json, "nfcProbe"),
-                        });
+                        ilog("[ios] nfc api={s}", .{jsonField(ev.payload_json, "nfcApiOk")});
                         ilog("[ios] sysinfo {s} {s}", .{
                             jsonField(ev.payload_json, "osName"),
                             jsonField(ev.payload_json, "osVersion"),

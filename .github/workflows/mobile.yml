@@ -227,8 +227,8 @@ jobs:
           grep -qF "[ios] nativeOk=true" ios-run.log
           # v0.11.0：条码 API 注入（真开相机在模拟器上会一直等取消，不在 CI 里跑）
           grep -qF "[ios] barcode api=true" ios-run.log
-          # v0.11.0：NFC API + 模拟器无 NFC 应返回 NfcUnavailable
-          grep -qE "\[ios\] nfc api=true probe=err:" ios-run.log
+          # v0.11.0：NFC API 注入（真机手测读/写；CI 不打开系统 NFC 界面）
+          grep -qF "[ios] nfc api=true" ios-run.log
           grep -qF "[ios] winListOk=true" ios-run.log
           # v0.10.8：iPhone 单 scene 的"不串"门禁
           #  - list 只有 id=1；state(2) 报 WindowNotAvailable（不返回窗口 1 的状态）
