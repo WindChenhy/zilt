@@ -22,8 +22,8 @@
 
 | 版本 | 状态 | 主题 | 内容 | 验收 |
 |---|---|---|---|---|
-| **0.11.0a** | ✅ 已落地 | 移动端系统能力 I：条码扫描（P0） | 新枚举 `barcode`；iOS `AVCaptureMetadataOutput`，Android CameraX + ML Kit bundled；`mobile.barcode.scan()` → `mobileBarcode` | `[ios] barcode api=true probe=err:*`、`[android] barcode api=true`（CI）；真机手测清单 |
-| **0.11.0b** | ✅ 已落地 | 移动端系统能力 I：NFC NDEF 读 + 写 | 新枚举 `nfc`；iOS `NFCNDEFReaderSession`（需 entitlement + `NFCReaderUsageDescription`），Android `NfcAdapter` reader mode；`mobile.nfc.read/write()` → `mobileNfc` | 无 NFC 硬件时返回 `NfcUnavailable`；真机验证读/写 |
+| **0.11.0a** | ✅ 已落地（Android run 49287378652 / iOS run 49291394315） | 移动端系统能力 I：条码扫描（P0） | 新枚举 `barcode`；iOS `AVCaptureMetadataOutput`，Android CameraX + ML Kit bundled；`mobile.barcode.scan()` → `mobileBarcode` | `[ios] barcode api=true probe=err:*`、`[android] barcode api=true`（CI）；真机手测清单 |
+| **0.11.0b** | ✅ 已落地（同上两次运行） | 移动端系统能力 I：NFC NDEF 读 + 写 | 新枚举 `nfc`；iOS `NFCNDEFReaderSession`（需 entitlement + `NFCReaderUsageDescription`），Android `NfcAdapter` reader mode；`mobile.nfc.read/write()` → `mobileNfc` | 无 NFC 硬件时返回 `NfcUnavailable`；真机验证读/写 |
 | **0.11.1** | 待发（P0） | 移动端系统能力 II：远程推送 | `push.register()` + `pushNotification` 事件；APNs / FCM token 与权限状态回传；前台展示策略 | 模拟器验证注册链路与错误码，真机验证收到推送 |
 | **0.11.2** | 待发（P0） | 真机开发回路 | `zilt mobile run --device`：dev server + 热重载 + 日志流；Android 走 adb、iOS 走 `devicectl` | 文档化「5 分钟跑到真机」路径；CI 不覆盖（真机步骤） |
 | **0.11.3** | 待发（P1） | 强制隔离 | Isolation Pattern 等价物：危险能力放独立 WebView / 独立进程；插件宿主从「协作式」升级为「强制」 | 负向测试：越权 syscall、未授权 fs 必须被阻断；`sandboxMode` 报告与实际一致 |
