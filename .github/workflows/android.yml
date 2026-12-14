@@ -98,8 +98,9 @@ jobs:
           ZILT_ROOT="$PWD" ./zig-out/bin/zilt mobile init --platform android -d . -n "Zilt Demo"
           chmod +x android/gradlew
           # v0.11.2：mobile run 的固定契约（不碰设备，只校验会下发哪些命令）
+          # 注意：zilt 的诊断输出走 stderr（std.debug.print），tee 前必须合并流
           ZILT_ROOT="$PWD" ./zig-out/bin/zilt mobile run --platform android --dry-run --no-build \
-            --dev-url http://127.0.0.1:5173 | tee mobile-run-dry.log
+            --dev-url http://127.0.0.1:5173 2>&1 | tee mobile-run-dry.log
           grep -qF "adb -s SERIAL reverse tcp:5173 tcp:5173" mobile-run-dry.log
           grep -qF "am start -S -W -n" mobile-run-dry.log
           grep -qF "--es ziltUrl http://127.0.0.1:5173" mobile-run-dry.log
