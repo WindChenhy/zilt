@@ -103,7 +103,7 @@ jobs:
             --dev-url http://127.0.0.1:5173 2>&1 | tee mobile-run-dry.log
           grep -qF "adb -s SERIAL reverse tcp:5173 tcp:5173" mobile-run-dry.log
           grep -qF "am start -S -W -n" mobile-run-dry.log
-          grep -qF "--es ziltUrl http://127.0.0.1:5173" mobile-run-dry.log
+          grep -qF -- "--es ziltUrl http://127.0.0.1:5173" mobile-run-dry.log
           grep -qF "logcat -s Zilt:I" mobile-run-dry.log
 
       # v0.10.5：HTTP 冒烟需要按域名放开明文（模板默认 usesCleartextTraffic="false"）。
