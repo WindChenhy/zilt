@@ -103,16 +103,10 @@ const probe_js =
     \\  catch (e) { bioWired = String(e).indexOf("MissingRequestId") >= 0; }
     \\  try { bioAvail = await window.zilt.mobile.biometric.available(); } catch (e) { bioAvail = null; }
     \\  const bioStatusFields = !!(bioAvail && typeof bioAvail.deviceCredential === "boolean");
-    \\  // v0.11.0：条码扫描 API；模拟器无相机 → 期望 ok:false / error，绝不允许挂住
+    \\  // v0.11.0：条码扫描 API。**不**在 CI 里真开相机——模拟器有虚拟相机，扫描页会
+    \\  // 一直等用户取消，探针会永久挂住（首轮实测）。真机手测见 docs/ZILT.md §2.8。
     \\  const barcodeApiOk = !!(window.zilt.mobile && window.zilt.mobile.barcode
     \\    && typeof window.zilt.mobile.barcode.scan === "function");
-    \\  let barcodeProbe = null;
-    \\  if (barcodeApiOk) {
-    \\    try {
-    \\      const r = await window.zilt.mobile.barcode.scan();
-    \\      barcodeProbe = r && r.ok ? "ok" : ("err:" + ((r && (r.error || (r.cancelled ? "cancelled" : "unknown"))) || "null"));
-    \\    } catch (e) { barcodeProbe = "reject:" + String(e); }
-    \\  }
     \\  // v0.11.0：NFC NDEF API；模拟器无 NFC（readingAvailable=false）→ 期望 NfcUnavailable
     \\  const nfcApiOk = !!(window.zilt.mobile && window.zilt.mobile.nfc
     \\    && typeof window.zilt.mobile.nfc.read === "function");
@@ -201,7 +195,7 @@ const probe_js =
     \\             winSingleOk: winSingleOk, winGhostOk: winGhostOk,
     \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList,
     \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields,
-    \\             barcodeApiOk: barcodeApiOk, barcodeProbe: barcodeProbe,
+    \\             barcodeApiOk: barcodeApiOk,
     \\             nfcApiOk: nfcApiOk, nfcProbe: nfcProbe,
     \\             pickerApiOk: pickerApiOk}});
     \\})();
@@ -1505,10 +1499,7 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "bioStatusFields"),
                             jsonField(ev.payload_json, "pickerApiOk"),
                         });
-                        ilog("[ios] barcode api={s} probe={s}", .{
-                            jsonField(ev.payload_json, "barcodeApiOk"),
-                            jsonField(ev.payload_json, "barcodeProbe"),
-                        });
+                        ilog("[ios] barcode api={s}", .{jsonField(ev.payload_json, "barcodeApiOk")});
                         ilog("[ios] nfc api={s} probe={s}", .{
                             jsonField(ev.payload_json, "nfcApiOk"), jsonField(ev.payload_json, "nfcProbe"),
                         });
