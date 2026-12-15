@@ -145,7 +145,7 @@ const probe_js =
     \\    catch (e) { winGhostOk = String(e).indexOf("WindowNotAvailable") >= 0; }
     \\    let singleRespNull = false;
     \\    try {
-    \\      const r = await window.zilt.window.create({ url: "index.html?win2=1", title: "Second" });
+    \\      const r = await window.zilt.window.create({ url: "second.html?win2=1", title: "Second" });
     \\      createdId = (r && r.id) || null;
     \\      singleRespNull = !!r && r.id === null;
     \\    } catch (e) { createdId = null; }
@@ -180,7 +180,7 @@ const probe_js =
     \\      const extra = [];
     \\      for (let i = 0; i < 16; i++) {
     \\        try {
-    \\          const rr = await window.zilt.window.create({ url: "index.html?fill=" + i, title: "Fill" });
+    \\          const rr = await window.zilt.window.create({ url: "second.html?fill=" + i, title: "Fill" });
     \\          if (rr && rr.id) extra.push(rr.id); else break;
     \\        } catch (e) { winLimitErr = String(e); break; }
     \\      }
@@ -199,7 +199,7 @@ const probe_js =
     \\          } catch (e) {}
     \\        }
     \\        try {
-    \\          const rr2 = await window.zilt.window.create({ url: "index.html?reuse=1", title: "Reuse" });
+    \\          const rr2 = await window.zilt.window.create({ url: "second.html?reuse=1", title: "Reuse" });
     \\          recreateId = (rr2 && rr2.id) || null;
     \\        } catch (e) { winLimitErr += "|reuse:" + String(e); }
     \\      }
@@ -950,12 +950,31 @@ fn Backend(comptime config: Config) type {
             return id;
         }
 
+        /// v0.10.12：关闭即释放槽位与 id（`window.list` 立刻不再包含该窗口，
+        /// 下一次 create 复用最小空闲 id）；scene 实际断开由系统异步完成，
+        /// 若稍后触发 sceneDidDisconnect 因场景行已清空/已换新 scene 自然跳过。
+        fn releaseClosedWindow(self: *Self, id: u32, scene: Id) void {
+            if (self.rowForWindow(id)) |row| {
+                if (row.scene == scene) {
+                    // 兜底隐藏：iPad 多 scene 并发时 requestSceneSessionDestruction
+                    // 的断开回调可能延迟/不触发，避免旧窗口残留可见
+                    _ = msg1(void, row.window, "setHidden:", true);
+                }
+            }
+            self.wins.release(id);
+            if (id >= 1 and id <= window_table.max_windows) {
+                self.scenes[id - 1] = null;
+            }
+            ilog("[ios] window.close released id={d} slot={d}", .{ id, id - 1 });
+        }
+
         /// v0.10.10：`window.close` / `destroy` → requestSceneSessionDestruction
         fn windowImpl(_: *anyopaque, id: u32, cmd: ipc.WindowCmd) bool {
             switch (cmd) {
                 .close, .destroy_win => {
                     const row = inst.rowForWindow(id) orelse return false;
-                    const sess = msg0(?Id, row.scene, "session") orelse return false;
+                    const scene = row.scene;
+                    const sess = msg0(?Id, scene, "session") orelse return false;
                     const app = msg0(Id, objc.cls("UIApplication"), "sharedApplication");
                     const req_opts = objc.allocInit(objc.cls("UISceneDestructionRequestOptions"));
                     var ok = false;
@@ -974,6 +993,9 @@ fn Backend(comptime config: Config) type {
                         ok = true;
                     }
                     ilog("[ios] window.close id={d} ok={s}", .{ id, boolStr(ok) });
+                    // 系统接受销毁请求（或 errorHandler 形态调用成功）即释放注册表槽位：
+                    // 不依赖 sceneDidDisconnect 回调时机（iPad 多 scene 下可能延迟）
+                    if (ok) inst.releaseClosedWindow(id, scene);
                     return ok;
                 },
                 else => return false,
