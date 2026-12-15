@@ -3077,7 +3077,7 @@ fn Backend(comptime config: Config) type {
                 .title = "Zilt Secondary",
                 .width = 480,
                 .height = 360,
-            });
+            }) catch null;
             const ok = id != null and self.wins.items.len == before + 1;
             log.print("[macos] window spawn ok={s} id={d} count={d}", .{
                 boolStr(ok),
@@ -3095,7 +3095,7 @@ fn Backend(comptime config: Config) type {
                 .width = 240,
                 .height = 160,
                 .url = "json://localhost/probe",
-            });
+            }) catch null;
             const ok = id != null;
             log.print("[macos] protocol probe window id={d} ok={s}", .{ id orelse 0, boolStr(ok) });
             return ok;
