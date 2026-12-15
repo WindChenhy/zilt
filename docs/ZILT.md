@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （74 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 22 / Android 22）。
+> （77 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 26 / Android 26）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -208,7 +208,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 > macOS 有 `headless` 但无独立 `mcp`：MCP 面经 headless 复用同一实现，单独不登记。
 > 移动端不做应用内更新（走 App Store / Play），也不做 headless/MCP/server。
 
-### 2.7 移动端专属（11）
+### 2.7 移动端专属（14）
 
 | 能力 | iOS | Android |
 |---|:-:|:-:|
@@ -223,6 +223,9 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `geolocation` 单次定位 | ✅ | ✅ |
 | `biometrics` 生物识别 | ✅ | ✅ |
 | `native_plugins` 原生插件 | ✅ | ✅ |
+| `barcode` 条码/二维码扫描 | ✅ | ✅ |
+| `nfc` NFC NDEF 读/写 | ✅ | ✅ |
+| `push` 远程推送（APNs / FCM） | ✅ | ✅ |
 
 ### 2.8 已登记但子能力受限
 
@@ -245,6 +248,8 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |
 | `.window`（移动端） | v0.10.10 起：Android 多 Activity（`create`/`close`/`list` 全通）；iOS 已切 UIScene，`create` 经 `UISceneSessionActivationRequest` 激活新 scene，**iPad 可用、iPhone 返回 `{id:null}`**（系统单 scene）；场景激活走模板自带的 Swift 薄封装（公开 API `UISceneSessionActivationRequest(role:userActivity:options:)`，v0.10.11）；仅在未编入 Swift 的构建里回落到私有桥接 `_initWithSession:role:` | Android 第二窗口为独立 Activity/WebView；iOS 为独立 UIWindowScene |
+| `.multi_window`（移动端） | v0.10.12：窗口表固定容量 8；`window.create` 表满时显式 reject `WindowLimitReached`（不再静默丢表/仍返回 id）；关闭 / Activity 销毁 / scene 断开后释放槽位，重建按**最小空闲 id**复用（1..=8）；iPhone 单 scene 仍按原语义返回 `{id:null}` | 减少并发窗口或复用已关闭窗口 |
+| `.push`（移动端） | v0.11.1：`mobile.push.register({foreground})` → `pushNotification`（registration/message/token）。Android 模板未绑定 google-services.json → `PushUnconfigured`；iOS 模拟器无 APNs entitlement → `PushNotRegistered`/`PushPermissionDenied`；真机收推送按 `ZiltApp.entitlements` 注释开启 Push 能力 | 真机验证 |
 | `.store`（iOS 模拟器） | ad-hoc 签名下 Keychain 不可用（`SecItemAdd` 返回 `-34018`）→ 降级明文 | 真机验证 |
 | `.mobile` 动作集 | **两端不对称**：共享 `share`/`haptic`/`pick`/`save`/`pickFolder`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
 | `.fs_watch`（macOS） | `renamed_old` / `renamed_new` 不产生（kqueue 不区分 rename 与 delete+create）；added/modified/removed 已实装 | — |
@@ -602,7 +607,7 @@ zilt plugin test my-plugin       # 跑 zilt-plugin.test.json；失败 exit 1
 
 | 平台 | auto 实际手段 | strict |
 |---|---|---|
-| Windows | **Job Object**：16 进程 / 512 MiB 进程内存 / 2 GiB Job 内存 / 随宿主退出 kill | **拒绝**（AppContainer 未实装） |
+| Windows | **AppContainer**（v0.11.3）：`CreateAppContainerProfile` + `SECURITY_CAPABILITIES`（插件目录 Modify / 解释器目录 RX / 受控环境块，文件与网络由内核拒绝）；Job Object 资源限制仍施加（16 进程 / 512 MiB / 2 GiB） | **通过**（AppContainer） |
 | Linux | **bwrap**（实测可用时）：`--die-with-parent --new-session --unshare-pid --unshare-net` + 只读系统目录 + 插件目录读写 + 私有 tmpfs | 不可用则拒绝 |
 | macOS | **sandbox-exec**（SBPL）：`deny default` + 只读系统目录/插件目录 + `deny network*` | 不可用则拒绝 |
 
@@ -1246,6 +1251,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | `zig build frontend` | 构建前端产物（`frontend/dist`） |
 | `zig build gen` | 生成绑定/身份/capabilities 等 codegen 产物 |
 | `zig build gen-plugin-api` / `check-plugin-api` | 生成 / 校验 [`PLUGIN_API.md`](PLUGIN_API.md) |
+| `zig build check-docs` | 校验 README / `docs/ZILT.md` 能力数字与 `interface.zig` 一致（v0.10.13） |
 | `zig build capabilities` | 生成能力清单（供文档与探测） |
 | `zig build bundle` / `pack` | 打包（Windows NSIS/MSI/MSIX/zip、Linux deb/rpm/AppImage/Flatpak、macOS .app/DMG） |
 | `zig build mobile-ios-lib` / `mobile-android-lib` | 移动端静态库 / 共享库 |
@@ -1328,8 +1334,9 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 
 ## 9. 已知边界（诚实清单）
 
-- **插件代理是协作式边界**（R-8）：只有 `strict` + 平台具备完整隔离时才阻断直接 syscall；
-  `sandboxMode` 如实上报，不假装「已隔离」。
+- **插件代理是协作式边界**（R-8）：只有 OS 沙箱生效时才阻断直接 syscall——Windows 走
+  AppContainer（v0.11.3）、Linux `bwrap`、macOS `sandbox-exec`；平台不可用且 `auto` 降级
+  `cooperative` 时代理仅为协作式边界，`sandboxMode` 如实上报，不假装「已隔离」。
 - **`shell.spawn` 在 MAS 不可用**；MAS 下插件与自更新器同样不可用（§5.3）。
 - **macOS 无 WebDriver**（Tauri driver 也不支持 macOS，属平台空白）；macOS 无独立 MCP 登记（经 headless 复用）。
 - **移动端不是桌面全能力**：菜单/热键/插件/更新器字段被忽略，相关调用返回 `NotSupported`；

@@ -100,6 +100,8 @@ open class MainActivity : FragmentActivity() {
 
     // 权限请求状态
     private var pendingPermissionKind: String? = null
+    // v0.11.1：推送注册在途请求（单飞；权限弹窗返回后继续取 FCM token）
+    private var pendingPushRequestId: String? = null
 
     // v0.10.7：定位状态
     private var pendingLocationId: String? = null
@@ -170,6 +172,15 @@ open class MainActivity : FragmentActivity() {
             if (rid != null) {
                 if (granted) startLocation(rid)
                 else Bridge.nativeOnLocationResult(locationError(rid, "PermissionDenied"))
+            }
+        }
+        if (kind == "notifications" && pendingPushRequestId != null) {
+            if (granted) {
+                continuePushRegister()
+            } else {
+                val rid = pendingPushRequestId
+                pendingPushRequestId = null
+                emitPushRegistration(rid, false, null, permissionStatus("notifications"), "PushPermissionDenied")
             }
         }
     }
@@ -367,11 +378,13 @@ open class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Bridge.isForeground = true
         webView.onResume()
         Bridge.nativeOnLifecycle("foreground")
     }
 
     override fun onPause() {
+        Bridge.isForeground = false
         webView.onPause()
         Bridge.nativeOnLifecycle("background")
         super.onPause()
@@ -379,6 +392,8 @@ open class MainActivity : FragmentActivity() {
 
     override fun onDestroy() {
         Bridge.nativeOnLifecycle("destroy")
+        // v0.10.12：先通知 Zig 释放窗口句柄并回收 id 槽位（供 window.create 复用）
+        Bridge.nativeOnWindowDestroyed(windowId)
         Bridge.unregisterWindow(windowId)
         Bridge.webView = null
         Bridge.activity = null
@@ -1144,6 +1159,85 @@ open class MainActivity : FragmentActivity() {
             if (!allowDeviceCredential) builder.setNegativeButtonText("取消")
             prompt.authenticate(builder.build())
         }
+    }
+
+    // ---- v0.11.1：远程推送（FCM）----
+    fun requestPushRegister(requestId: String, foreground: String) {
+        runOnUiThread {
+            if (pendingPushRequestId != null) {
+                emitPushRegistration(requestId, false, null, permissionStatus("notifications"), "PushInProgress")
+                return@runOnUiThread
+            }
+            pendingPushRequestId = requestId
+            Bridge.pushForeground = if (foreground == "none") "none" else "banner"
+            val permission = permissionName("notifications")
+            if (permission == null || ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+                continuePushRegister()
+                return@runOnUiThread
+            }
+            pendingPermissionKind = "notifications"
+            try {
+                requestPermissionLauncher.launch(permission)
+            } catch (e: Exception) {
+                pendingPermissionKind = null
+                val rid = pendingPushRequestId
+                pendingPushRequestId = null
+                emitPushRegistration(rid, false, null, permissionStatus("notifications"), "PushPermissionDenied")
+            }
+        }
+    }
+
+    private fun continuePushRegister() {
+        val rid = pendingPushRequestId ?: return
+        val permission = permissionStatus("notifications")
+        if (permission != "granted") {
+            pendingPushRequestId = null
+            emitPushRegistration(rid, false, null, permission, "PushPermissionDenied")
+            return
+        }
+        if (com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
+            // 模板默认不带 google-services.json：如实返回 PushUnconfigured
+            pendingPushRequestId = null
+            emitPushRegistration(rid, false, null, permission, "PushUnconfigured")
+            return
+        }
+        com.google.firebase.messaging.FirebaseMessaging.getInstance().token
+            .addOnCompleteListener { task ->
+                val cur = pendingPushRequestId
+                pendingPushRequestId = null
+                if (task.isSuccessful) {
+                    val token = task.result
+                    if (!token.isNullOrEmpty()) {
+                        emitPushRegistration(cur, true, token, permission, "")
+                    } else {
+                        emitPushRegistration(cur, false, null, permission, "PushTokenUnavailable")
+                    }
+                } else {
+                    emitPushRegistration(cur, false, null, permission, "PushTokenFailed")
+                }
+            }
+    }
+
+    private fun emitPushRegistration(
+        requestId: String?,
+        ok: Boolean,
+        token: String?,
+        permission: String,
+        error: String,
+    ) {
+        if (requestId == null) return
+        val json = JSONObject()
+            .put("kind", "registration")
+            .put("requestId", requestId)
+            .put("ok", ok)
+            .put("platform", "android")
+            .put("permission", permission)
+        if (ok && token != null) {
+            json.put("token", token)
+        } else {
+            json.put("error", if (error.isEmpty()) "PushRegistrationFailed" else error)
+        }
+        Bridge.nativeOnPushResult(json.toString())
     }
 
     fun permissionStatus(kind: String): String {

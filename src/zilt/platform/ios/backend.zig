@@ -35,6 +35,7 @@ const Config = @import("../../config.zig").Config;
 const objc = @import("../macos/objc.zig");
 const keychain = @import("keychain.zig");
 const native_plugins = @import("native_plugins.zig");
+const window_table = @import("../../window_table.zig");
 
 pub const platform_name = "ios";
 
@@ -112,6 +113,9 @@ const probe_js =
     \\  // 会弹出系统 NFC 界面并等到超时，探针会挂住）。真机手测见 §2.8。
     \\  const nfcApiOk = !!(window.zilt.mobile && window.zilt.mobile.nfc
     \\    && typeof window.zilt.mobile.nfc.read === "function");
+    \\  // v0.11.1：远程推送 API（不在 CI 里真调 register，避免系统权限弹窗挂住探针）
+    \\  const pushApiOk = !!(window.zilt.mobile && window.zilt.mobile.push
+    \\    && typeof window.zilt.mobile.push.register === "function");
     \\  const pickerApiOk = typeof window.zilt.mobile.save === "function"
     \\    && typeof window.zilt.mobile.pickFolder === "function";
     \\  let nativeOk = false, nativeList = null, nativeErr = null;
@@ -132,16 +136,21 @@ const probe_js =
     \\  //  两种模式都要：一次 invoke 只投递一次事件（无重复/广播）
     \\  let winSingleOk = false, winGhostOk = false, winCreateBlocked = false, evtOnceOk = false;
     \\  let win2Ok = false, state2Ok = false, afterList = null;
+    \\  let winSingleBlocked = false, winLimitOk = false, winReuseOk = false;
+    \\  let winFullCount = 0, winLimitErr = "", reusedId = null;
     \\  let createdId = null, winMode = "single";
     \\  try {
     \\    winSingleOk = Array.isArray(winList) && winList.length === 1 && winList[0].id === 1;
     \\    try { await window.zilt.window.state(2); winGhostOk = false; }
     \\    catch (e) { winGhostOk = String(e).indexOf("WindowNotAvailable") >= 0; }
+    \\    let singleRespNull = false;
     \\    try {
     \\      const r = await window.zilt.window.create({ url: "index.html?win2=1", title: "Second" });
     \\      createdId = (r && r.id) || null;
+    \\      singleRespNull = !!r && r.id === null;
     \\    } catch (e) { createdId = null; }
     \\    winCreateBlocked = createdId === null;
+    \\    winSingleBlocked = winCreateBlocked && singleRespNull;
     \\    winMode = createdId === null ? "single" : "multi";
     \\    if (createdId !== null) {
     \\      await new Promise(function (r) { setTimeout(r, 1500); });
@@ -165,6 +174,39 @@ const probe_js =
     \\      await new Promise(function (r) { setTimeout(r, 400); });
     \\      evtOnceOk = evtCount === 1;
     \\    } finally { try { offEvt(); } catch (e) {} }
+    \\    // v0.10.12：iPad 真表满路径——填满 8 个窗口后第 9 次 create 必须显式
+    \\    // WindowLimitReached；关闭一个后重建必须复用刚释放的 id（最小空闲）。
+    \\    if (winMode === "multi") {
+    \\      const extra = [];
+    \\      for (let i = 0; i < 16; i++) {
+    \\        try {
+    \\          const rr = await window.zilt.window.create({ url: "index.html?fill=" + i, title: "Fill" });
+    \\          if (rr && rr.id) extra.push(rr.id); else break;
+    \\        } catch (e) { winLimitErr = String(e); break; }
+    \\      }
+    \\      const fullList = await window.zilt.window.list();
+    \\      winFullCount = Array.isArray(fullList) ? fullList.length : 0;
+    \\      // 关掉已确认连接并加载完成的第二窗口（id 由 create 返回），等槽位释放后重建
+    \\      const closeId = createdId;
+    \\      let closed = false, recreateId = null;
+    \\      if (closeId !== null) {
+    \\        try { closed = await window.zilt.window.close(closeId); } catch (e) {}
+    \\        for (let t = 0; t < 60; t++) {
+    \\          await new Promise(function (r) { setTimeout(r, 100); });
+    \\          try {
+    \\            const l = await window.zilt.window.list();
+    \\            if (!l.some(function (w) { return w.id === closeId; })) break;
+    \\          } catch (e) {}
+    \\        }
+    \\        try {
+    \\          const rr2 = await window.zilt.window.create({ url: "index.html?reuse=1", title: "Reuse" });
+    \\          recreateId = (rr2 && rr2.id) || null;
+    \\        } catch (e) { winLimitErr += "|reuse:" + String(e); }
+    \\      }
+    \\      reusedId = recreateId;
+    \\      winLimitOk = winLimitErr.indexOf("WindowLimitReached") >= 0 && winFullCount === 8;
+    \\      winReuseOk = closed && recreateId === closeId;
+    \\    }
     \\  } catch (e) { winSingleOk = false; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
@@ -189,9 +231,12 @@ const probe_js =
     \\             winMode: winMode, createdId: createdId, win2Ok: win2Ok, state2Ok: state2Ok,
     \\             winSingleOk: winSingleOk, winGhostOk: winGhostOk,
     \\             winCreateBlocked: winCreateBlocked, evtOnceOk: evtOnceOk, afterList: afterList,
+    \\             winSingleBlocked: winSingleBlocked, winLimitOk: winLimitOk, winReuseOk: winReuseOk,
+    \\             winFullCount: winFullCount, winLimitErr: winLimitErr, reusedId: reusedId,
     \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields,
     \\             barcodeApiOk: barcodeApiOk,
     \\             nfcApiOk: nfcApiOk,
+    \\             pushApiOk: pushApiOk,
     \\             pickerApiOk: pickerApiOk}});
     \\})();
 ;
@@ -260,9 +305,9 @@ fn Backend(comptime config: Config) type {
         pending_biometric_win: u32 = 1,
         /// 原生插件结果回传窗口（按最近的 invoke；插件是同步返回，单飞足够）
         pending_plugin_win: u32 = 1,
-        /// v0.10.8：真实窗口注册表（当前只有首窗口；多窗口后续接入）
-        wins: [8]?WinRow = @splat(null),
-        win_count: usize = 0,
+        /// v0.10.12：真实窗口注册表（固定 8 槽；表满 create 显式 WindowLimitReached，
+        /// 释放后 id 按最小空闲复用——策略见 window_table.zig）
+        wins: window_table.Registry = .{},
         /// 探针是否已注入（只对首窗口跑一次）
         probe_started: bool = false,
         /// v0.11.0：扫码（AVCaptureMetadataOutput）状态——单飞，一次只开一个扫码页
@@ -282,12 +327,18 @@ fn Backend(comptime config: Config) type {
         nfc_write_json: ?[]u8 = null,
         nfc_stage: u8 = 0,
         nfc_queue: ?*anyopaque = null,
+        /// v0.11.1：远程推送（APNs）——注册请求只回发起窗口，权限状态如实记录
+        push_request: ?[]u8 = null,
+        push_win: u32 = 1,
+        push_foreground: []const u8 = "banner",
+        push_permission: []const u8 = "unknown",
+        push_center_delegate: ?Id = null,
+        push_center_ready: bool = false,
         /// 最近活跃窗口（多 scene 激活时作为 requestingScene）
         last_active_win: u32 = 1,
-        /// v0.10.8：scene ↔ 窗口映射（iPad 可真多窗口；iPhone 同时只显示一个 scene）
-        scenes: [8]?SceneRow = @splat(null),
-        scene_count: usize = 0,
-        next_win_id: u32 = 1,
+        /// v0.10.8：scene ↔ 窗口映射（下标 = window_id - 1；iPad 可真多窗口）
+        /// v0.10.12：容量固定 8，scene 断开时清槽并释放 wins 里的 id 供复用
+        scenes: [window_table.max_windows]?SceneRow = @splat(null),
         pick_seq: u32 = 0,
         /// v0.10.4：ACL 运行时授权表（`{storage_root}/acl.json`；与 Linux/Windows 同语义）。
         /// `main()` 里 init（path=null），`initStorage()` 补 path 后 ensureLoaded。
@@ -325,6 +376,13 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "applicationDidReceiveMemoryWarning:", .imp = imp(&onMemoryWarning), .types = "v@:@" },
                 // v0.9.4：深链（Info.plist 里 CFBundleURLTypes 注册 zilt）
                 .{ .name = "application:openURL:options:", .imp = imp(&onOpenUrl), .types = "c@:@@" },
+                // v0.11.1：APNs 远程推送注册回调
+                .{ .name = "application:didRegisterForRemoteNotificationsWithDeviceToken:", .imp = imp(&onDidRegisterPush), .types = "v@:@@" },
+                .{ .name = "application:didFailToRegisterForRemoteNotificationsWithError:", .imp = imp(&onDidFailPush), .types = "v@:@@" },
+            });
+            // v0.11.1：推送前台展示策略（UNUserNotificationCenterDelegate）
+            _ = objc.defineSubclass("ZiltNotificationCenterDelegate", "NSObject", &.{"UNUserNotificationCenterDelegate"}, &.{
+                .{ .name = "userNotificationCenter:willPresentNotification:withCompletionHandler:", .imp = imp(&onPushWillPresent), .types = "v@:@@@?" },
             });
             // v0.10.8：UIScene 生命周期。窗口由此 delegate 建（AppDelegate 不再建窗），
             // Info.plist 的 UISceneDelegateClassName 指向这个运行时注册的类。
@@ -360,6 +418,7 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "readerSession:didDetectTags:", .imp = imp(&onNfcTags), .types = "v@:@@" },
             });
             nfc_block.isa = @ptrCast(&_NSConcreteGlobalBlock);
+            push_auth_block.isa = @ptrCast(&_NSConcreteGlobalBlock);
             // v0.11.0：扫码页（AVCaptureSession + AVCaptureMetadataOutput）
             _ = objc.defineSubclass("ZiltBarcodeVC", "UIViewController", &.{"AVCaptureMetadataOutputObjectsDelegate"}, &.{
                 .{ .name = "viewDidLoad", .imp = imp(&onBarcodeViewDidLoad), .types = "v@:" },
@@ -582,6 +641,7 @@ fn Backend(comptime config: Config) type {
 
         fn onDidFinishLaunching(_: Id, _: Sel, _: Id, options: ?Id) callconv(.c) bool {
             ilog("[ios] didFinishLaunching", .{});
+            ensurePushCenterDelegate();
             // v0.9.4：冷启动深链——系统用 URL 拉起应用时，URL 在 launchOptions 里
             if (options) |opts| {
                 if (msg1(?Id, opts, "objectForKey:", objc.nsStringZ("UIApplicationLaunchOptionsURLKey"))) |u| {
@@ -599,7 +659,6 @@ fn Backend(comptime config: Config) type {
             return true;
         }
 
-        const WinRow = struct { id: u32, width: u32, height: u32, visible: bool, focused: bool };
         /// v0.10.10：窗口句柄——scene/window/vc/webview 一起登记，
         /// 事件与 modal 都按 window_id 找自己的 webview / VC。
         const SceneRow = struct {
@@ -616,12 +675,13 @@ fn Backend(comptime config: Config) type {
         /// v0.10.8：scene 连接时建窗口。
         ///
         /// - 窗口按 scene 建（`initWithWindowScene:`），不再用 `UIScreen.mainScreen` 的尺寸；
-        /// - 每个 scene 分配一个窗口 id（首个为 1），窗口表与 scene 表各自独立；
+        /// - v0.10.12：id 来自 `window.create` 预留（NSUserActivity）或从注册表分配
+        ///   最小空闲 id；scenes / wins 表满（8）时不再创建未跟踪的窗口；
         /// - 冷启动深链在 scene 的 connectionOptions 里，补进 `pending_deeplink`，
         ///   由页面加载完成后统一补发（与 v0.9.4 的单窗口语义一致）。
         fn connectScene(self: *Self, scene: Id, options: ?Id) void {
             // v0.10.10：window.create 通过 NSUserActivity 把预留 id 与 URL 带过来；
-            // 没带（系统自己建 scene / 冷启动）就顺序分配。
+            // 没带（系统自己建 scene / 冷启动）就分配空闲 id。
             var id: u32 = 0;
             var win_url: ?[]u8 = null;
             if (options) |opts| {
@@ -631,8 +691,19 @@ fn Backend(comptime config: Config) type {
                     if (self.activityStr(act, "ziltTitle")) |t| ilog("[ios] scene title={s}", .{t});
                 }
             }
-            if (id == 0) id = self.next_win_id;
-            if (id >= self.next_win_id) self.next_win_id = id + 1;
+            if (id == 0) {
+                id = self.wins.allocate() catch |err| {
+                    ilog("[ios] scene connect rejected: {s}", .{@errorName(err)});
+                    return;
+                };
+            } else if (id > window_table.max_windows or self.scenes[id - 1] != null) {
+                ilog("[ios] scene connect invalid id={d}", .{id});
+                return;
+            }
+            if (self.scenes[id - 1] != null) {
+                ilog("[ios] scene connect duplicate id={d}", .{id});
+                return;
+            }
 
             const window = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) Id)(
                 msg0(Id, objc.cls("UIWindow"), "alloc"),
@@ -643,18 +714,13 @@ fn Backend(comptime config: Config) type {
 
             // 先登记窗口行，再设 rootViewController —— `viewDidLoad` 里要按 VC 反查
             // 自己的 window_id，并把 webview 挂到这一行上。
-            if (self.scene_count < self.scenes.len) {
-                self.scenes[self.scene_count] = .{
-                    .scene = scene,
-                    .window = window,
-                    .vc = vc,
-                    .window_id = id,
-                    .url = win_url,
-                };
-                self.scene_count += 1;
-            } else {
-                ilog("[ios] scene table full, window id={d} untracked", .{id});
-            }
+            self.scenes[id - 1] = .{
+                .scene = scene,
+                .window = window,
+                .vc = vc,
+                .window_id = id,
+                .url = win_url,
+            };
 
             // 首个窗口仍是"主窗口"：无窗口上下文的旧调用回落到它
             if (id == 1) {
@@ -668,7 +734,9 @@ fn Backend(comptime config: Config) type {
             const bounds = structMsg(Rect, window, "bounds");
             const w: u32 = @intFromFloat(bounds.size.width);
             const h: u32 = @intFromFloat(bounds.size.height);
-            self.registerWindow(id, w, h);
+            self.registerWindow(id, w, h) catch |err| {
+                ilog("[ios] window register failed id={d}: {s}", .{ id, @errorName(err) });
+            };
             ilog("[ios] scene willConnect id={d}", .{id});
             ilog("[ios] window created {d}x{d}", .{ w, h });
 
@@ -757,13 +825,23 @@ fn Backend(comptime config: Config) type {
         ///
         /// iPhone 不支持第二 scene（同时只显示一个），这里如实返回 null（= `{id:null}`），
         /// 不伪造窗口；真多窗口只在 iPad / Mac Catalyst 生效。
-        fn spawnWindowImpl(_: *anyopaque, opts: ipc.WindowOptions) ?u32 {
+        /// v0.10.12：scenes / wins 表满（8）时返回显式 `WindowLimitReached`
+        /// （经 `window.create` reject 给前端，不再静默丢表）；id 由注册表分配并复用。
+        fn spawnWindowImpl(_: *anyopaque, opts: ipc.WindowOptions) anyerror!?u32 {
             if (!isPad()) {
                 ilog("[ios] window.create blocked: iPhone 单 scene", .{});
                 return null;
             }
-            const id = inst.next_win_id;
-            inst.next_win_id += 1;
+            const id = inst.wins.allocate() catch |err| {
+                ilog("[ios] window.create rejected: {s}", .{@errorName(err)});
+                return err;
+            };
+            var committed = false;
+            defer if (!committed) inst.wins.release(id);
+            inst.wins.register(id, opts.width, opts.height) catch |err| {
+                ilog("[ios] window.register failed id={d}: {s}", .{ id, @errorName(err) });
+                return err;
+            };
 
             const raw_url = opts.url orelse entry_path;
             const rel = if (raw_url.len > 0 and raw_url[0] == '/') raw_url[1..] else raw_url;
@@ -865,8 +943,9 @@ fn Backend(comptime config: Config) type {
                 return null;
             }
 
-            // 先占一行，`window.create` 返回后立刻 `window.list()` 就能看到（与 Android 一致）
-            inst.registerWindow(id, opts.width, opts.height);
+            // 槽位已在分配时占用（`window.create` 返回后立刻 `window.list()` 就能看到）；
+            // 这里只把返回给调用方的结果标记为已提交。
+            committed = true;
             ilog("[ios] window.create id={d} url={s}", .{ id, url_str });
             return id;
         }
@@ -918,7 +997,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn windowIdForScene(self: *Self, scene: Id) ?u32 {
-            for (self.scenes[0..self.scene_count]) |maybe| {
+            for (self.scenes) |maybe| {
                 const row = maybe orelse continue;
                 if (row.scene == scene) return row.window_id;
             }
@@ -926,17 +1005,15 @@ fn Backend(comptime config: Config) type {
         }
 
         /// v0.10.10：窗口句柄查询（vc / webview → window_id 反查，投递与 modal 都用它）
+        /// v0.10.12：下标 = window_id - 1；越界/未占用返回 null。
         fn rowForWindow(self: *Self, id: u32) ?*SceneRow {
-            for (self.scenes[0..self.scene_count]) |*maybe| {
-                if (maybe.*) |*row| {
-                    if (row.window_id == id) return row;
-                }
-            }
+            if (id == 0 or id > window_table.max_windows) return null;
+            if (self.scenes[id - 1]) |*row| return row;
             return null;
         }
 
         fn windowIdForVc(self: *Self, vc: Id) ?u32 {
-            for (self.scenes[0..self.scene_count]) |maybe| {
+            for (self.scenes) |maybe| {
                 const row = maybe orelse continue;
                 if (row.vc == vc) return row.window_id;
             }
@@ -944,7 +1021,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn windowIdForWebview(self: *Self, wv: Id) ?u32 {
-            for (self.scenes[0..self.scene_count]) |maybe| {
+            for (self.scenes) |maybe| {
                 const row = maybe orelse continue;
                 if (row.webview) |w| {
                     if (w == wv) return row.window_id;
@@ -979,7 +1056,7 @@ fn Backend(comptime config: Config) type {
 
         /// 应用级事件（生命周期/深链）才广播给所有窗口
         fn broadcast(self: *Self, json: []const u8) void {
-            for (self.scenes[0..self.scene_count]) |maybe| {
+            for (self.scenes) |maybe| {
                 const row = maybe orelse continue;
                 if (row.webview == null) continue;
                 self.deliverTo(row.window_id, json);
@@ -991,45 +1068,35 @@ fn Backend(comptime config: Config) type {
             self.setWindowState(id, visible, focused);
         }
 
+        fn sceneCount(self: *Self) usize {
+            var n: usize = 0;
+            for (self.scenes) |maybe| {
+                if (maybe != null) n += 1;
+            }
+            return n;
+        }
+
         fn dropScene(self: *Self, scene: Id) void {
-            for (self.scenes[0..self.scene_count]) |*maybe| {
-                if (maybe.*) |*row| {
-                    if (row.scene != scene) continue;
-                    const id = row.window_id;
-                    // 窗口行保留但标记不可见，便于 window.list 解释"刚关的是哪个"
-                    self.setWindowState(id, false, false);
-                    maybe.* = null;
-                    ilog("[ios] scene disconnected id={d}", .{id});
-                    return;
-                }
+            for (&self.scenes, 0..) |*maybe, i| {
+                const row = maybe.* orelse continue;
+                if (row.scene != scene) continue;
+                const id = row.window_id;
+                // v0.10.12：scene 断开即释放窗口槽与 id（下一次 create 可复用该 id）
+                self.setWindowState(id, false, false);
+                maybe.* = null;
+                self.wins.release(id);
+                ilog("[ios] scene disconnected id={d} slot={d} released", .{ id, i });
+                return;
             }
         }
 
-        fn registerWindow(self: *Self, id: u32, width: u32, height: u32) void {
-            for (self.wins[0..self.win_count]) |*w| {
-                if (w.*) |*row| {
-                    if (row.id == id) {
-                        row.width = width;
-                        row.height = height;
-                        return;
-                    }
-                }
-            }
-            if (self.win_count >= self.wins.len) return;
-            self.wins[self.win_count] = .{ .id = id, .width = width, .height = height, .visible = true, .focused = true };
-            self.win_count += 1;
+        /// 登记/更新窗口尺寸；表满（8）返回 `WindowLimitReached`（不静默丢弃）。
+        fn registerWindow(self: *Self, id: u32, width: u32, height: u32) !void {
+            try self.wins.register(id, width, height);
         }
 
         fn setWindowState(self: *Self, id: u32, visible: bool, focused: bool) void {
-            for (self.wins[0..self.win_count]) |*maybe| {
-                if (maybe.*) |*row| {
-                    if (row.id == id) {
-                        row.visible = visible;
-                        row.focused = focused;
-                        return;
-                    }
-                }
-            }
+            _ = self.wins.setState(id, visible, focused);
         }
 
         /// `window.list()` → 真实窗口数组；单窗口查询返回对象。
@@ -1039,9 +1106,11 @@ fn Backend(comptime config: Config) type {
                 var out: std.ArrayListUnmanaged(u8) = .empty;
                 errdefer out.deinit(alloc);
                 out.append(alloc, '[') catch return null;
-                for (self.wins[0..self.win_count], 0..) |maybe, i| {
+                var emitted: usize = 0;
+                for (self.wins.slots) |maybe| {
                     const row = maybe orelse continue;
-                    if (i > 0) out.append(alloc, ',') catch return null;
+                    if (emitted > 0) out.append(alloc, ',') catch return null;
+                    emitted += 1;
                     const js = std.fmt.allocPrint(
                         alloc,
                         "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
@@ -1053,16 +1122,12 @@ fn Backend(comptime config: Config) type {
                 out.append(alloc, ']') catch return null;
                 return out.toOwnedSlice(alloc) catch null;
             }
-            for (self.wins[0..self.win_count]) |maybe| {
-                const row = maybe orelse continue;
-                if (row.id != window_id) continue;
-                return std.fmt.allocPrint(
-                    alloc,
-                    "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
-                    .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
-                ) catch null;
-            }
-            return null;
+            const row = self.wins.getConst(window_id) orelse return null;
+            return std.fmt.allocPrint(
+                alloc,
+                "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
+                .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
+            ) catch null;
         }
 
         fn onViewDidLoad(self: Id, _: Sel) callconv(.c) void {
@@ -1242,7 +1307,7 @@ fn Backend(comptime config: Config) type {
             });
             const win = inst.windowIdForVc(self) orelse 1;
             layoutWebview(self);
-            inst.registerWindow(win, @intFromFloat(size.width), @intFromFloat(size.height));
+            inst.registerWindow(win, @intFromFloat(size.width), @intFromFloat(size.height)) catch {};
             emitEventTo(
                 win,
                 "orientationChanged",
@@ -1499,6 +1564,7 @@ fn Backend(comptime config: Config) type {
                         });
                         ilog("[ios] barcode api={s}", .{jsonField(ev.payload_json, "barcodeApiOk")});
                         ilog("[ios] nfc api={s}", .{jsonField(ev.payload_json, "nfcApiOk")});
+                        ilog("[ios] push api={s}", .{jsonField(ev.payload_json, "pushApiOk")});
                         ilog("[ios] sysinfo {s} {s}", .{
                             jsonField(ev.payload_json, "osName"),
                             jsonField(ev.payload_json, "osVersion"),
@@ -1537,7 +1603,12 @@ fn Backend(comptime config: Config) type {
                             jsonField(ev.payload_json, "winMode"),  jsonField(ev.payload_json, "createdId"),
                             jsonField(ev.payload_json, "win2Ok"),   jsonField(ev.payload_json, "state2Ok"),
                         });
-                        ilog("[ios] scene count={d} windows={d}", .{ inst.scene_count, inst.win_count });
+                        ilog("[ios] winSingleBlocked={s} winLimitOk={s} winReuseOk={s} winFullCount={s} winLimitErr={s} reusedId={s}", .{
+                            jsonField(ev.payload_json, "winSingleBlocked"), jsonField(ev.payload_json, "winLimitOk"),
+                            jsonField(ev.payload_json, "winReuseOk"),      jsonField(ev.payload_json, "winFullCount"),
+                            jsonField(ev.payload_json, "winLimitErr"),     jsonField(ev.payload_json, "reusedId"),
+                        });
+                        ilog("[ios] scene count={d} windows={d}", .{ inst.sceneCount(), inst.wins.count() });
                         ilog("[ios] afterList={s}", .{jsonField(ev.payload_json, "afterList")});
                         ilog("[ios] shareOk={s} hapticOk={s}", .{
                             jsonField(ev.payload_json, "shareOk"),
@@ -1695,6 +1766,8 @@ fn Backend(comptime config: Config) type {
             /// v0.11.0：扫码格式 / NFC 待写记录（JSON 字符串，原生侧解析）
             formats_json: []const u8 = "[]",
             records_json: []const u8 = "[]",
+            /// v0.11.1：推送前台展示策略（banner | none）
+            foreground: []const u8 = "banner",
         };
 
         fn mobileEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
@@ -1708,6 +1781,8 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "barcode")) return startBarcode(alloc, a, window_id);
             if (std.mem.eql(u8, action, "nfcRead")) return startNfc(alloc, a, window_id, "read");
             if (std.mem.eql(u8, action, "nfcWrite")) return startNfc(alloc, a, window_id, "write");
+            // v0.11.1：远程推送注册（APNs；结果经 pushNotification 事件回传）
+            if (std.mem.eql(u8, action, "pushRegister")) return startPushRegister(alloc, a, window_id);
             if (std.mem.eql(u8, action, "pick")) return presentPicker(alloc, a, window_id);
             if (std.mem.eql(u8, action, "save")) return presentSave(alloc, a, window_id);
             if (std.mem.eql(u8, action, "pickFolder")) return presentPickFolder(alloc, a, window_id);
@@ -2168,6 +2243,159 @@ fn Backend(comptime config: Config) type {
             inst.nfc_session = null;
             inst.nfc_delegate = null;
             inst.nfc_stage = 0;
+        }
+
+        // ------------------------------------------------------------------
+        // v0.11.1：远程推送（APNs：权限 → registerForRemoteNotifications → token）
+        // ------------------------------------------------------------------
+
+        const PushAuthBlock = extern struct {
+            isa: ?*anyopaque,
+            flags: c_int,
+            reserved: c_int,
+            invoke: *const fn (?*anyopaque, i8, ?Id) callconv(.c) void,
+            descriptor: *const BlockDescriptor,
+        };
+        var push_auth_block = PushAuthBlock{
+            .isa = null,
+            .flags = 1 << 28,
+            .reserved = 0,
+            .invoke = &onPushAuthReply,
+            .descriptor = &block_descriptor,
+        };
+
+        const PushPresentBlock = extern struct {
+            isa: ?*anyopaque,
+            flags: c_int,
+            reserved: c_int,
+            invoke: ?*const fn (?*anyopaque, c_ulong) callconv(.c) void,
+            descriptor: *const BlockDescriptor,
+        };
+
+        fn ensurePushCenterDelegate() void {
+            const center = msg0(Id, objc.cls("UNUserNotificationCenter"), "currentNotificationCenter");
+            if (inst.push_center_delegate == null) {
+                const d = objc.allocInit(objc.cls("ZiltNotificationCenterDelegate"));
+                if (@intFromPtr(d) == 0) return;
+                inst.push_center_delegate = d;
+            }
+            if (!inst.push_center_ready) {
+                _ = msg1(void, center, "setDelegate:", inst.push_center_delegate);
+                inst.push_center_ready = true;
+            }
+        }
+
+        fn startPushRegister(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            if (inst.push_request != null) return error.PushInProgress;
+            ensurePushCenterDelegate();
+            inst.push_request = try inst.alloc.dupe(u8, a.request_id);
+            inst.push_win = window_id;
+            inst.push_foreground = if (std.mem.eql(u8, a.foreground, "none")) "none" else "banner";
+            inst.push_permission = "unknown";
+            ilog("[ios] push register begin id={s} foreground={s}", .{ a.request_id, inst.push_foreground });
+            const center = msg0(Id, objc.cls("UNUserNotificationCenter"), "currentNotificationCenter");
+            // UNAuthorizationOptionBadge|Sound|Alert|Provisional = 1|2|4|8
+            _ = objc.msgSend(*const fn (Id, Sel, c_ulong, *const PushAuthBlock) callconv(.c) void)(
+                center,
+                objc.sel("requestAuthorizationWithOptions:completionHandler:"),
+                1 | 2 | 4 | 8,
+                &push_auth_block,
+            );
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn onPushAuthReply(_: ?*anyopaque, granted: i8, _: ?Id) callconv(.c) void {
+            if (inst.push_request == null) return;
+            if (granted != 0) {
+                inst.push_permission = "granted";
+                const app = msg0(Id, objc.cls("UIApplication"), "sharedApplication");
+                _ = msg0(void, app, "registerForRemoteNotifications");
+                ilog("[ios] push auth granted -> registerForRemoteNotifications", .{});
+            } else {
+                inst.push_permission = "denied";
+                finishPushRegister(false, null, "PushPermissionDenied");
+            }
+        }
+
+        fn onDidRegisterPush(_: Id, _: Sel, _: Id, device_token: Id) callconv(.c) void {
+            const len: c_ulong = msg0(c_ulong, device_token, "length");
+            const bytes = msg0(?[*]const u8, device_token, "bytes");
+            if (len == 0 or len > 128 or bytes == null) {
+                finishPushRegister(false, null, "PushTokenUnavailable");
+                return;
+            }
+            var token: [256]u8 = undefined;
+            const hex = "0123456789abcdef";
+            const n: usize = @intCast(len);
+            for (bytes.?[0..n], 0..) |b, i| {
+                token[i * 2] = hex[b >> 4];
+                token[i * 2 + 1] = hex[b & 0xf];
+            }
+            finishPushRegister(true, token[0 .. n * 2], null);
+        }
+
+        fn onDidFailPush(_: Id, _: Sel, _: Id, err: ?Id) callconv(.c) void {
+            const code: c_long = if (err) |e| msg0(c_long, e, "code") else 0;
+            ilog("[ios] push register failed code={d}", .{code});
+            finishPushRegister(false, null, "PushNotRegistered");
+        }
+
+        fn finishPushRegister(ok: bool, token: ?[]const u8, err: ?[]const u8) void {
+            const rid = inst.push_request orelse return;
+            inst.push_request = null;
+            defer inst.alloc.free(rid);
+            const payload = if (ok)
+                std.fmt.allocPrint(
+                    inst.alloc,
+                    "{{\"kind\":\"registration\",\"ok\":true,\"requestId\":{f},\"platform\":\"ios\",\"permission\":\"{s}\",\"token\":\"{s}\"}}",
+                    .{ std.json.fmt(rid, .{}), inst.push_permission, token orelse "" },
+                ) catch return
+            else
+                std.fmt.allocPrint(
+                    inst.alloc,
+                    "{{\"kind\":\"registration\",\"ok\":false,\"requestId\":{f},\"platform\":\"ios\",\"permission\":\"{s}\",\"error\":\"{s}\"}}",
+                    .{ std.json.fmt(rid, .{}), inst.push_permission, err orelse "PushRegistrationFailed" },
+                ) catch return;
+            defer inst.alloc.free(payload);
+            emitEventTo(inst.push_win, "pushNotification", payload);
+            ilog("[ios] push register ok={s} id={s} error={s}", .{ boolStr(ok), rid, err orelse "" });
+        }
+
+        const PushMsgPayload = struct { kind: []const u8, platform: []const u8, title: []const u8, body: []const u8 };
+
+        fn onPushWillPresent(_: Id, _: Sel, _: Id, note: Id, completion: ?Id) callconv(.c) void {
+            // 前台展示策略：banner（默认）→ Banner|List|Sound|Badge；none → 0（只发事件）
+            const opts: c_ulong = if (std.mem.eql(u8, inst.push_foreground, "none")) 0 else (1 | 2 | 8 | 16);
+            var title_owned: ?[]u8 = null;
+            defer if (title_owned) |s| inst.alloc.free(s);
+            var body_owned: ?[]u8 = null;
+            defer if (body_owned) |s| inst.alloc.free(s);
+            if (msg0(?Id, note, "request")) |req| {
+                if (msg0(?Id, req, "content")) |content| {
+                    if (msg0(?Id, content, "title")) |t| title_owned = nsToUtf8(inst.alloc, t) catch null;
+                    if (msg0(?Id, content, "body")) |b| body_owned = nsToUtf8(inst.alloc, b) catch null;
+                }
+            }
+            if (std.json.Stringify.valueAlloc(inst.alloc, PushMsgPayload{
+                .kind = "message",
+                .platform = "ios",
+                .title = title_owned orelse "",
+                .body = body_owned orelse "",
+            }, .{})) |payload| {
+                defer inst.alloc.free(payload);
+                emitEvent("pushNotification", payload);
+            } else |_| {}
+            if (completion) |block| {
+                const blk: *const PushPresentBlock = @ptrCast(@alignCast(block));
+                if (blk.invoke) |invoke| {
+                    const raw: *anyopaque = @ptrCast(@constCast(blk));
+                    invoke(raw, opts);
+                }
+            }
+            ilog("[ios] push foreground opts={d}", .{opts});
         }
 
         // ------------------------------------------------------------------

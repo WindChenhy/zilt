@@ -15,8 +15,8 @@
 |---|---|---|---|---|
 | **0.10.10** | ✅ 已落地 | 文档漂移收口 | README / `docs/ZILT.md` 同步 iOS 多窗口事实；移动端登记 `.multi_window`（两端 22→23）；§2.8 补边界 | `zig build test` 绿（含移动端双向防漂移契约）；README 数字与 `interface.zig` 一致 |
 | **0.10.11** | ✅ 已落地 | 去掉 iOS 私有 API（P0） | 模板加 `ZiltScene.swift`，`build.sh` 走 `swiftc` 编译并链接；私有初始化器降级为旧环境兜底 | iPad CI 绿（run 49133894234）+ `scene activation via Swift shim` 出现两次（id=2/3） |
-| **0.10.12** | 待发 | 窗口边界收口 | `scenes` / `wins` 表满（8）时 `create` 返回显式错误而非静默；窗口 id 复用策略 | 新增单测覆盖表满路径；iPhone / iPad CI 各一条断言 |
-| **0.10.13** | 待发 | 文档数字自动校验 | README 能力计数、§2.1 / §2.7 数字由 `interface.zig` 校验（`zig build check-docs`） | 故意改错一个数字 → CI 红 |
+| **0.10.12** | ✅ 已落地 | 窗口边界收口 | `scenes` / `wins` 表满（8）时 `create` 返回显式 `WindowLimitReached` 而非静默；关闭释放后按最小空闲 id 复用（`window_table.zig`） | 新增单测覆盖表满路径；iPhone / iPad CI 各一条断言 |
+| **0.10.13** | ✅ 已落地 | 文档数字自动校验 | README 能力计数、§2.1 / §2.7 数字由 `interface.zig` 校验（`zig build check-docs`；CI 已接入） | 故意改错一个数字 → CI 红 |
 
 ## v0.11.x（能力面）
 
@@ -24,9 +24,9 @@
 |---|---|---|---|---|
 | **0.11.0a** | ✅ 已落地（Android run 49287378652 / iOS run 49291394315） | 移动端系统能力 I：条码扫描（P0） | 新枚举 `barcode`；iOS `AVCaptureMetadataOutput`，Android CameraX + ML Kit bundled；`mobile.barcode.scan()` → `mobileBarcode` | `[ios] barcode api=true probe=err:*`、`[android] barcode api=true`（CI）；真机手测清单 |
 | **0.11.0b** | ✅ 已落地（同上两次运行） | 移动端系统能力 I：NFC NDEF 读 + 写 | 新枚举 `nfc`；iOS `NFCNDEFReaderSession`（需 entitlement + `NFCReaderUsageDescription`），Android `NfcAdapter` reader mode；`mobile.nfc.read/write()` → `mobileNfc` | 无 NFC 硬件时返回 `NfcUnavailable`；真机验证读/写 |
-| **0.11.1** | 待发（P0） | 移动端系统能力 II：远程推送 | `push.register()` + `pushNotification` 事件；APNs / FCM token 与权限状态回传；前台展示策略 | 模拟器验证注册链路与错误码，真机验证收到推送 |
+| **0.11.1** | 部分落地（P0） | 移动端系统能力 II：远程推送 | `window.zilt.mobile.push.register({foreground})` → `pushNotification` 事件；iOS APNs（权限 → registerForRemoteNotifications → token hex）与 Android FCM（POST_NOTIFICATIONS → Firebase token；未配置 google-services → `PushUnconfigured`）；错误码 `PushPermissionDenied` / `PushNotRegistered` / `PushTokenUnavailable` / `PushInProgress`；前台策略 banner/none；`ZiltMessagingService` 收消息/刷新 token | 模拟器断言 push API 注入与错误码；**真机验收（APNs entitlement / google-services.json 收推送）待跑** |
 | **0.11.2** | ✅ 已落地（Android run 49305490973 / iOS run 49298219448） | 真机开发回路 | `zilt mobile run`：构建 → 设备发现 → 安装 → 启动 → 日志流；`--dev-url` 注入壳工程（Android `adb reverse` + `ziltUrl`，iOS `-ZiltDevURL` + `.local`）；`--no-build` / `--dry-run` | CI 用 `--dry-run` 断言命令序列；真机安装/热重载手测 |
-| **0.11.3** | 待发（P1） | 强制隔离 | Isolation Pattern 等价物：危险能力放独立 WebView / 独立进程；插件宿主从「协作式」升级为「强制」 | 负向测试：越权 syscall、未授权 fs 必须被阻断；`sandboxMode` 报告与实际一致 |
+| **0.11.3** | 部分落地（P1） | 强制隔离 | **Windows AppContainer 已落地**：插件进程走 `CreateAppContainerProfile` + `CreateProcessW` SECURITY_CAPABILITIES，插件目录 Modify / 解释器目录 RX / 受控环境块，越权直接 syscall / 未授权 fs 由内核拒绝（负向测试）；`strict` 下 Windows 不再拒载；Linux bwrap / macOS sandbox-exec 强制路径沿用；插件宿主仍保留协作式代理（无 OS 沙箱平台 auto 降级 cooperative） | 负向测试：AppContainer 内读取插件目录外文件被拒绝、Node 解释器可启动；`sandboxMode` 如实上报 `appcontainer`/`bwrap`/`sandbox-exec`/`cooperative` |
 | **0.11.4** | 待发（P1） | 多 webview 细粒度 | `on_new_window` 策略钩子、`reparent`、per-webview 快捷键 / UA、CDP 会话隔离 | 子 webview 生命周期与事件路由测试；`window.open` 可被策略拦截 |
 | **0.11.5** | 部分落地（P2） | 命令内省与检查器 | `__zilt.commands.metadata` 运行时内省（✅ 已落地，单测含 codegen 同源断言）；`zilt shot` 命令行截图；DevTools 元素检查器 | CLI 截图产物进 CI artifact；内省结果与 codegen 一致 |
 | **0.11.6** | 待发（P1） | 1.0 治理 | API 冻结、弃用策略（≥2 minor 窗口）、外部安全审计、CVE 流程 | 冻结清单 + 弃用矩阵；审计报告归档 |

@@ -329,6 +329,16 @@ pub const Options = struct {
     /// v0.8.0：Job Object 模式在 spawn 后把子进程加入 Job（Windows 注入；失败即杀）
     apply_job_fn: ?*const fn (user: ?*anyopaque, child_id: std.process.Child.Id) bool = null,
     apply_job_user: ?*anyopaque = null,
+    /// v0.11.3：AppContainer 强制隔离启动钩子（Windows 注入；kind == .appcontainer 时替代
+    /// std.process.spawn；失败返回错误 → 插件不启动，绝不静默降级）
+    spawn_appcontainer_fn: ?*const fn (
+        user: ?*anyopaque,
+        alloc: std.mem.Allocator,
+        argv: []const []const u8,
+        plugin_root: []const u8,
+        plugin_name: []const u8,
+    ) anyerror!std.process.Child = null,
+    spawn_appcontainer_user: ?*anyopaque = null,
     /// v0.8.1：运行时权限策略（allow/prompt/deny）+ 持久化 ACL 路径
     permission_policy: plugin_acl.Policy = .allow,
     acl_path: ?[]const u8 = null,
@@ -1183,7 +1193,7 @@ pub const Host = struct {
         var spawn_arena = std.heap.ArenaAllocator.init(self.alloc);
         defer spawn_arena.deinit();
         const spawn_alloc = spawn_arena.allocator();
-        const plugin_root_abs = if (kind == .bwrap or kind == .sandbox_exec) blk: {
+        const plugin_root_abs = if (kind == .bwrap or kind == .sandbox_exec or kind == .appcontainer) blk: {
             const cwd = try std.process.currentPathAlloc(hostIo(), spawn_alloc);
             break :blk std.fs.path.resolveAlloc(spawn_alloc, &.{ cwd, inst.root }) catch return error.OutOfMemory;
         } else inst.root;
@@ -1203,7 +1213,20 @@ pub const Host = struct {
         spawn_argv = try sandboxSpawnArgv(spawn_alloc, kind, plugin_root_abs, spawn_argv, hostIo());
 
         inst.intentional.store(false, .release);
-        var child = std.process.spawn(hostIo(), .{
+        var child: std.process.Child = if (kind == .appcontainer) blk: {
+            const spawn_fn = self.opts.spawn_appcontainer_fn orelse {
+                inst.setError("appcontainer spawn unavailable");
+                inst.logLine("appcontainer spawn unavailable");
+                inst.state = .stopped;
+                return error.SandboxUnavailable;
+            };
+            break :blk spawn_fn(self.opts.spawn_appcontainer_user, self.alloc, spawn_argv, plugin_root_abs, inst.manifest.name) catch |e| {
+                inst.setError("spawn failed");
+                inst.state = .stopped;
+                inst.logLine("spawn failed");
+                return e;
+            };
+        } else std.process.spawn(hostIo(), .{
             .argv = spawn_argv,
             .stdin = .pipe,
             .stdout = .pipe,
@@ -1217,8 +1240,8 @@ pub const Host = struct {
         };
 
         inst.child = child;
-        // v0.8.0：Job Object（Windows auto/strict）——加入失败即视为启动失败
-        if (kind == .job) {
+        // v0.8.0/0.11.3：Job Object 资源限制（Windows job / appcontainer 均施加）
+        if (kind == .job or kind == .appcontainer) {
             const ok = if (self.opts.apply_job_fn) |f| f(self.opts.apply_job_user, child.id orelse {
                 child.kill(hostIo());
                 inst.state = .stopped;

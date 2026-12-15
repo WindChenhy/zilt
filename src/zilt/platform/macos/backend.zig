@@ -3501,7 +3501,7 @@ fn Backend(comptime config: Config) type {
             return win;
         }
 
-        fn spawnWindowEntry(backend: *anyopaque, opts: ipc.WindowOptions) ?u32 {
+        fn spawnWindowEntry(backend: *anyopaque, opts: ipc.WindowOptions) anyerror!?u32 {
             const self: *Self = @ptrCast(@alignCast(backend));
             if (!isMainThread()) {
                 log.print("[macos] spawn_window off-main-thread → refused", .{});

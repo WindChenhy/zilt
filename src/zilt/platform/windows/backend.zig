@@ -22,6 +22,7 @@ const com = @import("com.zig");
 const win32 = @import("win32.zig");
 const wv2 = @import("webview2.zig");
 const loader = @import("loader.zig");
+const appcontainer = @import("appcontainer.zig"); // v0.11.3：插件 AppContainer 强制隔离
 const web_extensions = @import("web_extensions.zig"); // v0.7.3 H19（advisory）
 const tray_mod = @import("tray.zig");
 const toast_mod = @import("toast.zig");
@@ -231,11 +232,14 @@ pub fn run(comptime config: Config) !void {
                 // v0.7.7：插件日志/状态快照落 <appData>（与 store/fs 同一数据根）
                 .app_data_root = app_data.rootDirectory(alloc, config.data_dir, config.app_id) catch null,
                 .child_pid_fn = B.pluginChildPid,
-                // v0.8.0：沙箱（auto → Job Object；strict 在 AppContainer 实装前拒载）
+                // v0.8.0/0.11.3：沙箱（auto/strict → AppContainer + Job Object 资源限制）
                 .sandbox_mode = config.plugin_sandbox,
                 .sandbox_available = plugin_sandbox.detect(),
                 .apply_job_fn = B.pluginApplyJob,
                 .apply_job_user = backend,
+                // v0.11.3：AppContainer 强制隔离（文件/网络由内核拒绝；strict 可用）
+                .spawn_appcontainer_fn = appcontainer.spawn,
+                .spawn_appcontainer_user = null,
                 .permission_policy = config.plugin_permissions,
             },
         };
@@ -5194,7 +5198,7 @@ fn Backend(comptime config: Config) type {
             return req.ok;
         }
 
-        fn spawnWindowFromBackend(backend_ptr: *anyopaque, opts: ipc.WindowOptions) ?u32 {
+        fn spawnWindowFromBackend(backend_ptr: *anyopaque, opts: ipc.WindowOptions) anyerror!?u32 {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
             const main = self.mainWindow() orelse return null;
             var req = SpawnReq{ .opts = opts };

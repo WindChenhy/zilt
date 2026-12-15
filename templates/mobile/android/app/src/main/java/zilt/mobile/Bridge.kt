@@ -70,6 +70,9 @@ object Bridge {
     external fun nativeOnLifecycle(event: String)
 
     @JvmStatic
+    external fun nativeOnWindowDestroyed(windowId: Int)
+
+    @JvmStatic
     external fun nativeOnSafeArea(top: Int, right: Int, bottom: Int, left: Int)
 
     @JvmStatic
@@ -99,6 +102,16 @@ object Bridge {
     @JvmStatic
     external fun nativeOnNfcResult(json: String)
 
+    // v0.11.1：推送注册结果 / 收到推送 / token 刷新（Kotlin → Zig → pushNotification）
+    @JvmStatic
+    external fun nativeOnPushResult(json: String)
+
+    @JvmStatic
+    external fun nativeOnPushMessage(json: String)
+
+    @JvmStatic
+    external fun nativeOnPushToken(token: String)
+
     // v0.10.7：原生插件结果（Kotlin 插件 → Zig → nativePluginResult 事件）
     @JvmStatic
     external fun nativeOnNativePluginResult(requestId: String, ok: Boolean, json: String)
@@ -122,7 +135,6 @@ object Bridge {
 
     private val windows = LinkedHashMap<Int, WebView>()
     private val activities = LinkedHashMap<Int, MainActivity>()
-    private var nextWindowId = 2
 
     @JvmStatic
     fun registerWindow(id: Int, activity: MainActivity, view: WebView) {
@@ -134,7 +146,6 @@ object Bridge {
     fun unregisterWindow(id: Int) {
         windows.remove(id)
         activities.remove(id)
-        if (nextWindowId <= id) nextWindowId = id + 1
     }
 
     @JvmStatic
@@ -142,11 +153,10 @@ object Bridge {
         main.post { windows[id]?.evaluateJavascript(script, null) }
     }
 
-    /** Zig window.create → 新 WindowActivity；返回字符串 id 供 JNI 解析。 */
+    /** Zig window.create → 新 WindowActivity（v0.10.12：id 由 Zig 注册表分配/复用）。 */
     @JvmStatic
-    fun spawnWindow(url: String, title: String): String {
+    fun spawnWindow(id: Int, url: String, title: String): String {
         val host = activity ?: return ""
-        val id = nextWindowId++
         val intent = Intent(host, WindowActivity::class.java).apply {
             putExtra("ziltWindowId", id)
             putExtra("ziltUrl", url)
@@ -268,6 +278,38 @@ object Bridge {
     @JvmStatic
     fun requestPermission(kind: String) {
         activity?.requestPermission(kind)
+    }
+
+    // ---- v0.11.1：远程推送（FCM）----
+    @Volatile
+    var pushForeground: String = "banner"
+
+    @Volatile
+    var isForeground: Boolean = false
+
+    @JvmStatic
+    fun requestPushRegister(requestId: String, foreground: String) {
+        activity?.requestPushRegister(requestId, foreground)
+    }
+
+    /// 前台推送展示（MessagingService 在 isForeground + policy=banner 时调用）
+    @JvmStatic
+    fun showPushNotification(title: String, body: String) {
+        val ctx = activity?.applicationContext ?: return
+        val manager = ctx.getSystemService(android.app.NotificationManager::class.java) ?: return
+        val channel = android.app.NotificationChannel(
+            "zilt_push",
+            "Zilt Push",
+            android.app.NotificationManager.IMPORTANCE_DEFAULT,
+        )
+        manager.createNotificationChannel(channel)
+        val notif = androidx.core.app.NotificationCompat.Builder(ctx, "zilt_push")
+            .setContentTitle(title.ifEmpty { "Zilt" })
+            .setContentText(body)
+            .setSmallIcon(ctx.applicationInfo.icon)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(System.currentTimeMillis().toInt(), notif)
     }
 
     @JvmStatic

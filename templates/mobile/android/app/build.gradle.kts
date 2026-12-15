@@ -69,6 +69,11 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.0")
     implementation("androidx.camera:camera-view:1.4.0")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // v0.11.1：远程推送（FCM）。模板默认不绑定 google-services.json：
+    // 未配置时 push.register() 返回 PushUnconfigured（CI 断言错误码）；
+    // 真机接入按 Firebase 文档加 google-services 插件与 google-services.json 即可。
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 }
 
 // 构建前先跑 Zig（渠道：release 变体用 ReleaseSmall，debug 用 Debug）

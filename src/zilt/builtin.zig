@@ -213,6 +213,8 @@ pub const Args = struct {
     mime_type: ?[]const u8 = null,
     /// v0.10.9：生物识别是否允许回退到设备密码/图案
     allow_device_credential: ?bool = null,
+    /// v0.11.1：推送前台展示策略（mobile.push.register({foreground})：banner | none）
+    foreground: ?[]const u8 = null,
 };
 
 pub fn isBuiltin(method: []const u8) bool {
@@ -504,7 +506,8 @@ fn windowCmd(ctx: ipc.Context, a: Args) ![]u8 {
             .javascript = a.javascript orelse true,
         };
         if (a.window_id) |_| opts.parent = a.window_id;
-        const id = spawn(ctx.backend, opts);
+        // v0.10.12：表满（或后端显式拒绝）必须原样上抛错误，不再静默变 `{id:null}`
+        const id = try spawn(ctx.backend, opts);
         return if (id) |n|
             std.fmt.allocPrint(ctx.allocator, "{{\"id\":{d}}}", .{n})
         else
@@ -744,7 +747,7 @@ fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
         ctx.allocator,
         "{{\"action\":{f},\"text\":{f},\"url\":{f},\"title\":{f},\"kind\":{f}," ++
             "\"reason\":{f},\"request_id\":{f},\"multiple\":{s},\"mime_types\":{s}," ++
-            "\"path\":{f},\"suggested_name\":{f},\"mime_type\":{f},\"allow_device_credential\":{s}}}",
+            "\"path\":{f},\"suggested_name\":{f},\"mime_type\":{f},\"allow_device_credential\":{s},\"foreground\":{f}}}",
         .{
             std.json.fmt(a.action, .{}),
             std.json.fmt(a.text orelse "", .{}),
@@ -759,6 +762,7 @@ fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
             std.json.fmt(a.suggested_name orelse "", .{}),
             std.json.fmt(a.mime_type orelse "", .{}),
             if (a.allow_device_credential orelse false) "true" else "false",
+            std.json.fmt(a.foreground orelse "banner", .{}),
         },
     );
     defer ctx.allocator.free(args);
@@ -1372,8 +1376,16 @@ fn mockWindow(_: *anyopaque, id: u32, cmd: ipc.WindowCmd) bool {
     last_window = id;
     return true;
 }
-fn mockSpawn(_: *anyopaque, _: ipc.WindowOptions) ?u32 {
+fn mockSpawn(_: *anyopaque, _: ipc.WindowOptions) anyerror!?u32 {
     return 7;
+}
+
+fn mockSpawnFull(_: *anyopaque, _: ipc.WindowOptions) anyerror!?u32 {
+    return error.WindowLimitReached;
+}
+
+fn mockSpawnBlocked(_: *anyopaque, _: ipc.WindowOptions) anyerror!?u32 {
+    return null;
 }
 
 var last_system: ?system_api.Request = null;
@@ -1499,6 +1511,19 @@ test "window create and control dispatch through Context" {
     try t.expectEqualStrings("true", applied.?);
     try t.expectEqual(@as(u32, 9), last_window);
     try t.expectEqualStrings("minimize", @tagName(std.meta.activeTag(last_cmd.?)));
+}
+
+test "v0.10.12: window.create 表满返回显式 WindowLimitReached，单 scene 拒绝仍为 id:null" {
+    const t = std.testing;
+    var full_ctx = testContext(t.allocator);
+    full_ctx.spawn_window_fn = mockSpawnFull;
+    try t.expectError(error.WindowLimitReached, dispatch(full_ctx, "__zilt.window", "{\"action\":\"create\"}"));
+
+    var blocked_ctx = testContext(t.allocator);
+    blocked_ctx.spawn_window_fn = mockSpawnBlocked;
+    const blocked = try dispatch(blocked_ctx, "__zilt.window", "{\"action\":\"create\"}");
+    defer t.allocator.free(blocked.?);
+    try t.expectEqualStrings("{\"id\":null}", blocked.?);
 }
 
 test "webview request mapping and clipboard format mapping" {

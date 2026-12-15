@@ -20,8 +20,14 @@ pub const onNativePluginResult = backend.onNativePluginResult;
 // v0.11.0：条码扫描 / NFC 结果
 pub const onBarcodeResult = backend.onBarcodeResult;
 pub const onNfcResult = backend.onNfcResult;
+// v0.11.1：推送注册结果 / 收到推送 / token 刷新
+pub const onPushResult = backend.onPushResult;
+pub const onPushMessage = backend.onPushMessage;
+pub const onPushToken = backend.onPushToken;
 // v0.10.8：真实窗口尺寸
 pub const onWindowSize = backend.onWindowSize;
+// v0.10.12：窗口销毁（Kotlin Activity.onDestroy → 释放 id 槽位供复用）
+pub const onWindowDestroyed = backend.onWindowDestroyed;
 pub const onPermissionResult = backend.onPermissionResult;
 pub const onLifecycle = backend.onLifecycle;
 pub const onSafeArea = backend.onSafeArea;

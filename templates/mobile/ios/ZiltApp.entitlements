@@ -30,5 +30,13 @@
 		<string>NDEF</string>
 		<string>TAG</string>
 	</array>
+	<!-- v0.11.1：远程推送（APNs）。真机启用步骤：
+	     1) Apple Developer 后台为 App ID 勾选 Push Notifications 并重新生成描述文件；
+	     2) 取消下面 aps-environment 注释（真机签名时随本文件传入 codesign）。
+	     CI 模拟器 ad-hoc 不传本文件，因此不会因缺少 Push 能力而签名失败。 -->
+	<!--
+	<key>aps-environment</key>
+	<string>development</string>
+	-->
 </dict>
 </plist>

@@ -58,6 +58,10 @@ pub const mcp = @import("mcp.zig");
 pub const net = @import("net.zig");
 pub const protocol = @import("protocol.zig");
 pub const sys = @import("sys.zig");
+/// v0.10.12：移动端固定容量窗口注册表（id 分配 / 复用 / 表满显式错误）
+pub const window_table = @import("window_table.zig");
+/// v0.10.13：能力矩阵（文档数字校验工具的唯一来源）
+pub const platform_interface = @import("platform/interface.zig");
 
 /// 平台模块（Windows 后端内部使用；用户一般无需直接接触）
 pub const platform_windows = @import("platform/windows/mod.zig");
@@ -80,6 +84,7 @@ pub fn run(comptime config: Config) !void {
 }
 
 test {
+    _ = @import("window_table.zig");
     _ = @import("version.zig");
     _ = @import("protocol.zig");
     _ = @import("inflate.zig");
@@ -172,6 +177,7 @@ test {
     _ = @import("png.zig");
     _ = @import("ico.zig");
     if (builtin.os.tag == .windows) {
+        _ = @import("platform/windows/appcontainer.zig"); // v0.11.3：AppContainer 负向测试
         _ = @import("platform/windows/backend.zig");
         _ = @import("platform/windows/sqlite.zig");
         _ = @import("platform/windows/headless.zig");

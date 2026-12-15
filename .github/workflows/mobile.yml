@@ -237,6 +237,8 @@ jobs:
           grep -qF "[ios] winSingleOk=true" ios-run.log
           grep -qF "winGhostOk=true" ios-run.log
           grep -qF "winCreateBlocked=true" ios-run.log
+          # v0.10.12：iPhone 单 scene 拒绝仍为 {id:null}（不得误报表满错误）
+          grep -qF "[ios] winSingleBlocked=true" ios-run.log
           grep -qF "evtOnceOk=true" ios-run.log
           grep -qF "[ios] scene count=1 windows=1" ios-run.log
           # v0.10.3：Keychain 加密 store + 移动事件对齐
@@ -332,7 +334,7 @@ jobs:
           sleep 25
           xcrun simctl spawn "$IPAD" log show --last 3m --style compact \
             --predicate 'processImagePath CONTAINS "ZiltApp"' > ios-ipad-run.log 2>&1 || true
-          grep -a "winMode\|win2 marker\|window.create\|scene willConnect\|win2Ok" ios-ipad-run.log | tail -20 || true
+          grep -a "winMode\|win2 marker\|window.create\|scene willConnect\|win2Ok\|winLimit\|winReuse\|released" ios-ipad-run.log | tail -30 || true
           xcrun simctl io "$IPAD" screenshot ipad-shot.png || true
 
           grep -qF "[ios] winMode=multi" ios-ipad-run.log
@@ -340,8 +342,10 @@ jobs:
           grep -qF "state2Ok=true" ios-ipad-run.log
           grep -qF "[ios] window.create id=2" ios-ipad-run.log
           grep -qF "[ios] scene willConnect id=2" ios-ipad-run.log
+          # v0.10.12：表满（8）第 9 次 create 显式 WindowLimitReached；关闭后复用释放的 id
+          grep -qF "winLimitOk=true winReuseOk=true" ios-ipad-run.log
           grep -aE "\[ios\] win2 marker win=2 href=[^ ]*win2=1 leaked=0" ios-ipad-run.log
-          echo "iPad 多窗口断言通过（create id 在列表 / state(id) / 第二窗口事件无泄漏）"
+          echo "iPad 多窗口断言通过（create id 在列表 / state(id) / 窗口表满显式错误 / id 复用 / 第二窗口事件无泄漏）"
 
       - name: Upload evidence
         if: always()

@@ -125,6 +125,9 @@ pub const Capability = enum {
     /// v0.11.0：NFC NDEF 读 / 写（iOS CoreNFC `NFCNDEFReaderSession` / Android `NfcAdapter`
     /// reader mode；`mobile.nfc.read()/write()` → `mobileNfc` 事件；无硬件 → `NfcUnavailable`）
     nfc,
+    /// v0.11.1：远程推送（iOS APNs / Android FCM；`mobile.push.register()` →
+    /// `pushNotification` 事件；未配置/无权限/模拟器返回明确错误码）
+    push,
 };
 
 /// Windows 后端当前实现的能力（v0.1.24 实测面）。
@@ -214,6 +217,8 @@ pub const ios_capabilities = [_]Capability{
     // v0.11.0：条码扫描（AVCaptureMetadataOutput）+ NFC NDEF（CoreNFC）
     .barcode,
     .nfc,
+    // v0.11.1：远程推送（APNs）
+    .push,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -260,6 +265,8 @@ pub const android_capabilities = [_]Capability{
     // v0.11.0：条码扫描（CameraX + ML Kit bundled）+ NFC NDEF（NfcAdapter reader mode）
     .barcode,
     .nfc,
+    // v0.11.1：远程推送（FCM）
+    .push,
     .safe_area,
     .orientation,
     .mobile_lifecycle,
@@ -617,6 +624,8 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         // v0.11.0：条码扫描（CameraX+ML Kit / AVCaptureMetadataOutput）与 NFC NDEF 读写
         .barcode,
         .nfc,
+        // v0.11.1：远程推送（APNs / FCM）
+        .push,
     };
     // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`

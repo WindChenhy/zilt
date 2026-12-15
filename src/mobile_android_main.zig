@@ -134,6 +134,42 @@ pub export fn Java_zilt_mobile_Bridge_nativeOnNfcResult(
     zilt.mobile_android.onNfcResult(text);
 }
 
+/// v0.11.1：推送注册结果（Kotlin → Zig → `pushNotification` 事件）
+pub export fn Java_zilt_mobile_Bridge_nativeOnPushResult(
+    env: ?*jni.Env,
+    _: ?*anyopaque,
+    json: jni.jstring,
+) callconv(.c) void {
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onPushResult(text);
+}
+
+/// v0.11.1：收到推送消息（FirebaseMessagingService → Zig → `pushNotification` 事件）
+pub export fn Java_zilt_mobile_Bridge_nativeOnPushMessage(
+    env: ?*jni.Env,
+    _: ?*anyopaque,
+    json: jni.jstring,
+) callconv(.c) void {
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onPushMessage(text);
+}
+
+/// v0.11.1：FCM token 刷新（FirebaseMessagingService.onNewToken → Zig）
+pub export fn Java_zilt_mobile_Bridge_nativeOnPushToken(
+    env: ?*jni.Env,
+    _: ?*anyopaque,
+    token: jni.jstring,
+) callconv(.c) void {
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, token) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onPushToken(text);
+}
+
 pub export fn Java_zilt_mobile_Bridge_nativeOnNativePluginResult(
     env: ?*jni.Env,
     clazz: jni.jclass,
@@ -160,6 +196,15 @@ pub export fn Java_zilt_mobile_Bridge_nativeOnWindowSize(
     _ = clazz;
     if (width <= 0 or height <= 0) return;
     zilt.mobile_android.onWindowSize(@intCast(width), @intCast(height));
+}
+
+pub export fn Java_zilt_mobile_Bridge_nativeOnWindowDestroyed(
+    env: ?*jni.Env,
+    clazz: jni.jclass,
+    window_id: c_int,
+) callconv(.c) void {
+    _ = clazz;
+    zilt.mobile_android.onWindowDestroyed(env, @intCast(window_id));
 }
 
 pub export fn Java_zilt_mobile_Bridge_nativeOnPermissionResult(

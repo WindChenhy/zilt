@@ -208,7 +208,7 @@ fn macosPendingStep(b: *std.Build, name: []const u8, desc: []const u8, hint: []c
 /// Win32 导入库（未声明的 extern 会在链接期报 undefined symbol，
 /// 因此按需显式列全；MinGW 自带这些导入库，无需 MSVC）。
 fn linkWindowsLibs(module: *std.Build.Module) void {
-    for ([_][]const u8{ "user32", "gdi32", "ole32", "advapi32", "comdlg32", "shell32", "wtsapi32" }) |lib| {
+    for ([_][]const u8{ "user32", "gdi32", "ole32", "advapi32", "comdlg32", "shell32", "wtsapi32", "userenv" }) |lib| {
         module.linkSystemLibrary(lib, .{});
     }
 }
@@ -665,6 +665,18 @@ pub fn build(b: *std.Build) void {
     plugin_api_check_run.setEnvironmentVariable("ZILT_CHECK_PLUGIN_API", "1");
     const plugin_api_check_step = b.step("check-plugin-api", "Verify docs/PLUGIN_API.md matches the generator");
     plugin_api_check_step.dependOn(&plugin_api_check_run.step);
+
+    // ---- v0.10.13：README / docs/ZILT.md 能力数字与 interface.zig 对照 ----
+    const check_docs_mod = b.createModule(.{
+        .root_source_file = b.path("src/tools/check_docs.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zilt", .module = zilt_mod }},
+    });
+    const check_docs_exe = b.addExecutable(.{ .name = "zilt-check-docs", .root_module = check_docs_mod });
+    const check_docs_run = b.addRunArtifact(check_docs_exe);
+    const check_docs_step = b.step("check-docs", "Verify README / docs/ZILT.md capability numbers against interface.zig");
+    check_docs_step.dependOn(&check_docs_run.step);
 
     // ---- capability 清单（v0.1.11）：构建时由编译期 security 配置生成 ----
     const cap_mod = b.createModule(.{

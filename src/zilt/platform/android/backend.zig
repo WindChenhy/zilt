@@ -28,6 +28,7 @@ const fs_shared = @import("../../fs_shared.zig");
 const mobile_plugins = @import("../../mobile_plugins.zig");
 const http_shared = @import("../../http_shared.zig");
 const net = @import("../../net.zig");
+const window_table = @import("../../window_table.zig");
 const Config = @import("../../config.zig").Config;
 const jni = @import("jni.zig");
 
@@ -63,6 +64,10 @@ var g_pick_result: ?*const fn (json: []const u8) void = null;
 /// v0.11.0：扫码 / NFC 结果（Kotlin → Zig）
 var g_barcode_result: ?*const fn (json: []const u8) void = null;
 var g_nfc_result: ?*const fn (json: []const u8) void = null;
+/// v0.11.1：推送注册结果 / 收到推送 / token 刷新（Kotlin → Zig）
+var g_push_result: ?*const fn (json: []const u8) void = null;
+var g_push_message: ?*const fn (json: []const u8) void = null;
+var g_push_token: ?*const fn (token: []const u8) void = null;
 /// v0.10.7：定位结果（LocationManager 回调 → mobileLocation 事件）
 var g_location_result: ?*const fn (json: []const u8) void = null;
 /// v0.10.7：生物识别结果（BiometricPrompt → mobileBiometric）
@@ -71,6 +76,8 @@ var g_biometric_result: ?*const fn (json: []const u8) void = null;
 var g_native_plugin_result: ?*const fn (request_id: []const u8, ok: bool, json: []const u8) void = null;
 /// v0.10.8：真实窗口尺寸（Kotlin → 窗口注册表）
 var g_window_size: ?*const fn (width: u32, height: u32) void = null;
+/// v0.10.12：窗口销毁（Kotlin Activity.onDestroy → 释放句柄与 id 槽位供复用）
+var g_window_destroyed: ?*const fn (env: ?*jni.Env, window_id: u32) void = null;
 var g_permission_result: ?*const fn (kind: []const u8, granted: bool) void = null;
 var g_lifecycle: ?*const fn (event: []const u8) void = null;
 var g_safe_area: ?*const fn (top: i32, right: i32, bottom: i32, left: i32) void = null;
@@ -122,6 +129,18 @@ pub fn onNfcResult(json: []const u8) void {
     if (g_nfc_result) |f| f(json);
 }
 
+pub fn onPushResult(json: []const u8) void {
+    if (g_push_result) |f| f(json);
+}
+
+pub fn onPushMessage(json: []const u8) void {
+    if (g_push_message) |f| f(json);
+}
+
+pub fn onPushToken(token: []const u8) void {
+    if (g_push_token) |f| f(token);
+}
+
 pub fn onLocationResult(json: []const u8) void {
     if (g_location_result) |f| f(json);
 }
@@ -136,6 +155,11 @@ pub fn onNativePluginResult(request_id: []const u8, ok: bool, json: []const u8) 
 
 pub fn onWindowSize(width: u32, height: u32) void {
     if (g_window_size) |f| f(width, height);
+}
+
+/// v0.10.12：Kotlin 侧窗口销毁（含系统返回/关闭）→ 释放句柄并回收窗口 id。
+pub fn onWindowDestroyed(env: ?*jni.Env, window_id: u32) void {
+    if (g_window_destroyed) |f| f(env, window_id);
 }
 
 pub fn onPermissionResult(kind: []const u8, granted: bool) void {
@@ -202,11 +226,10 @@ fn Backend(comptime config: Config) type {
         /// 冒烟探针是否已注入（只对首窗口跑一次）
         probe_started: bool = false,
         last_safe_area: [4]i32 = .{ 0, 0, 0, 0 },
-        /// v0.10.8：真实窗口注册表 + 每窗 Activity/WebView
-        wins: [8]?WinRow = @splat(null),
-        win_count: usize = 0,
-        handles: [8]?WinHandle = @splat(null),
-        handle_count: usize = 0,
+        /// v0.10.12：真实窗口注册表（固定 8 槽；表满 create 显式 WindowLimitReached，
+        /// 释放后 id 按最小空闲复用）+ 每窗 Activity/WebView 句柄（下标 = id - 1）。
+        wins: window_table.Registry = .{},
+        handles: [window_table.max_windows]?WinHandle = @splat(null),
         current_window: u32 = 1,
         /// v0.10.4：ACL 运行时授权表（`{files_dir}/acl.json`；与 Linux/Windows 同语义）。
         /// `install()` 里 init（path=null），`startImpl()` 拿到 files_dir 后补 path。
@@ -221,6 +244,8 @@ fn Backend(comptime config: Config) type {
         /// 第二次请求在 JNI 派发前就返回 error.PickInProgress，避免两个 SAF 流程
         /// 争抢同一个 pending 槽位（Kotlin 侧另有同样的兜底保护）。
         pick_pending: bool = false,
+        /// v0.11.1：推送注册发起窗口
+        push_win: u32 = 1,
         /// v0.11.0：扫码 / NFC 的发起窗口（结果只回这一个窗口）
         barcode_win: u32 = 1,
         nfc_win: u32 = 1,
@@ -234,10 +259,14 @@ fn Backend(comptime config: Config) type {
             g_pick_result = &pickResultImpl;
             g_barcode_result = &barcodeResultImpl;
             g_nfc_result = &nfcResultImpl;
+            g_push_result = &pushResultImpl;
+            g_push_message = &pushMessageImpl;
+            g_push_token = &pushTokenImpl;
             g_location_result = &locationResultImpl;
             g_biometric_result = &biometricResultImpl;
             g_native_plugin_result = &nativePluginResultImpl;
             g_window_size = &windowSizeImpl;
+            g_window_destroyed = &windowDestroyedImpl;
             g_permission_result = &permissionResultImpl;
             g_lifecycle = &lifecycleImpl;
             g_safe_area = &safeAreaImpl;
@@ -272,8 +301,11 @@ fn Backend(comptime config: Config) type {
             inst.activity = globalRef(env, activity);
             inst.webview = globalRef(env, webview);
             inst.current_window = window_id;
-            inst.registerWindow(window_id, config.width, config.height);
-            inst.registerHandle(window_id, activity, webview);
+            inst.registerWindow(window_id, config.width, config.height) catch |err| {
+                alog("[android] window register rejected id={d}: {s}", .{ window_id, @errorName(err) });
+                return err;
+            };
+            try inst.registerHandle(window_id, activity, webview);
             // v0.10.8：各窗口共享同一沙盒根；files_dir/app_id 只初始化一次
             if (inst.files_dir.len == 0) inst.files_dir = try inst.alloc.dupe(u8, files_dir);
             if (inst.app_id.len == 0) inst.app_id = try inst.alloc.dupe(u8, app_id);
@@ -364,7 +396,6 @@ fn Backend(comptime config: Config) type {
             };
         }
 
-        const WinRow = struct { id: u32, width: u32, height: u32, visible: bool, focused: bool };
         const WinHandle = struct {
             id: u32,
             /// 每个窗口各自持有全局引用（窗口重建时只释放自己那份）
@@ -373,33 +404,19 @@ fn Backend(comptime config: Config) type {
             loaded: bool = false,
         };
 
-        fn registerHandle(self: *Self, id: u32, activity: jni.jobject, webview: jni.jobject) void {
-            for (self.handles[0..self.handle_count]) |*maybe| {
-                if (maybe.*) |*h| {
-                    if (h.id == id) {
-                        h.activity = activity;
-                        h.webview = webview;
-                        h.loaded = false;
-                        return;
-                    }
-                }
-            }
-            if (self.handle_count >= self.handles.len) return;
-            self.handles[self.handle_count] = .{
+        fn registerHandle(self: *Self, id: u32, activity: jni.jobject, webview: jni.jobject) !void {
+            if (id == 0 or id > window_table.max_windows) return error.InvalidWindowId;
+            self.handles[id - 1] = .{
                 .id = id,
                 .activity = activity,
                 .webview = webview,
                 .loaded = false,
             };
-            self.handle_count += 1;
         }
 
         fn findHandle(self: *Self, id: u32) ?*WinHandle {
-            for (self.handles[0..self.handle_count]) |*maybe| {
-                if (maybe.*) |*h| {
-                    if (h.id == id) return h;
-                }
-            }
+            if (id == 0 or id > window_table.max_windows) return null;
+            if (self.handles[id - 1]) |*h| return h;
             return null;
         }
 
@@ -425,21 +442,45 @@ fn Backend(comptime config: Config) type {
             _ = jni.callStaticVoid(g.env, "evaluateJsForWindow", "(ILjava/lang/String;)V", &args);
         }
 
-        fn spawnWindowImpl(_: *anyopaque, opts: ipc.WindowOptions) ?u32 {
+        fn spawnWindowImpl(_: *anyopaque, opts: ipc.WindowOptions) anyerror!?u32 {
+            // v0.10.12：表满（8）显式 WindowLimitReached；id 由注册表分配并复用
+            const id = inst.wins.allocate() catch |err| {
+                alog("[android] window.create rejected: {s}", .{@errorName(err)});
+                return err;
+            };
+            var committed = false;
+            defer if (!committed) inst.wins.release(id);
+            inst.wins.register(id, opts.width, opts.height) catch |err| return err;
+
             var g = jni.acquire() orelse return null;
             defer g.deinit();
             const url = jni.newString(g.env, opts.url orelse "index.html") orelse return null;
             defer if (g.env.*.DeleteLocalRef) |del| del(g.env, url);
             const title = jni.newString(g.env, opts.title) orelse return null;
             defer if (g.env.*.DeleteLocalRef) |del| del(g.env, title);
-            var args = [_]jni.jvalue{ .{ .l = url }, .{ .l = title } };
-            const id_obj = jni.callStaticObject(g.env, "spawnWindow", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &args) orelse
+            const id_text = std.fmt.allocPrint(inst.alloc, "{d}", .{id}) catch return null;
+            defer inst.alloc.free(id_text);
+            const id_str = jni.newString(g.env, id_text) orelse return null;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, id_str);
+            var args = [_]jni.jvalue{ .{ .i = @intCast(id) }, .{ .l = url }, .{ .l = title } };
+            const id_obj = jni.callStaticObject(g.env, "spawnWindow", "(ILjava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &args) orelse {
+                alog("[android] window.create failed: Bridge.spawnWindow unavailable id={d}", .{id});
                 return null;
+            };
             defer if (g.env.*.DeleteLocalRef) |del| del(g.env, id_obj);
             const text = jni.stringToUtf8(g.env, inst.alloc, id_obj) orelse return null;
             defer inst.alloc.free(text);
-            const id = std.fmt.parseInt(u32, text, 10) catch return null;
-            inst.registerWindow(id, opts.width, opts.height);
+            if (text.len != 0) {
+                const echoed = std.fmt.parseInt(u32, text, 10) catch return null;
+                if (echoed != id) return null;
+            }
+            // 空串 = Kotlin 侧无宿主 Activity / 启动失败（槽位由 defer 释放）
+            if (text.len == 0) {
+                alog("[android] window.create failed: no host activity id={d}", .{id});
+                return null;
+            }
+            committed = true;
+            alog("[android] window.create id={d} url={s}", .{ id, opts.url orelse "index.html" });
             return id;
         }
 
@@ -458,31 +499,12 @@ fn Backend(comptime config: Config) type {
             }
         }
 
-        fn registerWindow(self: *Self, id: u32, width: u32, height: u32) void {
-            for (self.wins[0..self.win_count]) |*maybe| {
-                if (maybe.*) |*row| {
-                    if (row.id == id) {
-                        row.width = width;
-                        row.height = height;
-                        return;
-                    }
-                }
-            }
-            if (self.win_count >= self.wins.len) return;
-            self.wins[self.win_count] = .{ .id = id, .width = width, .height = height, .visible = true, .focused = true };
-            self.win_count += 1;
+        fn registerWindow(self: *Self, id: u32, width: u32, height: u32) !void {
+            try self.wins.register(id, width, height);
         }
 
         fn setWindowState(self: *Self, id: u32, visible: bool, focused: bool) void {
-            for (self.wins[0..self.win_count]) |*maybe| {
-                if (maybe.*) |*row| {
-                    if (row.id == id) {
-                        row.visible = visible;
-                        row.focused = focused;
-                        return;
-                    }
-                }
-            }
+            _ = self.wins.setState(id, visible, focused);
         }
 
         fn windowQueryEntry(backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator) ?[]u8 {
@@ -491,9 +513,11 @@ fn Backend(comptime config: Config) type {
                 var out: std.ArrayListUnmanaged(u8) = .empty;
                 errdefer out.deinit(alloc);
                 out.append(alloc, '[') catch return null;
-                for (self.wins[0..self.win_count], 0..) |maybe, i| {
+                var emitted: usize = 0;
+                for (self.wins.slots) |maybe| {
                     const row = maybe orelse continue;
-                    if (i > 0) out.append(alloc, ',') catch return null;
+                    if (emitted > 0) out.append(alloc, ',') catch return null;
+                    emitted += 1;
                     const js = std.fmt.allocPrint(
                         alloc,
                         "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
@@ -505,16 +529,12 @@ fn Backend(comptime config: Config) type {
                 out.append(alloc, ']') catch return null;
                 return out.toOwnedSlice(alloc) catch null;
             }
-            for (self.wins[0..self.win_count]) |maybe| {
-                const row = maybe orelse continue;
-                if (row.id != window_id) continue;
-                return std.fmt.allocPrint(
-                    alloc,
-                    "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
-                    .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
-                ) catch null;
-            }
-            return null;
+            const row = self.wins.getConst(window_id) orelse return null;
+            return std.fmt.allocPrint(
+                alloc,
+                "{{\"id\":{d},\"width\":{d},\"height\":{d},\"visible\":{s},\"focused\":{s},\"title\":{f}}}",
+                .{ row.id, row.width, row.height, boolStr(row.visible), boolStr(row.focused), std.json.fmt(config.title, .{}) },
+            ) catch null;
         }
 
         fn fsEnv() fs_shared.Env {
@@ -539,6 +559,16 @@ fn Backend(comptime config: Config) type {
             }
             h.activity = null;
             h.webview = null;
+        }
+
+        /// v0.10.12：窗口 Activity 销毁 → 释放全局引用、清句柄并回收 id 槽位。
+        fn windowDestroyedImpl(env: ?*jni.Env, window_id: u32) void {
+            inst.releaseWindowRefs(env, window_id);
+            if (window_id >= 1 and window_id <= window_table.max_windows) {
+                inst.handles[window_id - 1] = null;
+            }
+            inst.wins.release(window_id);
+            alog("[android] window destroyed id={d}", .{window_id});
         }
 
         fn releaseRefs(env: ?*jni.Env) void {
@@ -832,6 +862,7 @@ fn Backend(comptime config: Config) type {
             alog("[android] barcode api={s} nfc api={s}", .{
                 jsonField(payload, "barcodeApiOk"), jsonField(payload, "nfcApiOk"),
             });
+            alog("[android] push api={s}", .{jsonField(payload, "pushApiOk")});
             alog("[android] nativeOk={s} nativeList={s}", .{
                 jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
             });
@@ -868,7 +899,7 @@ fn Backend(comptime config: Config) type {
 
         fn windowSizeImpl(width: u32, height: u32) void {
             if (width == 0 or height == 0) return;
-            inst.registerWindow(1, width, height);
+            inst.registerWindow(1, width, height) catch {};
             alog("[android] window size {d}x{d}", .{ width, height });
         }
 
@@ -1034,6 +1065,8 @@ fn Backend(comptime config: Config) type {
             /// v0.11.0：扫码格式列表 / NFC 待写记录（JSON 字符串，原样转交 Kotlin）
             formats_json: []const u8 = "[]",
             records_json: []const u8 = "[]",
+            /// v0.11.1：推送前台展示策略（banner | none）
+            foreground: []const u8 = "banner",
         };
 
         fn mobileEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
@@ -1053,6 +1086,8 @@ fn Backend(comptime config: Config) type {
             if (std.mem.eql(u8, action, "barcode")) return startBarcode(alloc, a, window_id);
             if (std.mem.eql(u8, action, "nfcRead")) return startNfc(alloc, a, window_id, "read");
             if (std.mem.eql(u8, action, "nfcWrite")) return startNfc(alloc, a, window_id, "write");
+            // v0.11.1：远程推送注册（FCM；结果经 pushNotification 事件回传）
+            if (std.mem.eql(u8, action, "pushRegister")) return startPushRegister(alloc, a, window_id);
             if (std.mem.eql(u8, action, "permissionStatus")) return permissionStatus(alloc, a.kind);
             if (std.mem.eql(u8, action, "requestPermission")) return requestPermission(alloc, a.kind);
             return error.UnknownMobileAction;
@@ -1265,6 +1300,47 @@ fn Backend(comptime config: Config) type {
         fn nfcResultImpl(json: []const u8) void {
             alog("[android] nfc result {s}", .{json});
             emitEventTo(inst.nfc_win, "mobileNfc", json);
+        }
+
+        /// v0.11.1：推送注册（FCM token / 权限状态；Kotlin → nativeOnPushResult）
+        fn startPushRegister(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+            const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+            const fg = jni.newString(g.env, if (std.mem.eql(u8, a.foreground, "none")) "none" else "banner") orelse return error.JniStringFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, fg);
+            var args = [_]jni.jvalue{ .{ .l = rid }, .{ .l = fg } };
+            inst.push_win = window_id;
+            if (!jni.callStaticVoid(g.env, "requestPushRegister", "(Ljava/lang/String;Ljava/lang/String;)V", &args)) {
+                return error.PushUnavailable;
+            }
+            alog("[android] push register requested id={s}", .{a.request_id});
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+        }
+
+        fn pushResultImpl(json: []const u8) void {
+            alog("[android] push result {s}", .{json});
+            emitEventTo(inst.push_win, "pushNotification", json);
+        }
+
+        fn pushMessageImpl(json: []const u8) void {
+            alog("[android] push message {s}", .{json});
+            emitEvent("pushNotification", json);
+        }
+
+        fn pushTokenImpl(token: []const u8) void {
+            alog("[android] push token refreshed", .{});
+            const payload = std.fmt.allocPrint(
+                inst.alloc,
+                "{{\"kind\":\"token\",\"platform\":\"android\",\"token\":{f}}}",
+                .{std.json.fmt(token, .{})},
+            ) catch return;
+            defer inst.alloc.free(payload);
+            emitEvent("pushNotification", payload);
         }
 
         fn permissionStatus(alloc: std.mem.Allocator, kind: []const u8) ![]u8 {
@@ -1880,6 +1956,9 @@ const probe_js =
     \\    && typeof window.zilt.mobile.nfc.read === "function");
     \\  const barcodeApiOk = !!(window.zilt.mobile && window.zilt.mobile.barcode
     \\    && typeof window.zilt.mobile.barcode.scan === "function");
+    \\  // v0.11.1：远程推送 API（不在 CI 里真调 register，避免系统权限弹窗挂住探针）
+    \\  const pushApiOk = !!(window.zilt.mobile && window.zilt.mobile.push
+    \\    && typeof window.zilt.mobile.push.register === "function");
     \\  let pluginCount = -1, pluginNames = null, pluginInvoke = null, pluginErr = null;
     \\  let pluginCatErr = null, pluginCatLen = -1;
     \\  try {
@@ -1948,7 +2027,7 @@ const probe_js =
     \\             safeTop: sa.top, safeBottom: sa.bottom,
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,
-    \\             barcodeApiOk: barcodeApiOk, nfcApiOk: nfcApiOk,
+    \\             barcodeApiOk: barcodeApiOk, nfcApiOk: nfcApiOk, pushApiOk: pushApiOk,
     \\             pluginInvoke: pluginInvoke, pluginErr: pluginErr,
     \\             pluginCatErr: pluginCatErr, pluginCatLen: pluginCatLen}});
     \\})();

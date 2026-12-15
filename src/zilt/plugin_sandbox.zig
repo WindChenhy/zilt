@@ -8,7 +8,7 @@
 //! 平台映射（如实上报 `plugins.status().sandboxMode`）：
 //!   | 平台 | 可用能力 | auto 结果 | strict 结果 |
 //!   |---|---|---|---|
-//!   | Windows | Job Object（资源限制/随宿主退出） | `job` | 拒绝（AppContainer 未实装）|
+//!   | Windows | AppContainer（v0.11.3；附加 Job Object 资源限制） | `appcontainer` | `appcontainer` |
 //!   | Linux | bwrap 实测可用时 | `bwrap`，不可用 → `cooperative` | 不可用则拒绝 |
 //!   | macOS | sandbox-exec 实测可用时 | `sandbox-exec`，不可用 → `cooperative` | 不可用则拒绝 |
 //!
@@ -122,7 +122,8 @@ pub fn detect() Kind {
     defer threaded.deinit();
     const io = threaded.io();
     switch (@import("builtin").os.tag) {
-        .windows => return .job,
+        // v0.11.3：Windows 改为 AppContainer（强制文件/网络隔离，strict 可用）
+        .windows => return .appcontainer,
         .macos => return if (sandboxExecUsable(io)) .sandbox_exec else .cooperative,
         else => return if (bwrapUsable(io)) .bwrap else .cooperative,
     }
@@ -264,6 +265,9 @@ test "v0.8.0: plan 三档 × 平台能力" {
     // auto + manifest required → 按 strict 处理
     try testing.expectEqual(Refusal.capability_missing, plan(.auto, .cooperative, .required).refuse);
     try testing.expectEqual(Kind.bwrap, plan(.auto, .bwrap, .required).run);
+    // v0.11.3：Windows AppContainer 在 auto/strict 下均为可用强制隔离
+    try testing.expectEqual(Kind.appcontainer, plan(.auto, .appcontainer, .optional).run);
+    try testing.expectEqual(Kind.appcontainer, plan(.strict, .appcontainer, .optional).run);
     // strict
     try testing.expectEqual(Refusal.capability_missing, plan(.strict, .cooperative, .optional).refuse);
     try testing.expectEqual(Refusal.appcontainer_unimplemented, plan(.strict, .job, .optional).refuse);

@@ -370,8 +370,9 @@ pub const Context = struct {
     window_fn: ?*const fn (backend: *anyopaque, window_id: u32, cmd: WindowCmd) bool = null,
     /// v0.1.18：窗口状态查询（返回 allocator 分配的 JSON，所有权归调用方）。
     window_query_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator) ?[]u8 = null,
-    /// 新建窗口（返回新窗口 id；null = 创建失败/平台不支持）。
-    spawn_window_fn: ?*const fn (backend: *anyopaque, opts: WindowOptions) ?u32 = null,
+    /// 新建窗口（返回新窗口 id；null = 平台不支持/已明确拒绝，如 iPhone 单 scene；
+    /// 错误（如 `WindowLimitReached`）显式上抛给调用方——v0.10.12 不再静默丢表）。
+    spawn_window_fn: ?*const fn (backend: *anyopaque, opts: WindowOptions) anyerror!?u32 = null,
     /// v0.7.0：进程外插件路由钩子（plugin_host.Host.invoke）。dispatch 未命中
     /// 应用命令时调用；返回 null = 非插件方法（继续 UnknownCommand 路径）。
     plugin_fn: ?*const fn (backend: *anyopaque, window_id: u32, alloc: std.mem.Allocator, method: []const u8, args_json: []const u8) anyerror!?[]u8 = null,
@@ -600,7 +601,7 @@ pub const Context = struct {
 
     pub fn newWindow(self: Context, opts: WindowOptions) !u32 {
         const f = self.spawn_window_fn orelse return error.WindowCreateFailed;
-        return f(self.backend, opts) orelse error.WindowCreateFailed;
+        return (try f(self.backend, opts)) orelse error.WindowCreateFailed;
     }
 
     // ---- 剪贴板（v0.1.6；文本）----
@@ -1772,6 +1773,30 @@ const runtime_js_head =
     \\        }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
     \\      }),
     \\    },
+    \\    // v0.11.1：远程推送（APNs / FCM）。register() → Promise，结果走 `pushNotification`
+    \\    // 事件（kind:'registration'）；收到推送 / token 刷新也走同一事件
+    \\    // （kind:'message' / 'token'）。opts.foreground: 'banner'（默认）| 'none'。
+    \\    push: {
+    \\      register: (opts) => new Promise((resolve) => {
+    \\        const o = opts ?? {};
+    \\        const requestId = 'push-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\        let done = false;
+    \\        const finish = (v) => {
+    \\          if (done) return;
+    \\          done = true;
+    \\          off();
+    \\          resolve(v);
+    \\        };
+    \\        const off = window.zilt.on('pushNotification', (p) => {
+    \\          if (!p || p.kind !== 'registration' || p.requestId !== requestId) return;
+    \\          finish(p);
+    \\        });
+    \\        builtin('__zilt.mobile', {
+    \\          action: 'pushRegister', request_id: requestId,
+    \\          foreground: String(o.foreground ?? 'banner'),
+    \\        }).catch((e) => finish({ kind: 'registration', ok: false, requestId: requestId, error: String(e) }));
+    \\      }),
+    \\    },
     \\    },
     \\    // v0.10.7：原生插件（iOS/Android；注册表在原生侧）
     \\    nativePlugins: {
@@ -2416,6 +2441,11 @@ test "v0.11.5: runtime_js exposes commands.metadata" {
     try testing.expect(std.mem.indexOf(u8, runtime_js, "commands: {") != null);
 }
 
+test "v0.11.1: runtime_js exposes mobile.push.register" {
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "pushNotification") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "action: 'pushRegister'") != null);
+}
+
 test "v0.1.23: runtime_js 的版本号来自 version.zig（拼接无语法破坏）" {
     const expected = "    version: '" ++ runtime_version ++ "',\n";
     const at = std.mem.indexOf(u8, runtime_js, expected) orelse {
@@ -2576,7 +2606,7 @@ fn capWindow(backend: *anyopaque, window_id: u32, cmd: WindowCmd) bool {
     cap.window_id = window_id;
     return true;
 }
-fn capSpawn(backend: *anyopaque, opts: WindowOptions) ?u32 {
+fn capSpawn(backend: *anyopaque, opts: WindowOptions) anyerror!?u32 {
     const cap: *WindowCap = @ptrCast(@alignCast(backend));
     cap.spawned = opts;
     return 9;

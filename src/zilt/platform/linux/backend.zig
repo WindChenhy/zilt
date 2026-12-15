@@ -3592,7 +3592,7 @@ fn Backend(comptime config: Config) type {
         // spawn_window_fn（v0.2.1 切片 3）
         // ------------------------------------------------------------------
 
-        fn spawnWindowEntry(backend_ptr: *anyopaque, opts: ipc.WindowOptions) ?u32 {
+        fn spawnWindowEntry(backend_ptr: *anyopaque, opts: ipc.WindowOptions) anyerror!?u32 {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
             const st = self.createWindowInternal(opts) catch |err| {
                 log.print("[linux] spawn window failed: {s}", .{@errorName(err)});

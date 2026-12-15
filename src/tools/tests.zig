@@ -27,6 +27,8 @@ test {
     _ = @import("plugin_dev.zig");
     // v0.8.4：PLUGIN_API 文档生成（确定性 + 官方插件索引排序）
     _ = @import("gen_plugin_api.zig");
+    // v0.10.13：README / docs/ZILT.md 能力数字校验
+    _ = @import("check_docs.zig");
 
     if (builtin.os.tag == .windows) {
         _ = @import("win_env.zig");
