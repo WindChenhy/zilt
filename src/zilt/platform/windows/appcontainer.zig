@@ -410,8 +410,10 @@ test "v0.11.3: AppContainer 允许插件目录写入但拒绝读取宿主文件"
         try std.testing.expect(std.mem.indexOf(u8, s, "TOPSECRET") == null);
     }
 
-    // 3) Node 插件解释器在 AppContainer 内可启动（解释器目录已授予 RX）
-    {
+    // 3) Node 插件解释器在 AppContainer 内可启动（解释器目录已授予 RX）。
+    // 未安装 Node 的 runner（如 Windows ARM64 原生 job）跳过该项，fs 隔离断言仍执行。
+    if (resolveExePath(alloc, "node")) |node_probe| {
+        alloc.free(node_probe);
         var child = try spawn(null, alloc, &.{
             "node", "-e", "require('fs').writeFileSync('node_ok.txt','NODE_OK')",
         }, abs_plugin, "t");
@@ -428,8 +430,8 @@ test "v0.11.3: AppContainer 允许插件目录写入但拒绝读取宿主文件"
             std.debug.print("node under appcontainer term={any}\nstdout={s}\nstderr={s}\n", .{ term, out_text orelse "", err_text orelse "" });
             return error.TestUnexpectedResult;
         }
-    }
-    const node_ok = try cwd.readFileAlloc(io, plugin_dir ++ "\\node_ok.txt", alloc, .limited(64));
-    defer alloc.free(node_ok);
-    try std.testing.expectEqualStrings("NODE_OK", node_ok);
+        const node_ok = try cwd.readFileAlloc(io, plugin_dir ++ "\\node_ok.txt", alloc, .limited(64));
+        defer alloc.free(node_ok);
+        try std.testing.expectEqualStrings("NODE_OK", node_ok);
+    } else |_| {}
 }

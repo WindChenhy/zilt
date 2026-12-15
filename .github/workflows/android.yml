@@ -216,6 +216,8 @@ jobs:
             grep -qF "[android] nativeOk=true" android-run.log
             # v0.11.0：条码 API 已注入（真开相机会挡住后续断言，故只验 API）
             grep -qF "[android] barcode api=true nfc api=true" android-run.log
+            # v0.11.1：远程推送 API 已注入（未配置 google-services 时 register 返回 PushUnconfigured）
+            grep -qF "[android] push api=true" android-run.log
             grep -qF "[android] winListOk=true" android-run.log
             grep -qF "[android] starting window=2" android-run.log
             grep -qF "[android] win2Ok=true" android-run.log
