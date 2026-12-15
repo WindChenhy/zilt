@@ -1208,7 +1208,14 @@ pub const Host = struct {
             const wrapped = std.fmt.bufPrint(&cmd_wrap_buf, "{s}", .{entry_path}) catch return error.OutOfMemory;
             spawn_argv = &.{ "cmd", "/c", wrapped };
         } else if (std.mem.endsWith(u8, entry_rel, ".mjs") or std.mem.endsWith(u8, entry_rel, ".js")) {
-            spawn_argv = &.{ "node", entry_path };
+            // AppContainer：Node 默认 realpathSync 会逐级 lstat 到卷根（D:\），
+            // AppContainer SID 无根目录读属性 → EPERM；保留符号链接跳过 realpath。
+            // 文件隔离由内核 ACL 兜底，不依赖路径规范化。
+            if (kind == .appcontainer) {
+                spawn_argv = &.{ "node", "--preserve-symlinks", "--preserve-symlinks-main", entry_path };
+            } else {
+                spawn_argv = &.{ "node", entry_path };
+            }
         }
         spawn_argv = try sandboxSpawnArgv(spawn_alloc, kind, plugin_root_abs, spawn_argv, hostIo());
 

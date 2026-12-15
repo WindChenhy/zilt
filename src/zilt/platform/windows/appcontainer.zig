@@ -252,8 +252,11 @@ pub fn spawn(
         .id = pi.hProcess,
         .thread_handle = pi.hThread,
         .stdin = .{ .handle = in_w, .flags = .{ .nonblocking = false } },
-        .stdout = .{ .handle = out_r, .flags = .{ .nonblocking = true } },
-        .stderr = .{ .handle = err_r, .flags = .{ .nonblocking = true } },
+        // CreatePipe 创建的是同步管道（非 FILE_FLAG_OVERLAPPED）：Threaded 的
+        // 非阻塞读取路径要求异步句柄，若标记 nonblocking=true 会在首行后读不到后续数据。
+        // 调用方（plugin_host）各自用独立线程阻塞读，这里如实标记为同步。
+        .stdout = .{ .handle = out_r, .flags = .{ .nonblocking = false } },
+        .stderr = .{ .handle = err_r, .flags = .{ .nonblocking = false } },
         .request_resource_usage_statistics = false,
     };
 }
