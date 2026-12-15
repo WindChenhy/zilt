@@ -29,6 +29,8 @@ const mcp = zilt.mcp;
 const builtin_commands = zilt.builtin_commands;
 const shared_system = zilt.system_api;
 const win32 = if (builtin.os.tag == .windows) @import("win32.zig") else {};
+// v0.11.3：headless 插件宿主与 GUI 同走 AppContainer 强制隔离（仅 Windows）
+const appcontainer = if (builtin.os.tag == .windows) @import("appcontainer.zig") else struct {};
 const sqlite_backend = if (builtin.os.tag == .windows)
     @import("sqlite.zig")
 else
@@ -211,6 +213,10 @@ pub fn run(comptime config: zilt.Config, alloc: std.mem.Allocator) !void {
             .sandbox_available = @import("../../plugin_sandbox.zig").detect(),
             .apply_job_fn = headlessApplyJob,
             .apply_job_user = null,
+            // v0.11.3：detect() 在 Windows 返回 appcontainer，headless 必须注入同款启动钩子，
+            // 否则插件 spawn 直接报 SandboxUnavailable（GUI 后端已注入）
+            .spawn_appcontainer_fn = if (builtin.os.tag == .windows) appcontainer.spawn else null,
+            .spawn_appcontainer_user = null,
             .child_pid_fn = headlessChildPid,
             .permission_policy = config.plugin_permissions,
         } };
