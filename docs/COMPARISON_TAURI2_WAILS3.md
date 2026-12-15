@@ -31,7 +31,7 @@
 | 维度 | Zilt | Tauri 2.13 | Wails 3.1 | 判定 | 版本 |
 |---|---|---|---|---|---|
 | 窗口 / 多窗口 | 多窗口 + 子 webview + 形状 mask + per-window UA | 多窗口成熟；multiwebview 仍 unstable（`add_child` / `reparent`） | v3 重做应用/窗口生命周期，多窗口一等公民 | 持平（Zilt 在 mask / child 上更全，Tauri 在 mulitwebview 更深） | — |
-| `window.open` 策略 | 静态三态策略 `webview.new_window`（deny / external / new_window，Windows + Linux；macOS 未接）；`browser_accelerators` 开关仅 Windows（Linux WebKitGTK 无 API、macOS 未接）；无 per-request 回调 | `WindowConfig::on_new_window`、`browser_accelerator_keys` | 未对标 | **落后（小）** | 0.11.4 |
+| `window.open` 策略 | v0.11.4：四态 `webview.new_window`（deny / external / new_window / hook；Windows + Linux）；hook 事件 `webview.new_window` → `webview.onNewWindow(handler)` → `newWindowDecision`（缺省/5s 超时 fail-closed deny；不持 deferral 以免 `window.open` 死锁）；子 webview per-webview UA/加速键/`reparent`/独立 CDP（Win；Linux 加速键仅记录、子 CDP NotSupported）；macOS/移动端未接（编译对齐） | `WindowConfig::on_new_window`、`browser_accelerator_keys` | 未对标 | **Windows/Linux 对齐；macOS/移动端未接（小幅落后）** | 0.11.4 |
 | 菜单 / 托盘 | 菜单 + 托盘 + 托盘挂窗 | 2.13 增 per-item handler、native/template icon、`show_menu` | 菜单 + 托盘 | 小幅落后（2.13 的原生图标集） | 观察 |
 | WebView 面 | eval / devtools / downloads / screenshot / find-in-page 三端；**CDP 仅 Windows**；数据分区 / 子 webview 仅 Windows + Linux，macOS 与移动端无 profile 隔离 | 同类，CEF 可选（v3）；2.13 增 macOS/iOS/Windows profile 隔离与删除 | 同类 | **小幅落后（macOS / 移动端 profile 面）** | 观察 |
 | 资产服务 | 自定义 scheme / AssetLoader，无本地 HTTP | 自定义协议 + `tauri://localhost` | 同类 | 持平 | — |

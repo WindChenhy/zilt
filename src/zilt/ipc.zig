@@ -601,7 +601,12 @@ pub const Context = struct {
 
     pub fn newWindow(self: Context, opts: WindowOptions) !u32 {
         const f = self.spawn_window_fn orelse return error.WindowCreateFailed;
-        return (try f(self.backend, opts)) orelse error.WindowCreateFailed;
+        const id = f(self.backend, opts) catch |err| switch (err) {
+            // 表满显式错误原样上抛；其余后端失败归并 WindowCreateFailed（保持命令错误集稳定）
+            error.WindowLimitReached => return error.WindowLimitReached,
+            else => return error.WindowCreateFailed,
+        };
+        return id orelse error.WindowCreateFailed;
     }
 
     // ---- 剪贴板（v0.1.6；文本）----
@@ -1179,11 +1184,15 @@ const runtime_js_head =
     \\  let webviewEvalSeq = 0;
     \\  let channelSeq = 0;
     \\  let cdpSeq = 0;
+    \\  let childCdpSeq = 0;
     \\  let binarySeq = 0;
     \\  let pdfSeq = 0;
     \\  const webviewEvalWaiters = new Map();
     \\  const cdpWaiters = new Map();
+    \\  const childCdpWaiters = new Map();
     \\  const pdfWaiters = new Map();
+    \\  // v0.11.4：on_new_window 策略钩子（webview.new_window 事件 → 前端决策）
+    \\  let newWindowHandler = null;
     \\  // SQL 参数编码：原生值 → Zig 侧 {kind:'text'|'int'|'real'|'nul', ...}
     \\  const ziltSqlParam = (v) => {
     \\    if (v === null || v === undefined) return { kind: 'nul' };
@@ -1550,6 +1559,13 @@ const runtime_js_head =
     \\      }),
     \\      // v0.3.15：Settings3/6 开关 ABI 往返探针（Windows 实测往返；Linux null）
     \\      settingsProbe: () => builtin('__zilt.webview', { action: 'settingsProbe' }),
+    \\      // v0.11.4：on_new_window 策略钩子（Config.webview.new_window = .hook）。
+    \\      // handler({url,isUserInitiated}) 返回 'deny'|'external'|'new_window'|'allow'
+    \\      // 或其 Promise；缺省/抛错/未知值 fail-closed 为 deny。
+    \\      onNewWindow: (handler) => {
+    \\        newWindowHandler = typeof handler === 'function' ? handler : null;
+    \\        return () => { if (newWindowHandler === handler) newWindowHandler = null; };
+    \\      },
     \\      print: (kind) => builtin('__zilt.webview', { action: 'print', kind: kind ?? 'browser' }),
     \\      cancelDownload: (id) => builtin('__zilt.webview', { action: 'cancelDownload', download_id: id }),
     \\      clearStorage: () => builtin('__zilt.webview', { action: 'clearStorage' }),
@@ -2211,13 +2227,31 @@ const runtime_js_head =
     \\    // v0.1.17: create({partition:'login'}) → 独立 Environment + 独立 user data
     \\    // folder（Cookie/localStorage/IndexedDB 与主页面隔离；同名分区复用同一 env）。
     \\    // eval(id, script) 在子 webview 内执行脚本，返回结果（Promise）。
+    \\    // v0.11.4: create 支持 userAgent / browserAccelerators（per-webview UA / 快捷键）；
+    \\    // reparent / setUserAgent / setBrowserAccelerators / cdp（独立会话 webviewsCdp）。
     \\    webviews: {
-    \\      create: (opts) => builtin('__zilt.webviews', Object.assign({ action: 'create' }, opts ?? {})),
+    \\      create: (opts) => {
+    \\        const o = Object.assign({}, opts ?? {});
+    \\        if (o.userAgent !== undefined) o.user_agent = o.userAgent;
+    \\        if (o.browserAccelerators !== undefined) o.browser_accelerators = o.browserAccelerators;
+    \\        return builtin('__zilt.webviews', Object.assign({ action: 'create' }, o));
+    \\      },
     \\      remove: (id) => builtin('__zilt.webviews', { action: 'remove', id }),
     \\      navigate: (id, url) => builtin('__zilt.webviews', { action: 'navigate', id, url }),
     \\      setBounds: (id, x, y, width, height) => builtin('__zilt.webviews', { action: 'setBounds', id, x, y, width, height }),
     \\      focus: (id) => builtin('__zilt.webviews', { action: 'focus', id }),
     \\      list: () => builtin('__zilt.webviews', { action: 'list' }),
+    \\      // v0.11.4：把子 webview 迁移到另一个窗口（windowId 缺省 1 = 主窗口）
+    \\      reparent: (id, windowId) => builtin('__zilt.webviews', { action: 'reparent', id, window_id: windowId ?? 1 }),
+    \\      setUserAgent: (id, ua) => builtin('__zilt.webviews', { action: 'setUserAgent', id, user_agent: String(ua ?? '') }),
+    \\      setBrowserAccelerators: (id, on) => builtin('__zilt.webviews', { action: 'setBrowserAccelerators', id, enabled: on !== false }),
+    \\      // v0.11.4：子 webview CDP（独立 target/事件名 webviewsCdp，与主 webviewCdp 隔离）
+    \\      cdp: (id, method, params) => new Promise((resolve, reject) => {
+    \\        const rid = ++childCdpSeq;
+    \\        childCdpWaiters.set(rid, { resolve, reject, id });
+    \\        builtin('__zilt.webviews', { action: 'cdp', id, method, rid, params_json: JSON.stringify(params ?? {}) })
+    \\          .catch((e) => { childCdpWaiters.delete(rid); reject(e); });
+    \\      }),
     \\      // eval 异步：Zig 侧 ExecuteScript 完成后发 webviewEval 事件，这里包成 Promise
     \\      eval: (id, script) => {
     \\        const rid = ++webviewEvalSeq;
@@ -2295,6 +2329,39 @@ const runtime_js_tail =
     \\    if (!wait) return;
     \\    cdpWaiters.delete(p.rid);
     \\    if (p.ok) wait.resolve(p.result); else wait.reject(new Error(p.error || 'cdp failed'));
+    \\  });
+    \\  // v0.11.4：子 webview CDP 结果（载荷带 id，与主 webviewCdp 会话/事件隔离）
+    \\  window.zilt.on('webviewsCdp', (p) => {
+    \\    const wait = childCdpWaiters.get(p && p.rid);
+    \\    if (!wait) return;
+    \\    if (p.id != null && p.id !== wait.id) return;
+    \\    childCdpWaiters.delete(p.rid);
+    \\    if (p.ok) wait.resolve(p.result); else wait.reject(new Error(p.error || 'cdp failed'));
+    \\  });
+    \\  // v0.11.4：on_new_window hook —— 事件 → 前端 handler → 决策回传
+    \\  // 缺省 / 抛错 / 超时（5s）一律 fail-closed 为 deny；同一 request_id 只回一次。
+    \\  window.zilt.on('webview.new_window', (p) => {
+    \\    if (!p || p.policy !== 'hook' || p.request_id == null) return;
+    \\    let done = false;
+    \\    const finish = (val) => {
+    \\      if (done) return;
+    \\      done = true;
+    \\      clearTimeout(timer);
+    \\      let d = 'deny';
+    \\      if (typeof val === 'string') d = val.toLowerCase();
+    \\      else if (val === true) d = 'new_window';
+    \\      else if (val && typeof val === 'object' && typeof val.action === 'string') d = val.action.toLowerCase();
+    \\      if (d === 'allow') d = 'new_window';
+    \\      if (d !== 'new_window' && d !== 'external') d = 'deny';
+    \\      builtin('__zilt.webview', { action: 'newWindowDecision', rid: p.request_id, decision: d }).catch(() => {});
+    \\    };
+    \\    const timer = setTimeout(() => finish('deny'), 5000);
+    \\    if (!newWindowHandler) { finish('deny'); return; }
+    \\    try {
+    \\      const r = newWindowHandler({ url: p.url || '', isUserInitiated: !!p.is_user_initiated, policy: p.policy });
+    \\      if (r && typeof r.then === 'function') r.then(finish, () => finish('deny'));
+    \\      else finish(r);
+    \\    } catch (_) { finish('deny'); }
     \\  });
     \\  // v0.3.15 G12：printToPdf 完成回传（rid 匹配）
     \\  window.zilt.on('webviewPdf', (p) => {
@@ -2444,6 +2511,17 @@ test "v0.11.5: runtime_js exposes commands.metadata" {
 test "v0.11.1: runtime_js exposes mobile.push.register" {
     try testing.expect(std.mem.indexOf(u8, runtime_js, "pushNotification") != null);
     try testing.expect(std.mem.indexOf(u8, runtime_js, "action: 'pushRegister'") != null);
+}
+
+test "v0.11.4: runtime_js exposes on_new_window hook and child webview ops" {
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "onNewWindow: (handler)") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "newWindowDecision") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "webviewsCdp") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "reparent: (id, windowId)") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "setBrowserAccelerators") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "o.browser_accelerators") != null);
+    // 缺省 / 超时 fail-closed（定时器回 deny）
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "setTimeout(() => finish('deny'), 5000)") != null);
 }
 
 test "v0.1.23: runtime_js 的版本号来自 version.zig（拼接无语法破坏）" {
@@ -2649,6 +2727,33 @@ test "context.window/newWindow/clipboard 走回调" {
 
     try ctx.clipboardWriteText("hello");
     try testing.expectEqualStrings("hello", cap.clip.?);
+}
+
+test "v0.11.4: Context.newWindow 透传 WindowLimitReached，其它后端错误归并" {
+    var dummy: u8 = 0;
+    const full = struct {
+        fn spawn(_: *anyopaque, _: WindowOptions) anyerror!?u32 {
+            return error.WindowLimitReached;
+        }
+    }.spawn;
+    const broken = struct {
+        fn spawn(_: *anyopaque, _: WindowOptions) anyerror!?u32 {
+            return error.WebViewCallFailed;
+        }
+    }.spawn;
+    const ctx = Context{
+        .allocator = testing.allocator,
+        .msg_allocator = testing.allocator,
+        .backend = @ptrCast(&dummy),
+        .emit_fn = testEmit,
+        .quit_fn = testQuit,
+    };
+    var ctx_full = ctx;
+    ctx_full.spawn_window_fn = full;
+    try testing.expectError(error.WindowLimitReached, ctx_full.newWindow(.{}));
+    var ctx_broken = ctx;
+    ctx_broken.spawn_window_fn = broken;
+    try testing.expectError(error.WindowCreateFailed, ctx_broken.newWindow(.{}));
 }
 
 test "metas reflect command signatures" {

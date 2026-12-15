@@ -24,3 +24,39 @@ async function greetHere() {
     out('错误: ' + e);
   }
 }
+
+// v0.11.4：多 webview 细粒度冒烟探针（只在 ?wvprobe=<token> 的探针窗口启用）。
+// 主窗口通过 BroadcastChannel 请求本窗口上下文执行 list/eval/reparent，
+// 断言 reparent 后子 webview 归属与事件路由确实跟随到目标窗口。
+(() => {
+  const sp = new URLSearchParams(location.search);
+  const flag = sp.get('wvprobe');
+  const probe = sp.get('probe');
+  if (!flag || !probe) return;
+  const bc = new BroadcastChannel('zilt-smoke-wv');
+  bc.onmessage = async (ev) => {
+    const m = ev.data || {};
+    if (m.probe !== probe) return;
+    const reply = (obj) => bc.postMessage(Object.assign({ probe, op: 'result', req: m.req }, obj));
+    try {
+      if (m.op === 'hello') {
+        const st = await window.zilt.window.state();
+        bc.postMessage({ probe, op: 'ready', win: st && st.id });
+      } else if (m.op === 'list') {
+        reply({ list: await window.zilt.webviews.list() });
+      } else if (m.op === 'eval') {
+        const value = await window.zilt.webviews.eval(m.childId, m.script);
+        reply({ value });
+      } else if (m.op === 'reparent') {
+        const ok = await window.zilt.webviews.reparent(m.childId, m.windowId);
+        reply({ ok });
+      } else if (m.op === 'remove') {
+        const ok = await window.zilt.webviews.remove(m.childId);
+        reply({ ok });
+      }
+    } catch (e) {
+      reply({ error: String((e && e.message) || e) });
+    }
+  };
+  bc.postMessage({ probe, op: 'alive' });
+})();

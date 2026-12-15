@@ -5,7 +5,19 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub const NavigationPolicy = enum { allow, external, deny };
-pub const NewWindowPolicy = enum { deny, external, new_window };
+/// v0.11.4：`.hook` = `on_new_window` 策略钩子——事件 `webview.new_window`
+/// 带 `request_id`，由前端 `window.zilt.webview.onNewWindow` 返回决策后经
+/// `__zilt.webview action=newWindowDecision` 回传（缺省/超时 fail-closed deny）。
+pub const NewWindowPolicy = enum { deny, external, new_window, hook };
+/// v0.11.4：hook 决策结果（JS 侧 `'allow'` 视为 `new_window` 别名）。
+pub const NewWindowDecision = enum { deny, external, new_window };
+
+pub fn parseNewWindowDecision(raw: []const u8) ?NewWindowDecision {
+    if (std.ascii.eqlIgnoreCase(raw, "deny") or std.ascii.eqlIgnoreCase(raw, "block")) return .deny;
+    if (std.ascii.eqlIgnoreCase(raw, "external")) return .external;
+    if (std.ascii.eqlIgnoreCase(raw, "new_window") or std.ascii.eqlIgnoreCase(raw, "allow")) return .new_window;
+    return null;
+}
 pub const PermissionPolicy = enum { allow, deny, ask };
 pub const PermissionKind = enum { camera, microphone, location, clipboard, notifications, other_sensors, unknown };
 
@@ -150,6 +162,8 @@ pub const Request = union(enum) {
     /// 返回 {"accelerators":{before,after,restored},"swipe":{...}}；Linux 无对应
     /// API → {"accelerators":null,"swipe":null}。冒烟 c-acc 用。
     settings_probe,
+    /// v0.11.4：`on_new_window` hook 决策回传（与 NewWindowPolicy.hook 配对）。
+    new_window_decision: struct { request_id: i64, decision: NewWindowDecision },
 };
 
 pub const Event = struct {
@@ -178,6 +192,15 @@ test "settings and permission defaults" {
     inline for (.{ PermissionKind.camera, .microphone, .location, .clipboard, .notifications }) |kind| {
         try std.testing.expectEqual(PermissionPolicy.ask, o.permissions.policy(kind));
     }
+}
+
+test "v0.11.4: new window hook decision parsing" {
+    try std.testing.expectEqual(NewWindowDecision.deny, parseNewWindowDecision("deny").?);
+    try std.testing.expectEqual(NewWindowDecision.deny, parseNewWindowDecision("BLOCK").?);
+    try std.testing.expectEqual(NewWindowDecision.external, parseNewWindowDecision("external").?);
+    try std.testing.expectEqual(NewWindowDecision.new_window, parseNewWindowDecision("new_window").?);
+    try std.testing.expectEqual(NewWindowDecision.new_window, parseNewWindowDecision("allow").?);
+    try std.testing.expect(parseNewWindowDecision("unknown") == null);
 }
 
 test {

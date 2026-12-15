@@ -195,6 +195,12 @@ pub fn smokeResult(ctx: Context, payload: struct {
     bench: bool = false,
     // v0.7.0：进程外插件回环（c-plugin——echo/fail/未声明三断言）
     plugin: bool = false,
+    // v0.11.4：on_new_window hook（c-wnhook）+ per-webview UA/快捷键（c-wvua）
+    // + reparent/事件路由（c-wvreparent）+ 子 webview CDP 隔离（c-wvcdp）
+    wnhook: bool = false,
+    wvua: bool = false,
+    wvreparent: bool = false,
+    wvcdp: bool = false,
     appquit: bool = false,
     fatal: ?[]const u8 = null,
 }) void {
@@ -209,10 +215,11 @@ pub fn smokeResult(ctx: Context, payload: struct {
             payload.cdp and payload.shot and payload.hdrs and payload.find and payload.proxy and payload.overlay and payload.proto and payload.ua and
             payload.scheme and payload.privacy and payload.monitor and payload.exp2 and payload.res and payload.dpapi and payload.binipc and
             payload.postbody and payload.upload and payload.iso and payload.sidecar and payload.comp and payload.win3 and payload.pdf and payload.acc and payload.sys2 and payload.bchan and
-            payload.v04 and payload.gpu and payload.bcount and payload.bp and payload.tus and payload.v042 and payload.sched and payload.secret and payload.bench and payload.plugin;
+            payload.v04 and payload.gpu and payload.bcount and payload.bp and payload.tus and payload.v042 and payload.sched and payload.secret and payload.bench and payload.plugin and
+            payload.wnhook and payload.wvua and payload.wvreparent and payload.wvcdp;
         appquit = payload.appquit;
         if (ok) {
-            zilt.log.print("[smoke] ALL CHECKS PASSED (76 checks: core-10 + window-api/eval/webview-api/capability/clipboard-multi/notification/acl/spa + tray-check/taskbar/hotkey/sysinfo/appearance/autostart + store/fs + path/log/state + services + http + ws + webviews + proc + partition + wincontrol + fsops + channel + initupd + http2 + wss + zigev + acl2 + fs2 + cdp + shot + hdrs + find + proxy + overlay + proto + ua + scheme/privacy/monitor/exp2/res/dpapi/binipc/postbody/upload/iso/sidecar/comp/win3/pdf/acc/sys2/bchan/v04/gpu/bcount/bp/tus/v042/sched/secret/bench/plugin + appquit)", .{});
+            zilt.log.print("[smoke] ALL CHECKS PASSED (80 checks: core-10 + window-api/eval/webview-api/capability/clipboard-multi/notification/acl/spa + tray-check/taskbar/hotkey/sysinfo/appearance/autostart + store/fs + path/log/state + services + http + ws + webviews + proc + partition + wincontrol + fsops + channel + initupd + http2 + wss + zigev + acl2 + fs2 + cdp + shot + hdrs + find + proxy + overlay + proto + ua + scheme/privacy/monitor/exp2/res/dpapi/binipc/postbody/upload/iso/sidecar/comp/win3/pdf/acc/sys2/bchan/v04/gpu/bcount/bp/tus/v042/sched/secret/bench/plugin + wnhook/wvua/wvreparent/wvcdp + appquit)", .{});
         } else {
             zilt.log.print("[smoke] FAILED greet={} add={} fail={} user={} event={} mode={} clip={} win={} range={} winevent={} windowapi={} eval={} webview={} capability={} clipmulti={} notification={}", .{
                 payload.greet, payload.add, payload.fail, payload.user, payload.event, payload.mode, payload.clip,
@@ -230,6 +237,7 @@ pub fn smokeResult(ctx: Context, payload: struct {
                 payload.v04, payload.gpu, payload.bcount, payload.bp, payload.tus,
             });
             zilt.log.print("[smoke] FAILED(4) v042={} sched={} secret={} bench={} plugin={}", .{ payload.v042, payload.sched, payload.secret, payload.bench, payload.plugin });
+            zilt.log.print("[smoke] FAILED(5) wnhook={} wvua={} wvreparent={} wvcdp={}", .{ payload.wnhook, payload.wvua, payload.wvreparent, payload.wvcdp });
         }
     }
 

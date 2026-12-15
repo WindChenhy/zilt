@@ -250,6 +250,8 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.window`（移动端） | v0.10.10 起：Android 多 Activity（`create`/`close`/`list` 全通）；iOS 已切 UIScene，`create` 经 `UISceneSessionActivationRequest` 激活新 scene，**iPad 可用、iPhone 返回 `{id:null}`**（系统单 scene）；场景激活走模板自带的 Swift 薄封装（公开 API `UISceneSessionActivationRequest(role:userActivity:options:)`，v0.10.11）；仅在未编入 Swift 的构建里回落到私有桥接 `_initWithSession:role:` | Android 第二窗口为独立 Activity/WebView；iOS 为独立 UIWindowScene |
 | `.multi_window`（移动端） | v0.10.12：窗口表固定容量 8；`window.create` 表满时显式 reject `WindowLimitReached`（不再静默丢表/仍返回 id）；关闭 / Activity 销毁 / scene 断开后释放槽位，重建按**最小空闲 id**复用（1..=8）；iPhone 单 scene 仍按原语义返回 `{id:null}` | 减少并发窗口或复用已关闭窗口 |
 | `.push`（移动端） | v0.11.1：`mobile.push.register({foreground})` → `pushNotification`（registration/message/token）。Android 模板未绑定 google-services.json → `PushUnconfigured`；iOS 模拟器无 APNs entitlement → `PushNotRegistered`/`PushPermissionDenied`；真机收推送按 `ZiltApp.entitlements` 注释开启 Push 能力 | 真机验证 |
+| `.child_webview`（桌面） | v0.11.4：Windows / Linux 支持子 webview per-webview UA（Win Settings2 / Linux WebKitSettings）、浏览器加速键（Win Settings3；Linux 无对等 API 仅记录）、`reparent`（Win `SetParent` + 事件路由跟随 / Linux GtkOverlay 重挂）与子 webview 独立 CDP（仅 Windows，事件 `webviewsCdp` 与主 `webviewCdp` 隔离；Linux 返回 `NotSupported`）；macOS / iOS / Android 未实现子 webview（`SystemNotAvailable`，仅编译对齐；真机验证暂缓） | Windows / Linux 桌面 |
+| `.window.open` 策略（`.hook`） | v0.11.4：Windows（WebView2 `NewWindowRequested`）与 Linux（WebKitGTK `decide-policy`）支持四态 `webview.new_window` + hook：事件 `webview.new_window {url,policy,request_id,is_user_initiated}` → `window.zilt.webview.onNewWindow(handler)` → `newWindowDecision`（`allow` 为 `new_window` 别名；缺省/抛错/5s 超时 fail-closed `deny`）。hook 立即 `put_Handled(1)`/`ignore` 而不持 deferral（持有会让 `window.open` 同步等待导致 JS 线程死锁；`window.open` 返回 null，允许决策后由后端异步开窗）；macOS / iOS / Android 未接新窗口策略（默认阻止，仅编译对齐） | 静态 `deny`/`external`/`new_window`；真机/桌面宿主验证 |
 | `.store`（iOS 模拟器） | ad-hoc 签名下 Keychain 不可用（`SecItemAdd` 返回 `-34018`）→ 降级明文 | 真机验证 |
 | `.mobile` 动作集 | **两端不对称**：共享 `share`/`haptic`/`pick`/`save`/`pickFolder`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
 | `.fs_watch`（macOS） | `renamed_old` / `renamed_new` 不产生（kqueue 不区分 rename 与 delete+create）；added/modified/removed 已实装 | — |
@@ -755,6 +757,7 @@ bash scripts/macos/bundle-mas.sh
 - **ARM64**：交叉构建脚本 + CI job（QEMU 跑模拟，耗时较长）。
 - **边界**：无 server TLS（D8）；无 GNOME 全局/主菜单样式（仅窗口内 GtkPopoverMenuBar）；
   AppImage 随包 WebKit 的沙箱行为随发行版而异（R-5，E2E 显式探测 `SANDBOX_SUPPORT`/`SANDBOX_ACTIVE`）。
+- **v0.11.4 多 webview 细粒度（Linux 实现、编译对齐）**：`on_new_window` hook（`decide-policy` 立即 ignore 后由前端 `newWindowDecision` 触发 `spawnPolicyWindow` / `openExternalUrl`，不持策略决策避免 `window.open` 阻塞）；子 webview per-webview UA（WebKitSettings）、`browser_accelerators` 仅记录并如实上报、`reparent` 走 GtkOverlay 重挂 + sink 归属更新、子 webview CDP 返回 `NotSupported`（WebKitGTK 无 CDP 通道）。**真实桌面宿主/真机行为未在本轮验证**（以 CI 编译 + Xvfb 冒烟边界为准）。
 
 ---
 

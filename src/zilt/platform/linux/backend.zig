@@ -1219,6 +1219,18 @@ fn Backend(comptime config: Config) type {
             height: i32 = 300,
             /// 已登记的用户脚本（窗口销毁 / remove 时统一释放）
             scripts: std.ArrayListUnmanaged(?*c.WebKitUserScript) = .empty,
+            /// v0.11.4：per-webview UA（null = 引擎默认；self.allocator 持有）
+            user_agent: ?[]u8 = null,
+            /// v0.11.4：per-webview 浏览器加速键开关（WebKitGTK 无对等 API，仅记录）
+            browser_accelerators: bool = true,
+        };
+
+        /// v0.11.4：on_new_window hook 挂起请求（立即 ignore 策略决策，避免 window.open
+        /// 等待前端决策而阻塞 JS 线程；决策回传后再 spawnPolicyWindow / external）
+        const PendingNewWindow = struct {
+            id: i64,
+            win_id: u32,
+            url: []u8,
         };
 
         /// 分区 WebContext 表项（key = 规范化后的分区名）。
@@ -1404,6 +1416,9 @@ fn Backend(comptime config: Config) type {
         /// 已派发的插件菜单 worker 数；退出前等待，避免 Host/Backend 被提前释放。
         plugin_menu_workers: std.atomic.Value(usize) = .init(0),
         next_window_id: u32 = 1,
+        /// v0.11.4：on_new_window hook 挂起请求表（不持策略决策；决策后 spawn/external）
+        pending_new_windows: std.ArrayListUnmanaged(PendingNewWindow) = .empty,
+        next_new_window_id: i64 = 1,
         /// 已创建的分区 WebContext（同名复用）
         partitions: std.ArrayListUnmanaged(PartitionCtx) = .empty,
         /// 冒烟模式（ZILT_LINUX_SMOKE=1）：注入 smoke.js，收到结果后按退出码结束
@@ -1529,6 +1544,11 @@ fn Backend(comptime config: Config) type {
         fn deinit(self: *Self) void {
             // 插件菜单 worker 持有 Backend/Host 指针；先排空再销毁窗口与宿主状态。
             self.waitForPluginMenuWorkers();
+            // v0.11.4：未决 on_new_window hook 记录释放（不打开 = fail-closed deny）
+            for (self.pending_new_windows.items) |p| {
+                self.allocator.free(p.url);
+            }
+            self.pending_new_windows.deinit(self.allocator);
             // 主循环退出后可能仍有窗口未 destroy（ctx.quit 路径）→ 逐个释放记录
             while (self.windows.items.len != 0) self.freeWindowState(self.windows.items[0]);
             self.windows.deinit(self.allocator);
@@ -1689,6 +1709,15 @@ fn Backend(comptime config: Config) type {
                 self.allocator.destroy(action);
             }
             st.menu_actions.deinit(self.allocator);
+            // v0.11.4：窗口销毁时挂起的 on_new_window hook 决策一律 deny
+            var pni: usize = 0;
+            while (pni < self.pending_new_windows.items.len) {
+                const p = self.pending_new_windows.items[pni];
+                if (p.win_id == st.id) {
+                    _ = self.pending_new_windows.swapRemove(pni);
+                    self.allocator.free(p.url);
+                } else pni += 1;
+            }
             for (st.child_webviews.items) |cv| self.freeChildView(cv);
             st.child_webviews.deinit(self.allocator);
             if (st.focus_timer != 0) {
@@ -1721,6 +1750,7 @@ fn Backend(comptime config: Config) type {
             }
             cv.scripts.deinit(self.allocator);
             if (cv.partition) |p| self.allocator.free(p);
+            if (cv.user_agent) |ua| self.allocator.free(ua);
             self.allocator.destroy(cv.sink);
             self.allocator.destroy(cv);
         }
@@ -6218,6 +6248,29 @@ fn Backend(comptime config: Config) type {
                         c.webkit_settings_set_user_agent(settings, z.ptr);
                     }
                 },
+                // v0.11.4：on_new_window hook 决策回传（完成挂起的策略决策）
+                .new_window_decision => |dec| {
+                    var found: ?PendingNewWindow = null;
+                    for (self.pending_new_windows.items, 0..) |p, i| {
+                        if (p.id == dec.request_id) {
+                            found = p;
+                            _ = self.pending_new_windows.swapRemove(i);
+                            break;
+                        }
+                    }
+                    const p = found orelse return error.UnknownNewWindowRequest;
+                    defer self.allocator.free(p.url);
+                    switch (dec.decision) {
+                        .deny => {},
+                        .external => {
+                            if (p.url.len != 0) openExternalUrl(p.url);
+                        },
+                        .new_window => {
+                            if (p.url.len != 0) self.spawnPolicyWindow(p.url);
+                        },
+                    }
+                    log.print("[new-window] hook request #{d} -> {s}", .{ dec.request_id, @tagName(dec.decision) });
+                },
                 .eval => |e| return self.syncEval(view, alloc, e.script),
                 // v0.2.1：cookies / clear_storage / 截图 / 取消下载
                 .cookies => |op| return self.cookiesOp(w, op, alloc),
@@ -6936,10 +6989,22 @@ fn Backend(comptime config: Config) type {
                         .y = req.y,
                         .width = req.width,
                         .height = req.height,
+                        .user_agent = if (req.user_agent) |ua| (if (ua.len > 0) try self.allocator.dupe(u8, ua) else null) else null,
+                        .browser_accelerators = req.browser_accelerators,
                     };
                     self.attachIpc(sink, view_ucm, &cv.scripts);
 
                     try w.child_webviews.append(self.allocator, cv);
+
+                    // v0.11.4：per-webview UA（导航前生效）；浏览器加速键仅记录
+                    if (cv.user_agent) |ua| {
+                        const settings = c.webkit_web_view_get_settings(view);
+                        if (settings != null) {
+                            const z = try dupeZ(self.allocator, ua);
+                            defer self.allocator.free(z);
+                            c.webkit_settings_set_user_agent(settings, z.ptr);
+                        }
+                    }
 
                     // 布局：作为 overlay child 挂进窗口内容区（位置由
                     // get-child-position 信号按 cv.x/y/width/height 提供）
@@ -7024,8 +7089,69 @@ fn Backend(comptime config: Config) type {
                     }
                     return .{ .ok = true };
                 },
+                // v0.11.4：子 WebView 迁移到目标窗口（GtkOverlay 摘挂 + 重新归属）
+                .reparent => |req| {
+                    const target_id: u32 = if (req.window_id == 0) 1 else req.window_id;
+                    const target = self.windowById(target_id) orelse return .{ .ok = false };
+                    var src_idx: ?usize = null;
+                    for (w.child_webviews.items, 0..) |cv, i| {
+                        if (cv.id == req.id) {
+                            src_idx = i;
+                            break;
+                        }
+                    }
+                    const idx = src_idx orelse return .{ .ok = false };
+                    if (target == w) return .{ .ok = true };
+                    const cv = w.child_webviews.items[idx];
+                    target.child_webviews.append(self.allocator, cv) catch return error.OutOfMemory;
+                    const view_widget: [*c]c.GtkWidget = @ptrCast(cv.view);
+                    if (comptime gtk_compat.isGtk4()) {
+                        c.gtk_overlay_remove_overlay(@ptrCast(@alignCast(w.overlay)), view_widget);
+                        c.gtk_overlay_add_overlay(@ptrCast(target.overlay), view_widget);
+                    } else {
+                        // GTK3：摘除前自留引用，防止容器释放后 immediate finalize
+                        const held = c.g_object_ref(@ptrCast(view_widget));
+                        _ = c.gtk_container_remove(@ptrCast(@alignCast(w.overlay)), view_widget);
+                        c.gtk_overlay_add_overlay(@ptrCast(target.overlay), view_widget);
+                        if (held) |h| c.g_object_unref(h);
+                    }
+                    _ = w.child_webviews.swapRemove(idx);
+                    cv.sink.win_id = target.id;
+                    c.gtk_widget_show(view_widget);
+                    c.gtk_widget_queue_resize(view_widget);
+                    log.print("[webviews] child #{d} reparented window #{d} -> #{d}", .{ req.id, w.id, target_id });
+                    return .{ .ok = true };
+                },
+                // v0.11.4：运行时改子 WebView UA（空串恢复默认）
+                .set_user_agent => |req| {
+                    const cv = childViewById(w, req.id) orelse return .{ .ok = false };
+                    const new_ua: ?[]u8 = if (req.user_agent.len == 0)
+                        null
+                    else
+                        (self.allocator.dupe(u8, req.user_agent) catch return error.OutOfMemory);
+                    const settings = c.webkit_web_view_get_settings(cv.view);
+                    if (settings != null) {
+                        if (req.user_agent.len == 0) {
+                            c.webkit_settings_set_user_agent(settings, null);
+                        } else {
+                            const z = try dupeZ(self.allocator, req.user_agent);
+                            defer self.allocator.free(z);
+                            c.webkit_settings_set_user_agent(settings, z.ptr);
+                        }
+                    }
+                    if (cv.user_agent) |old| self.allocator.free(old);
+                    cv.user_agent = new_ua;
+                    return .{ .ok = true };
+                },
+                // v0.11.4：浏览器加速键开关（WebKitGTK 无对等 API → 仅记录并如实上报）
+                .set_browser_accelerators => |req| {
+                    const cv = childViewById(w, req.id) orelse return .{ .ok = false };
+                    cv.browser_accelerators = req.enabled;
+                    log.print("[webviews] child #{d} browser accelerators={s} recorded (WebKitGTK has no equivalent API)", .{ req.id, boolStr(req.enabled) });
+                    return .{ .ok = true };
+                },
                 .list => {
-                    // 与 Windows 对齐：[{id, ready, partition}]
+                    // 与 Windows 对齐：[{id, ready, partition, user_agent, browser_accelerators}]
                     var out: std.ArrayListUnmanaged(u8) = .empty;
                     errdefer out.deinit(alloc);
                     try out.append(alloc, '[');
@@ -7036,7 +7162,12 @@ fn Backend(comptime config: Config) type {
                         else
                             try alloc.dupe(u8, "null");
                         defer alloc.free(pj);
-                        const chunk = try std.fmt.allocPrint(alloc, "{{\"id\":{d},\"ready\":true,\"partition\":{s}}}", .{ cv.id, pj });
+                        const uaj = if (cv.user_agent) |ua|
+                            try std.json.Stringify.valueAlloc(alloc, ua, .{})
+                        else
+                            try alloc.dupe(u8, "null");
+                        defer alloc.free(uaj);
+                        const chunk = try std.fmt.allocPrint(alloc, "{{\"id\":{d},\"ready\":true,\"partition\":{s},\"user_agent\":{s},\"browser_accelerators\":{s}}}", .{ cv.id, pj, uaj, boolStr(cv.browser_accelerators) });
                         defer alloc.free(chunk);
                         try out.appendSlice(alloc, chunk);
                     }
@@ -7058,6 +7189,11 @@ fn Backend(comptime config: Config) type {
                     // WebKit 内部复制脚本；完成回调里查注册表路由（窗口/子已销毁则丢弃）
                     c.webkit_web_view_evaluate_javascript(cv.view, src.ptr, @intCast(req.script.len), null, null, null, evalFinished, task);
                     return .{ .json = try std.fmt.allocPrint(alloc, "{{\"pending\":true,\"rid\":{d}}}", .{req.rid}) };
+                },
+                // v0.11.4：子 WebView CDP——WebKitGTK 无 CDP 通道 → NotSupported
+                .cdp => |req| {
+                    _ = req;
+                    return error.NotSupported;
                 },
             }
         }
@@ -10220,6 +10356,36 @@ fn Backend(comptime config: Config) type {
                 const uri_raw = if (req != null) c.webkit_uri_request_get_uri(req) else null;
                 const url = if (uri_raw != null) std.mem.span(uri_raw) else "";
                 const policy = config.webview.new_window;
+                if (policy == .hook) {
+                    // v0.11.4：策略钩子——立即 ignore（不阻塞 window.open / JS 线程），
+                    // 事件异步交给前端；决策回传后再 spawnPolicyWindow / openExternalUrl。
+                    c.webkit_policy_decision_ignore(d);
+                    const url_copy = self.allocator.dupe(u8, url) catch return 1;
+                    const req_id = self.next_new_window_id;
+                    self.next_new_window_id += 1;
+                    self.pending_new_windows.append(self.allocator, .{
+                        .id = req_id,
+                        .win_id = sink.win_id,
+                        .url = url_copy,
+                    }) catch {
+                        self.allocator.free(url_copy);
+                        return 1;
+                    };
+                    if (jsonStr(self.allocator, url)) |uj| {
+                        defer self.allocator.free(uj);
+                        const payload = std.fmt.allocPrint(
+                            self.allocator,
+                            "{{\"url\":{s},\"policy\":\"hook\",\"request_id\":{d},\"is_user_initiated\":false}}",
+                            .{ uj, req_id },
+                        ) catch null;
+                        if (payload) |p| {
+                            defer self.allocator.free(p);
+                            self.emitWebViewJson(sink.win_id, webview.Event.new_window, p);
+                        }
+                    }
+                    log.print("[new-window] {s} -> hook #{d}", .{ url, req_id });
+                    return 1;
+                }
                 if (jsonStr(self.allocator, url)) |uj| {
                     defer self.allocator.free(uj);
                     const payload = std.fmt.allocPrint(
@@ -10243,6 +10409,7 @@ fn Backend(comptime config: Config) type {
                         c.webkit_policy_decision_ignore(d);
                         if (url.len != 0) self.spawnPolicyWindow(url);
                     },
+                    .hook => unreachable,
                 }
                 return 1;
             }

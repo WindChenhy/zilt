@@ -215,6 +215,10 @@ pub const Args = struct {
     allow_device_credential: ?bool = null,
     /// v0.11.1：推送前台展示策略（mobile.push.register({foreground})：banner | none）
     foreground: ?[]const u8 = null,
+    /// v0.11.4：子 webview 浏览器加速键开关（webviews.create({browserAccelerators})）
+    browser_accelerators: ?bool = null,
+    /// v0.11.4：on_new_window hook 决策（newWindowDecision：deny/external/new_window|allow）
+    decision: ?[]const u8 = null,
 };
 
 pub fn isBuiltin(method: []const u8) bool {
@@ -650,6 +654,11 @@ pub fn requestFromArgs(a: Args) !webview.Request {
     } };
     // v0.1.24：运行时 UA（空串 = 恢复引擎默认）
     if (eql(u8, a.action, "setUserAgent")) return .{ .set_user_agent = a.user_agent orelse "" };
+    // v0.11.4：on_new_window hook 决策回传（rid = webview.new_window 事件的 request_id）
+    if (eql(u8, a.action, "newWindowDecision")) return .{ .new_window_decision = .{
+        .request_id = a.rid orelse return error.MissingRid,
+        .decision = webview.parseNewWindowDecision(a.decision orelse "deny") orelse return error.UnknownNewWindowDecision,
+    } };
     return error.UnknownWebViewAction;
 }
 
@@ -1153,6 +1162,8 @@ pub fn systemRequestFromArgs(method: []const u8, a: Args) !system_api.Request {
             .url = a.url orelse "",
             .partition = a.partition,
             .incognito = a.incognito orelse false,
+            .user_agent = a.user_agent,
+            .browser_accelerators = a.browser_accelerators orelse true,
         } } };
         if (eql(u8, a.action, "remove")) return .{ .webviews = .{ .remove = a.id orelse return error.MissingId } };
         if (eql(u8, a.action, "navigate")) return .{ .webviews = .{ .navigate = .{
@@ -1172,6 +1183,24 @@ pub fn systemRequestFromArgs(method: []const u8, a: Args) !system_api.Request {
             .id = a.id orelse return error.MissingId,
             .script = a.script orelse return error.MissingScript,
             .rid = a.rid orelse 0,
+        } } };
+        if (eql(u8, a.action, "reparent")) return .{ .webviews = .{ .reparent = .{
+            .id = a.id orelse return error.MissingId,
+            .window_id = a.window_id orelse 1,
+        } } };
+        if (eql(u8, a.action, "setUserAgent")) return .{ .webviews = .{ .set_user_agent = .{
+            .id = a.id orelse return error.MissingId,
+            .user_agent = a.user_agent orelse "",
+        } } };
+        if (eql(u8, a.action, "setBrowserAccelerators")) return .{ .webviews = .{ .set_browser_accelerators = .{
+            .id = a.id orelse return error.MissingId,
+            .enabled = a.enabled orelse true,
+        } } };
+        if (eql(u8, a.action, "cdp")) return .{ .webviews = .{ .cdp = .{
+            .id = a.id orelse return error.MissingId,
+            .method = a.method orelse return error.MissingCdpMethod,
+            .params = a.params_json orelse "{}",
+            .rid = a.rid orelse return error.MissingRid,
         } } };
         return error.UnknownWebviewsAction;
     }
@@ -1535,6 +1564,54 @@ test "webview request mapping and clipboard format mapping" {
     try t.expectError(error.UnknownWebViewAction, requestFromArgs(.{ .action = "bogus" }));
     try t.expectEqual(clipboard.Format.html, try formatFromName("html"));
     try t.expectError(error.UnknownClipboardFormat, formatFromName("bogus"));
+}
+
+test "v0.11.4: on_new_window hook 决策与子 webview 细粒度参数映射" {
+    const t = std.testing;
+    // webview.newWindowDecision（allow/block 别名；缺 rid / 未知决策显式报错）
+    const deny = try requestFromArgs(.{ .action = "newWindowDecision", .rid = 7, .decision = "deny" });
+    try t.expectEqual(@as(i64, 7), deny.new_window_decision.request_id);
+    try t.expectEqual(webview.NewWindowDecision.deny, deny.new_window_decision.decision);
+    const allow = try requestFromArgs(.{ .action = "newWindowDecision", .rid = 8, .decision = "allow" });
+    try t.expectEqual(webview.NewWindowDecision.new_window, allow.new_window_decision.decision);
+    const ext = try requestFromArgs(.{ .action = "newWindowDecision", .rid = 9, .decision = "EXTERNAL" });
+    try t.expectEqual(webview.NewWindowDecision.external, ext.new_window_decision.decision);
+    try t.expectError(error.MissingRid, requestFromArgs(.{ .action = "newWindowDecision", .decision = "deny" }));
+    try t.expectError(error.UnknownNewWindowDecision, requestFromArgs(.{ .action = "newWindowDecision", .rid = 1, .decision = "bogus" }));
+
+    // webviews.create：per-webview UA + 浏览器加速键（显式 false 必须原样保留）
+    const created = try systemRequestFromArgs("__zilt.webviews", .{
+        .action = "create",
+        .url = "https://zilt.app/x.html",
+        .user_agent = "ZiltChild/0.11.4",
+        .browser_accelerators = false,
+    });
+    try t.expectEqualStrings("ZiltChild/0.11.4", created.webviews.create.user_agent.?);
+    try t.expect(!created.webviews.create.browser_accelerators);
+    const defaulted = try systemRequestFromArgs("__zilt.webviews", .{ .action = "create" });
+    try t.expect(defaulted.webviews.create.browser_accelerators);
+
+    // reparent / setUserAgent / setBrowserAccelerators / cdp
+    const rep = try systemRequestFromArgs("__zilt.webviews", .{ .action = "reparent", .id = 3, .window_id = 2 });
+    try t.expectEqual(@as(u32, 2), rep.webviews.reparent.window_id);
+    const rep_dflt = try systemRequestFromArgs("__zilt.webviews", .{ .action = "reparent", .id = 3 });
+    try t.expectEqual(@as(u32, 1), rep_dflt.webviews.reparent.window_id);
+    const ua = try systemRequestFromArgs("__zilt.webviews", .{ .action = "setUserAgent", .id = 3, .user_agent = "ZiltChild2" });
+    try t.expectEqualStrings("ZiltChild2", ua.webviews.set_user_agent.user_agent);
+    const acc = try systemRequestFromArgs("__zilt.webviews", .{ .action = "setBrowserAccelerators", .id = 3, .enabled = false });
+    try t.expect(!acc.webviews.set_browser_accelerators.enabled);
+    const child_cdp = try systemRequestFromArgs("__zilt.webviews", .{
+        .action = "cdp",
+        .id = 3,
+        .method = "Runtime.evaluate",
+        .params_json = "{\"expression\":\"1+1\"}",
+        .rid = 42,
+    });
+    try t.expectEqual(@as(i64, 42), child_cdp.webviews.cdp.rid);
+    try t.expectEqualStrings("Runtime.evaluate", child_cdp.webviews.cdp.method);
+    try t.expectError(error.MissingCdpMethod, systemRequestFromArgs("__zilt.webviews", .{ .action = "cdp", .id = 3, .rid = 1 }));
+    try t.expectError(error.MissingRid, systemRequestFromArgs("__zilt.webviews", .{ .action = "cdp", .id = 3, .method = "x" }));
+    try t.expectError(error.MissingId, systemRequestFromArgs("__zilt.webviews", .{ .action = "reparent" }));
 }
 
 test "clipboard JSON roundtrip for every format" {

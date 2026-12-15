@@ -2688,8 +2688,18 @@ fn Backend(comptime config: Config) type {
             const webview = wv_result.webview.?;
             c.webview = webview;
 
+            // v0.11.4：per-webview UA / 浏览器加速键（必须在目标 URL 导航之前生效）。
+            // 记录引擎原始 UA，`setUserAgent(id, "")` 时恢复它（put_UserAgent 置空在实测中不回落默认）。
+            if (c.base_user_agent == null) {
+                c.base_user_agent = webview_driver.readUserAgent(self.allocator, webview) catch null;
+            }
+            webview_driver.applyChildWebviewOptions(self.allocator, webview, c.user_agent, c.browser_accelerators) catch |err| {
+                log.print("[webviews] child #{d} apply settings failed: {s}", .{ c.id, @errorName(err) });
+            };
+
             // IPC sink（回复按 sender 路由：见 onWebMessage 的 sendJsonTo）
             if (MessageHandler.create(w)) |mh| {
+                c.msg_handler = @ptrCast(mh);
                 var token: com.EventRegistrationToken = .{ .value = 0 };
                 _ = webview.addWebMessageReceived(mh, &token);
             } else |_| {}
@@ -2706,7 +2716,27 @@ fn Backend(comptime config: Config) type {
                             _ = webview.addWebResourceRequestedFilter(filter_w.ptr, wv2.WEB_RESOURCE_CONTEXT_ALL);
                         } else |_| {}
                     } else |_| {}
+                    // v0.11.4：isolation 模式下子 webview 的隔离 iframe 也要能拿到 ziltiso://
+                    if (self.iso_url != null) {
+                        if (std.unicode.utf8ToUtf16LeAllocZ(self.allocator, "ziltiso://*")) |iso_w| {
+                            defer self.allocator.free(iso_w);
+                            _ = webview.addWebResourceRequestedFilter(iso_w.ptr, wv2.WEB_RESOURCE_CONTEXT_ALL);
+                        } else |_| {}
+                    }
                 } else |_| {}
+            }
+
+            // v0.11.4：子 webview 与主 webview 同步运行时前置标记（isolation 密封 /
+            // 原型冻结 / 应用 init_scripts），否则 isolation 下子页 invoke 被拒 IsolationRequired。
+            if (config.security.freeze_prototype) {
+                self.injectScript(w, webview, "window.__ZILT_FREEZE__ = true;");
+            }
+            if (self.iso_url) |u| {
+                const iso_js = std.fmt.allocPrint(self.allocator, "window.__ZILT_ISO__='{s}';", .{u}) catch null;
+                if (iso_js) |sc| {
+                    defer self.allocator.free(sc);
+                    self.injectScript(w, webview, sc);
+                }
             }
 
             // 注入 zilt 运行时（invoke 可用；Zig→JS 事件只广播主 webview）
@@ -2717,6 +2747,7 @@ fn Backend(comptime config: Config) type {
                     _ = webview.addScriptToExecuteOnDocumentCreated(js_w.ptr, sh);
                 } else |_| {}
             } else |_| {}
+            for (config.init_scripts) |script| self.injectScript(w, webview, script);
 
             // 排队的目标 URL（create 时给的就绪后导航；pending_url 归 page_allocator）
             if (c.pending_url) |pending| {
@@ -3564,6 +3595,8 @@ fn Backend(comptime config: Config) type {
             if (c.env) |e| _ = e.lpVtbl.Release(e);
             if (c.pending_url) |u| std.heap.page_allocator.free(u);
             if (c.partition) |p| std.heap.page_allocator.free(p);
+            if (c.user_agent) |ua| std.heap.page_allocator.free(ua);
+            if (c.base_user_agent) |ua| std.heap.page_allocator.free(ua);
             if (c.hwnd != null) _ = win32.DestroyWindow(c.hwnd);
             std.heap.page_allocator.destroy(c);
         }
@@ -3718,6 +3751,11 @@ fn Backend(comptime config: Config) type {
                     if (req.url.len > 0) {
                         c.pending_url = std.heap.page_allocator.dupe(u8, req.url) catch null;
                     }
+                    // v0.11.4：per-webview UA（空串视作未设置）与浏览器加速键
+                    if (req.user_agent) |ua| {
+                        if (ua.len > 0) c.user_agent = std.heap.page_allocator.dupe(u8, ua) catch null;
+                    }
+                    c.browser_accelerators = req.browser_accelerators;
                     // v0.1.17：数据分区（同名复用已有 Environment）
                     const part_name: ?[]u8 = blk: {
                         const raw = req.partition orelse break :blk null;
@@ -3729,6 +3767,8 @@ fn Backend(comptime config: Config) type {
                     c.incognito = req.incognito and part_name == null; // incognito 优先（partition 忽略）
                     w.child_webviews.append(self.allocator, c) catch {
                         if (part_name) |p| std.heap.page_allocator.free(p);
+                        if (c.user_agent) |ua| std.heap.page_allocator.free(ua);
+                        if (c.pending_url) |u| std.heap.page_allocator.free(u);
                         std.heap.page_allocator.destroy(c);
                         _ = win32.DestroyWindow(child_hwnd);
                         return error.OutOfMemory;
@@ -3800,16 +3840,98 @@ fn Backend(comptime config: Config) type {
                     _ = win32.SetFocus(c.hwnd);
                     return .{ .ok = true };
                 },
+                // v0.11.4：把子 webview 迁移到目标窗口（SetParent + 重新归属）
+                .reparent => |req| {
+                    const target_id: u32 = if (req.window_id == 0) 1 else req.window_id;
+                    const target = self.windowById(target_id) orelse return .{ .ok = false };
+                    if (!target.alive or target.hwnd == null) return .{ .ok = false };
+                    var src_idx: ?usize = null;
+                    for (w.child_webviews.items, 0..) |c, i| {
+                        if (c.id == req.id) {
+                            src_idx = i;
+                            break;
+                        }
+                    }
+                    const idx = src_idx orelse return .{ .ok = false };
+                    if (target == w) return .{ .ok = true };
+                    const c = w.child_webviews.items[idx];
+                    target.child_webviews.append(self.allocator, c) catch return error.OutOfMemory;
+                    if (win32.SetParent(c.hwnd, target.hwnd) == null) {
+                        for (target.child_webviews.items, 0..) |slot, i| {
+                            if (slot == c) {
+                                _ = target.child_webviews.swapRemove(i);
+                                break;
+                            }
+                        }
+                        log.print("[webviews] child #{d} reparent to window #{d} failed", .{ req.id, target_id });
+                        return .{ .ok = false };
+                    }
+                    _ = w.child_webviews.swapRemove(idx);
+                    // v0.11.4：子 webview 的 IPC 事件路由/ctx.window_id 跟随新宿主窗口
+                    if (c.msg_handler) |raw| {
+                        const mh: *MessageHandler = @ptrCast(@alignCast(raw));
+                        mh.window = target;
+                    }
+                    if (c.controller) |ctl| {
+                        var rc: win32.RECT = undefined;
+                        if (win32.GetClientRect(c.hwnd, &rc) != 0) {
+                            _ = ctl.putBounds(.{ .left = 0, .top = 0, .right = rc.right, .bottom = rc.bottom });
+                        }
+                        _ = ctl.lpVtbl.NotifyParentWindowPositionChanged(ctl);
+                    }
+                    log.print("[webviews] child #{d} reparented window #{d} -> #{d}", .{ req.id, w.id, target_id });
+                    return .{ .ok = true };
+                },
+                // v0.11.4：运行时改子 webview UA（空串恢复默认）
+                .set_user_agent => |req| {
+                    const c = childWebviewById(w, req.id) orelse return .{ .ok = false };
+                    const new_ua: ?[]u8 = if (req.user_agent.len == 0)
+                        null
+                    else
+                        (std.heap.page_allocator.dupe(u8, req.user_agent) catch return error.OutOfMemory);
+                    if (c.webview) |wv| {
+                        // 空串恢复创建时引擎默认 UA（实测 put_UserAgent("") 不回落）
+                        const effective: []const u8 = if (req.user_agent.len == 0)
+                            (c.base_user_agent orelse "")
+                        else
+                            req.user_agent;
+                        webview_driver.applyChildWebviewOptions(self.allocator, wv, effective, null) catch |err| {
+                            if (new_ua) |ua| std.heap.page_allocator.free(ua);
+                            log.print("[webviews] child #{d} set_user_agent failed: {s}", .{ req.id, @errorName(err) });
+                            return error.WebViewCallFailed;
+                        };
+                    }
+                    if (c.user_agent) |old| std.heap.page_allocator.free(old);
+                    c.user_agent = new_ua;
+                    log.print("[webviews] child #{d} ua set ({d} bytes)", .{ req.id, req.user_agent.len });
+                    return .{ .ok = true };
+                },
+                // v0.11.4：运行时切换子 webview 浏览器加速键（Windows Settings3）
+                .set_browser_accelerators => |req| {
+                    const c = childWebviewById(w, req.id) orelse return .{ .ok = false };
+                    if (c.webview) |wv| {
+                        webview_driver.applyChildWebviewOptions(self.allocator, wv, null, req.enabled) catch |err| {
+                            log.print("[webviews] child #{d} set_browser_accelerators failed: {s}", .{ req.id, @errorName(err) });
+                            return error.WebViewCallFailed;
+                        };
+                    }
+                    c.browser_accelerators = req.enabled;
+                    return .{ .ok = true };
+                },
                 .list => {
                     var out: std.ArrayListUnmanaged(u8) = .empty;
                     errdefer out.deinit(alloc);
                     try out.append(alloc, '[');
                     for (w.child_webviews.items, 0..) |c, i| {
                         if (i != 0) try out.append(alloc, ',');
-                        try out.appendSlice(alloc, try std.fmt.allocPrint(alloc, "{{\"id\":{d},\"ready\":{s},\"partition\":{s}}}", .{
+                        const ua_json = if (c.user_agent) |ua| try std.json.Stringify.valueAlloc(alloc, ua, .{}) else try alloc.dupe(u8, "null");
+                        defer alloc.free(ua_json);
+                        try out.appendSlice(alloc, try std.fmt.allocPrint(alloc, "{{\"id\":{d},\"ready\":{s},\"partition\":{s},\"user_agent\":{s},\"browser_accelerators\":{s}}}", .{
                             c.id,
                             if (c.webview != null) "true" else "false",
                             if (c.partition) |p| try std.json.Stringify.valueAlloc(alloc, p, .{}) else "null",
+                            ua_json,
+                            if (c.browser_accelerators) "true" else "false",
                         }));
                     }
                     try out.append(alloc, ']');
@@ -3819,7 +3941,50 @@ fn Backend(comptime config: Config) type {
                     const c = childWebviewById(w, req.id) orelse return .{ .ok = false };
                     return self.beginChildEval(w, c, req, alloc);
                 },
+                // v0.11.4：子 webview CDP（独立 target；结果经 webviewsCdp 事件回传）
+                .cdp => |req| {
+                    const c = childWebviewById(w, req.id) orelse return error.WebviewNotFound;
+                    const wv = c.webview orelse return error.WebviewNotReady;
+                    const ctx = std.heap.page_allocator.create(ChildCdpCtx) catch return error.OutOfMemory;
+                    ctx.* = .{
+                        .backend = self,
+                        .window_id = w.id,
+                        .child_id = @intCast(req.id),
+                        .rid = req.rid,
+                    };
+                    webview_driver.callCdpDirect(self.allocator, wv, req.method, req.params, ctx, childCdpDone) catch |err| {
+                        std.heap.page_allocator.destroy(ctx);
+                        log.print("[webviews] child #{d} cdp {s} failed: {s}", .{ req.id, req.method, @errorName(err) });
+                        return error.CdpCallFailed;
+                    };
+                    return .{ .json = try std.fmt.allocPrint(alloc, "{{\"pending\":true,\"rid\":{d}}}", .{req.rid}) };
+                },
             }
+        }
+
+        /// v0.11.4：子 webview CDP 回调上下文（完成后 emit webviewsCdp 事件）
+        const ChildCdpCtx = struct {
+            backend: *Self,
+            window_id: u32,
+            child_id: u32,
+            rid: i64,
+        };
+
+        fn childCdpDone(user: *anyopaque, ok: bool, result_json: ?[]const u8) void {
+            const ctx: *ChildCdpCtx = @ptrCast(@alignCast(user));
+            const backend = ctx.backend;
+            const a = backend.allocator;
+            defer std.heap.page_allocator.destroy(ctx);
+            const w = backend.windowById(ctx.window_id) orelse return;
+            if (!w.alive) return;
+            const payload = if (ok and result_json != null)
+                std.fmt.allocPrint(a, "{{\"id\":{d},\"rid\":{d},\"ok\":true,\"result\":{s}}}", .{ ctx.child_id, ctx.rid, result_json.? }) catch return
+            else
+                std.fmt.allocPrint(a, "{{\"id\":{d},\"rid\":{d},\"ok\":false,\"error\":\"CdpFailed\"}}", .{ ctx.child_id, ctx.rid }) catch return;
+            defer a.free(payload);
+            if (ipc.encodeEvent(a, "webviewsCdp", payload)) |msg| {
+                w.emitJsonUi(msg);
+            } else |_| {}
         }
 
         // ---- v0.1.16：子进程执行 ----
@@ -8066,28 +8231,28 @@ fn Backend(comptime config: Config) type {
             }
 
             fn invokeChild(self: *ControllerCompletedHandler, c: *ChildWebview, error_code: HRESULT, controller: ?*wv2.ICoreWebView2Controller) HRESULT {
-                if (!self.window.alive) {
-                    // 窗口已销毁：child 已随窗口释放，controller 无人认领，直接释放
-                    if (controller) |ctl| _ = ctl.lpVtbl.Release(ctl);
-                    return com.S_OK;
-                }
                 if (com.failed(error_code) or controller == null) {
                     log.print("[webviews] child controller failed hr=0x{x}", .{@as(u32, @bitCast(error_code))});
                     return com.S_OK;
                 }
-                // child 可能已在就绪前被 remove：从窗口槽里查不到就放弃
-                var found = false;
-                for (self.window.child_webviews.items) |slot| {
-                    if (slot == c) {
-                        found = true;
-                        break;
+                // v0.11.4：child 可能已 reparent 到别的窗口——按所有存活窗口查归属；
+                // 也兼容就绪前被 remove（查不到则放弃，释放 controller）
+                var owner: ?*Window = null;
+                for (self.backend.windows.items) |ww| {
+                    if (!ww.alive) continue;
+                    for (ww.child_webviews.items) |slot| {
+                        if (slot == c) {
+                            owner = ww;
+                            break;
+                        }
                     }
+                    if (owner != null) break;
                 }
-                if (!found) {
+                const ww = owner orelse {
                     _ = controller.?.lpVtbl.Release(controller.?);
                     return com.S_OK;
-                }
-                self.backend.onChildControllerReady(self.window, c, controller.?);
+                };
+                self.backend.onChildControllerReady(ww, c, controller.?);
                 return com.S_OK;
             }
         };
@@ -9375,6 +9540,14 @@ const ChildWebview = struct {
     env: ?*wv2.ICoreWebView2Environment = null,
     /// v0.3.2：无痕子 webview（InPrivate controller；与 partition 互斥，incognito 优先）
     incognito: bool = false,
+    /// v0.11.4：per-webview UA（null = 继承主配置/引擎默认；page_allocator 持有）
+    user_agent: ?[]u8 = null,
+    /// v0.11.4：引擎创建时原始 UA（`setUserAgent(id, "")` 恢复用；page_allocator 持有）
+    base_user_agent: ?[]u8 = null,
+    /// v0.11.4：per-webview 浏览器加速键开关（Windows Settings3）
+    browser_accelerators: bool = true,
+    /// v0.11.4：IPC handler 指针（reparent 时改归属窗口，事件路由跟随）
+    msg_handler: ?*anyopaque = null,
 };
 
 /// v0.1.17：子 webview eval 的延后任务（WM_ZILT_EVAL 携带，UI 线程执行）

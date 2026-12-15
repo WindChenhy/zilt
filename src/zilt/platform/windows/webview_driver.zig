@@ -25,7 +25,7 @@ const U = extern struct {
     Release: *const fn (*anyopaque) callconv(.c) u32,
 };
 const GetString = *const fn (*anyopaque, *?PW) callconv(.c) HRESULT;
-const PutString = *const fn (*anyopaque, W) callconv(.c) HRESULT;
+const PutString = *const fn (*anyopaque, ?W) callconv(.c) HRESULT;
 const GetInt = *const fn (*anyopaque, *i32) callconv(.c) HRESULT;
 const PutInt = *const fn (*anyopaque, i32) callconv(.c) HRESULT;
 const GetId = *const fn (*anyopaque, *u64) callconv(.c) HRESULT;
@@ -49,6 +49,7 @@ const NavigationArgs = Interface(extern struct {
     put_Cancel: PutInt,
     get_NavigationId: GetId,
 });
+const Deferral = Interface(extern struct { base: U, Complete: Simple });
 const NewWindowArgs = Interface(extern struct {
     base: U,
     get_Uri: GetString,
@@ -57,7 +58,7 @@ const NewWindowArgs = Interface(extern struct {
     put_Handled: PutInt,
     get_Handled: GetInt,
     get_IsUserInitiated: GetInt,
-    GetDeferral: Slot,
+    GetDeferral: *const fn (*anyopaque, *?*Deferral) callconv(.c) HRESULT,
     get_WindowFeatures: Slot,
 });
 const PermissionArgs = Interface(extern struct {
@@ -71,7 +72,6 @@ const PermissionArgs = Interface(extern struct {
 });
 const ProcessArgs = Interface(extern struct { base: U, get_ProcessFailedKind: GetInt });
 const SourceArgs = Interface(extern struct { base: U, get_IsNewDocument: GetInt });
-const Deferral = Interface(extern struct { base: U, Complete: Simple });
 // Header 43511: INT64 byte counts (not unsigned); unknown total is -1.
 const DownloadOperation = Interface(extern struct {
     base: U,
@@ -203,6 +203,9 @@ pub const Driver = struct {
     alive: bool = true,
     refs: usize = 1,
     events: [7]?Subscription = @splat(null),
+    /// v0.11.4：on_new_window hook 挂起表（等待前端 newWindowDecision）
+    new_windows: ?*PendingNewWindow = null,
+    next_new_window_id: i64 = 1,
     pending: ?*Pending = null,
     downloads: ?*Download = null,
     next_download_id: u64 = 1,
@@ -258,6 +261,12 @@ pub const Driver = struct {
         while (self.permissions) |p| {
             self.permissions = p.next;
             p.finish(false);
+        }
+        // v0.11.4：销毁时挂起的 on_new_window hook 记录一律释放（不打开窗口 = deny）
+        while (self.new_windows) |p| {
+            self.new_windows = p.next;
+            self.allocator.free(p.url);
+            self.allocator.destroy(p);
         }
         while (self.downloads) |d| self.removeDownload(d, true);
         self.unpin();
@@ -499,9 +508,13 @@ pub const Driver = struct {
                 defer release(s);
                 const s2 = try query(Settings2, s, &iid_settings2);
                 defer release(s2);
-                const wide = try wideZ(self.allocator, ua);
-                defer self.allocator.free(wide);
-                try check(s2.lpVtbl.put_UserAgent(s2, wide.ptr));
+                if (ua.len == 0) {
+                    try check(s2.lpVtbl.put_UserAgent(s2, null));
+                } else {
+                    const wide = try wideZ(self.allocator, ua);
+                    defer self.allocator.free(wide);
+                    try check(s2.lpVtbl.put_UserAgent(s2, wide.ptr));
+                }
             },
             // v0.1.23：CDP 是异步的——发起后立刻以 "{}" 完成本次请求，真正的结果
             // 由 CdpHandler 以 webviewCdp 事件送回（rid 匹配）。
@@ -513,6 +526,11 @@ pub const Driver = struct {
                 const params = try wideZ(self.allocator, c.params);
                 defer self.allocator.free(params);
                 try check(w.lpVtbl.CallDevToolsProtocolMethod(w, method.ptr, params.ptr, @ptrCast(&h.iface)));
+                return try self.allocator.dupe(u8, "{}");
+            },
+            // v0.11.4：on_new_window hook 决策回传（完成挂起 deferral 并执行动作）
+            .new_window_decision => |d| {
+                try self.resolveNewWindow(d.request_id, d.decision);
                 return try self.allocator.dupe(u8, "{}");
             },
             .eval, .cookies, .clear_storage => {
@@ -587,12 +605,32 @@ pub const Driver = struct {
                 const url = try getString(self.allocator, a, a.lpVtbl.get_Uri);
                 defer self.allocator.free(url);
                 const policy = self.options.new_window;
+                if (policy == .hook) {
+                    // v0.11.4：策略钩子——**不**持有 WebView2 deferral：window.open 会同步等
+                    // 浏览器进程的决策结果，而前端 handler 只能在 JS 线程跑（事件投递要等
+                    // window.open 返回）→ 持有 deferral 会死锁。这里 put_Handled(1) 已拦截
+                    // 默认弹窗，事件异步交给前端；决策回传后再 spawn/external/deny。
+                    var user_init: i32 = 0;
+                    _ = a.lpVtbl.get_IsUserInitiated(a, &user_init);
+                    const req_id = self.next_new_window_id;
+                    self.next_new_window_id += 1;
+                    const p = self.allocator.create(PendingNewWindow) catch return;
+                    const url_copy = self.allocator.dupe(u8, url) catch {
+                        self.allocator.destroy(p);
+                        return;
+                    };
+                    p.* = .{ .id = req_id, .url = url_copy, .next = self.new_windows };
+                    self.new_windows = p;
+                    self.emit(shared.Event.new_window, .{ .url = url, .policy = @tagName(policy), .request_id = req_id, .is_user_initiated = user_init != 0 });
+                    return;
+                }
                 self.emit(shared.Event.new_window, .{ .url = url, .policy = @tagName(policy) });
                 if (!self.alive) return;
                 switch (policy) {
                     .deny => {},
                     .external => self.callbacks.external(self.context, url),
                     .new_window => self.callbacks.new_window(self.context, url),
+                    .hook => unreachable,
                 }
             },
             .permission => try self.permissionRequested(@ptrCast(@alignCast(raw))),
@@ -608,6 +646,28 @@ pub const Driver = struct {
             },
             .download => try self.downloadStarting(@ptrCast(@alignCast(raw))),
             else => unreachable,
+        }
+    }
+
+    /// v0.11.4：完成挂起的 on_new_window hook 请求（deny / external / new_window）。
+    pub fn resolveNewWindow(self: *Driver, request_id: i64, decision: shared.NewWindowDecision) !void {
+        if (!self.alive) return error.DriverDestroyed;
+        var link = &self.new_windows;
+        const p = while (link.*) |entry| {
+            if (entry.id == request_id) {
+                link.* = entry.next;
+                break entry;
+            }
+            link = &entry.next;
+        } else return error.UnknownNewWindowRequest;
+        defer {
+            self.allocator.free(p.url);
+            self.allocator.destroy(p);
+        }
+        switch (decision) {
+            .deny => {},
+            .external => self.callbacks.external(self.context, p.url),
+            .new_window => self.callbacks.new_window(self.context, p.url),
         }
     }
 
@@ -926,7 +986,129 @@ const PdfHandler = struct {
     }
 };
 
+/// v0.11.4：读取当前 WebView 的 UA（空=引擎默认；失败返回 null）。用于子 webview
+/// reset UA 时恢复创建期引擎默认值。
+pub fn readUserAgent(alloc: Allocator, webview: *wv2.ICoreWebView2) !?[]u8 {
+    var settings: ?*wv2.ICoreWebView2Settings = null;
+    try check(webview.lpVtbl.get_Settings(webview, &settings));
+    const s = settings orelse return error.WebViewCallFailed;
+    defer release(s);
+    const s2 = try query(Settings2, s, &iid_settings2);
+    defer release(s2);
+    var wide: ?PW = null;
+    try check(s2.lpVtbl.get_UserAgent(s2, &wide));
+    const p = wide orelse return null;
+    defer wv2.freeCoString(p);
+    return try fromWide(alloc, p);
+}
+
+/// v0.11.4：子 webview 的 per-webview UA / 浏览器加速键设置（Settings2/3）。
+pub fn applyChildWebviewOptions(alloc: Allocator, webview: *wv2.ICoreWebView2, user_agent: ?[]const u8, browser_accelerators: ?bool) !void {
+    var settings: ?*wv2.ICoreWebView2Settings = null;
+    try check(webview.lpVtbl.get_Settings(webview, &settings));
+    const s = settings orelse return error.WebViewCallFailed;
+    defer release(s);
+    if (user_agent) |ua| {
+        const s2 = try query(Settings2, s, &iid_settings2);
+        defer release(s2);
+        if (ua.len == 0) {
+            try check(s2.lpVtbl.put_UserAgent(s2, null));
+        } else {
+            const wide = try wideZ(alloc, ua);
+            defer alloc.free(wide);
+            try check(s2.lpVtbl.put_UserAgent(s2, wide.ptr));
+        }
+    }
+    if (browser_accelerators) |accel| {
+        if (query(Settings3, s, &iid_settings3)) |s3| {
+            defer release(s3);
+            _ = s3.lpVtbl.put_AreBrowserAcceleratorKeysEnabled(s3, @intFromBool(accel));
+        } else |_| {}
+    }
+}
+
+/// v0.11.4：子 webview CDP 直接调用（不经主 webview driver；每个子 webview 独立 target）。
+pub const CdpDirectDone = *const fn (user: *anyopaque, ok: bool, result_json: ?[]const u8) void;
+
+const DirectCdpHandler = struct {
+    iface: Interface(VTable) = .{ .lpVtbl = &vtable },
+    allocator: Allocator,
+    refs: u32 = 1,
+    user: *anyopaque,
+    done: CdpDirectDone,
+
+    const VTable = extern struct {
+        base: U,
+        Invoke: *const fn (*anyopaque, HRESULT, ?W) callconv(.c) HRESULT,
+    };
+    const vtable = VTable{
+        .base = .{ .QueryInterface = qi, .AddRef = addRef, .Release = subRef },
+        .Invoke = invoke,
+    };
+    fn create(a: Allocator, user: *anyopaque, done: CdpDirectDone) !*DirectCdpHandler {
+        const h = try a.create(DirectCdpHandler);
+        h.* = .{ .allocator = a, .user = user, .done = done };
+        return h;
+    }
+    fn from(raw: *anyopaque) *DirectCdpHandler {
+        const iface: *Interface(VTable) = @ptrCast(@alignCast(raw));
+        return @fieldParentPtr("iface", iface);
+    }
+    fn qi(raw: *anyopaque, iid: *const com.GUID, out: *?*anyopaque) callconv(.c) HRESULT {
+        out.* = null;
+        if (!iid.eql(com.IID_IUnknown) and !iid.eql(wv2.IID_CallDevToolsProtocolMethodCompletedHandler)) return com.E_NOINTERFACE;
+        out.* = raw;
+        _ = addRef(raw);
+        return com.S_OK;
+    }
+    fn addRef(raw: *anyopaque) callconv(.c) u32 {
+        return @atomicRmw(u32, &from(raw).refs, .Add, 1, .monotonic) + 1;
+    }
+    fn subRef(raw: *anyopaque) callconv(.c) u32 {
+        const h = from(raw);
+        const n = @atomicRmw(u32, &h.refs, .Sub, 1, .acq_rel) - 1;
+        if (n == 0) h.allocator.destroy(h);
+        return n;
+    }
+    fn dropRef(h: *DirectCdpHandler) void {
+        _ = subRef(&h.iface);
+    }
+    fn invoke(raw: *anyopaque, hr: HRESULT, wide: ?W) callconv(.c) HRESULT {
+        const h = from(raw);
+        _ = addRef(raw);
+        defer h.dropRef();
+        if (com.failed(hr) or wide == null) {
+            h.done(h.user, false, null);
+            return com.S_OK;
+        }
+        const json = std.unicode.utf16LeToUtf8Alloc(h.allocator, std.mem.span(wide.?)) catch {
+            h.done(h.user, false, null);
+            return com.S_OK;
+        };
+        defer h.allocator.free(json);
+        h.done(h.user, true, json);
+        return com.S_OK;
+    }
+};
+
+pub fn callCdpDirect(alloc: Allocator, webview: *wv2.ICoreWebView2, method: []const u8, params: []const u8, user: *anyopaque, done: CdpDirectDone) !void {
+    const h = try DirectCdpHandler.create(alloc, user, done);
+    defer h.dropRef();
+    const m = try wideZ(alloc, method);
+    defer alloc.free(m);
+    const p = try wideZ(alloc, params);
+    defer alloc.free(p);
+    try check(webview.lpVtbl.CallDevToolsProtocolMethod(webview, m.ptr, p.ptr, @ptrCast(&h.iface)));
+}
+
 const iid_print_pdf_completed: com.GUID = .parse("ccf1ef04-fd8e-4d5f-b2de-0983e41b8c36");
+
+/// v0.11.4：on_new_window hook 挂起请求（url 副本；不持 deferral，避免 window.open 死锁）。
+const PendingNewWindow = struct {
+    id: i64,
+    url: []u8,
+    next: ?*PendingNewWindow = null,
+};
 
 const PermissionPrompt = struct {    allocator: Allocator,
     args: *PermissionArgs,
@@ -1266,6 +1448,8 @@ test "SDK ABI slot offsets and GUID bytes" {
     try expectSlot(NavigationArgs, "put_Cancel", 8);
     try expectSlot(NavigationArgs, "get_NavigationId", 9);
     try expectSlot(NewWindowArgs, "put_Handled", 6);
+    try expectSlot(NewWindowArgs, "get_IsUserInitiated", 8);
+    try expectSlot(NewWindowArgs, "GetDeferral", 9);
     try expectSlot(PermissionArgs, "put_State", 7);
     try expectSlot(PermissionArgs, "GetDeferral", 8);
     try expectSlot(DownloadArgs, "get_DownloadOperation", 3);
@@ -1277,6 +1461,8 @@ test "SDK ABI slot offsets and GUID bytes" {
     try expectSlot(WebView4, "add_DownloadStarting", 75);
     try expectSlot(WebView4, "remove_DownloadStarting", 76);
     try expectSlot(Settings2, "put_UserAgent", 22);
+    try expectSlot(Settings3, "get_AreBrowserAcceleratorKeysEnabled", 23);
+    try expectSlot(Settings3, "put_AreBrowserAcceleratorKeysEnabled", 24);
     try expectSlot(WebView16, "ShowPrintUI", 114);
     try expectSlot(wv2.ICoreWebView2, "CallDevToolsProtocolMethod", 36);
     try std.testing.expectEqualSlices(u8, &.{ 0x59, 0x2d, 0xd0, 0x20, 0xf2, 0x6d, 0xdc, 0x42, 0xbd, 0x06, 0xf9, 0x8a, 0x69, 0x4b, 0x13, 0x02 }, std.mem.asBytes(&iid_webview4));
@@ -1344,6 +1530,21 @@ test "permission mapping and safe download filenames" {
     try std.testing.expectError(error.InvalidDownloadName, downloadPath(a, "C:\\Downloads", "..", 1));
     try std.testing.expectError(error.EmbeddedNul, wideZ(a, "bad\x00suffix"));
 }
+test "v0.11.4: DirectCdpHandler QI 只增一次引用且可正常释放" {
+    var dummy: u8 = 0;
+    const h = try DirectCdpHandler.create(std.testing.allocator, @as(*anyopaque, @ptrCast(&dummy)), struct {
+        fn done(_: *anyopaque, _: bool, _: ?[]const u8) void {}
+    }.done);
+    try std.testing.expectEqual(@as(u32, 1), h.refs);
+    var out: ?*anyopaque = null;
+    try std.testing.expectEqual(com.S_OK, DirectCdpHandler.qi(@ptrCast(&h.iface), &com.IID_IUnknown, &out));
+    try std.testing.expectEqual(@as(?*anyopaque, @ptrCast(&h.iface)), out);
+    try std.testing.expectEqual(@as(u32, 2), h.refs); // COM 持有的那份
+    DirectCdpHandler.dropRef(h);
+    try std.testing.expectEqual(@as(u32, 1), h.refs);
+    DirectCdpHandler.dropRef(h); // refs=0 → destroy
+}
+
 test "force code generation of integration entrypoints and COM callbacks" {
     const methods = .{ attach, Driver.destroy, Driver.action, Driver.cancel, Driver.dispatchDeferred, Handler.invoke, Pending.invoke };
     inline for (methods) |f| std.mem.doNotOptimizeAway(&f);

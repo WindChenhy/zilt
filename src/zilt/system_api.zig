@@ -246,6 +246,12 @@ pub const WebviewCreate = struct {
     /// v0.3.2：无痕子 webview（Win：InPrivate controller；Linux：ephemeral data
     /// manager）。与 partition 互斥——同时给出时 incognito 优先（分区被忽略）。
     incognito: bool = false,
+    /// v0.11.4：每个子 webview 独立 UA（null/空 = 继承 config.webview.settings.user_agent
+    /// / 引擎默认；Windows Settings2.put_UserAgent，Linux WebKitSettings）
+    user_agent: ?[]const u8 = null,
+    /// v0.11.4：每个子 webview 的浏览器加速键开关（Win Settings3；
+    /// Linux WebKitGTK 无对等 API → 仅记录并如实上报）
+    browser_accelerators: bool = true,
 };
 pub const WebviewsOp = union(enum) {
     create: WebviewCreate,
@@ -257,6 +263,17 @@ pub const WebviewsOp = union(enum) {
     /// v0.1.17：在子 webview 内执行脚本。异步：结果走 `webviewEval` 事件
     /// （payload {rid,id,ok,value|error}）。rid 由前端生成，用于匹配 Promise。
     eval: WebviewEval,
+    /// v0.11.4：把子 webview 迁移到目标窗口（Win SetParent / Linux 重挂 GtkOverlay；
+    /// window_id=0/1 为主窗口）。目标窗口不存在或子 webview 不在当前窗口 → ok=false。
+    reparent: struct { id: i64, window_id: u32 },
+    /// v0.11.4：运行时修改子 webview UA（空串恢复默认）
+    set_user_agent: struct { id: i64, user_agent: []const u8 },
+    /// v0.11.4：运行时切换子 webview 浏览器加速键
+    set_browser_accelerators: struct { id: i64, enabled: bool },
+    /// v0.11.4：子 webview CDP（每个子 webview 独立 target/会话；异步结果经
+    /// `webviewsCdp` 事件回传 payload {id,rid,ok,result|error}，与主 webview 的
+    /// `webviewCdp` 事件隔离）
+    cdp: struct { id: i64, method: []const u8, params: []const u8 = "{}", rid: i64 },
 };
 pub const WebviewEval = struct { id: i64, script: []const u8, rid: i64 = 0 };
 

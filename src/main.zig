@@ -53,7 +53,8 @@ pub fn main() !void {
         .persist_window_state = true,
         // v0.1.9/v0.1.10：WebView2 事件面 + Settings + 下载/权限 + 运行时 API
         .webview = .{
-            .new_window = .new_window,
+            // v0.11.4：on_new_window 策略钩子（app.js 冒烟注册 handler 拦截 window.open）
+            .new_window = .hook,
             .permissions = .{ .clipboard = .allow, .notifications = .allow },
             .downloads = .{ .enabled = true, .show_dialog = false },
             .recover_renderer = true,

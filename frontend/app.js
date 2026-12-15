@@ -1584,6 +1584,223 @@ async function runChecks() {
       if (!ok) window.zilt.log('warn', 'c-bench note: invoke=' + inv.ok + '/' + inv.n + ' bin=' + JSON.stringify(bin));
     } catch (e) { setCheck('c-bench', false, String(e.message || e)); window.zilt.log('warn', 'c-bench error: ' + String(e.message || e)); }
 
+    // 80. v0.11.4：多 webview 细粒度——Windows 冒烟断言；其它平台仅编译对齐（真机暂缓）
+    const isWindowsSmoke = navigator.platform.indexOf('Win') >= 0 || /Windows NT/.test(navigator.userAgent);
+    if (!isWindowsSmoke) {
+      setCheck('c-wnhook', true, 'skipped (Windows-only smoke)');
+      setCheck('c-wvua', true, 'skipped (Windows-only smoke)');
+      setCheck('c-wvreparent', true, 'skipped (Windows-only smoke)');
+      setCheck('c-wvcdp', true, 'skipped (Windows-only smoke)');
+    } else {
+      // 80a. on_new_window 策略钩子：window.open → 事件 → handler 决策；缺省 fail-closed deny
+      try {
+        const before = await window.zilt.window.list();
+        const baseCount = (before || []).length;
+        // 未注册 handler：事件仍由 runtime fail-closed 回 deny，不新开窗口
+        window.open('https://zilt.app/second.html?nohandler=1', '_blank');
+        await sleep(800);
+        const noHandlerList = await window.zilt.window.list();
+        const noHandlerCount = (noHandlerList || []).length;
+        const calls = [];
+        const off = window.zilt.webview.onNewWindow((p) => {
+          calls.push(p);
+          return String(p.url).indexOf('allow=1') >= 0 ? 'new_window' : 'deny';
+        });
+        window.open('https://zilt.app/second.html?deny=1', '_blank');
+        await sleep(800);
+        const afterDeny = await window.zilt.window.list();
+        const denyCount = (afterDeny || []).length;
+        const denyCall = calls.find((p) => p && String(p.url).indexOf('deny=1') >= 0);
+        let allowId = null;
+        window.open('https://zilt.app/second.html?allow=1', '_blank');
+        for (let i = 0; i < 60 && allowId === null; i++) {
+          await sleep(100);
+          const l = await window.zilt.window.list();
+          const extra = (l || []).find((w) => !(before || []).some((b) => b.id === w.id));
+          if (extra) allowId = extra.id;
+        }
+        const allowCall = calls.find((p) => p && String(p.url).indexOf('allow=1') >= 0);
+        off();
+        if (allowId !== null) await window.zilt.window.close(allowId).catch(() => {});
+        const ok = noHandlerCount === baseCount && denyCount === baseCount &&
+          !!denyCall && denyCall.policy === 'hook' && typeof denyCall.isUserInitiated === 'boolean' &&
+          !!allowCall && allowId !== null;
+        setCheck('c-wnhook', ok, ok ? `on_new_window hook ok (deny intercepted, allow -> window #${allowId}, fail-closed)` :
+          `counts=${noHandlerCount}/${denyCount}/${baseCount} denyCall=${JSON.stringify(denyCall)} allowCall=${JSON.stringify(allowCall)} allowId=${allowId}`);
+        if (!ok) window.zilt.log('warn', 'c-wnhook note: ' + JSON.stringify({ noHandlerCount, denyCount, baseCount, denyCall, allowCall, allowId }));
+      } catch (e) { setCheck('c-wnhook', false, String(e.message || e)); window.zilt.log('warn', 'c-wnhook error: ' + String(e.message || e)); }
+
+      // 80b. per-webview UA / browserAccelerators + 子 webview CDP 独立会话
+      try {
+        const ua1 = 'ZiltChild/0.11.4';
+        const ua2 = 'ZiltChild2/0.11.4';
+        const created = await window.zilt.webviews.create({
+          x: 12, y: 12, width: 200, height: 130,
+          url: 'https://zilt.app/partition-probe.html?wvua=1',
+          userAgent: ua1, browserAccelerators: false,
+        });
+        const cid = created && created.id;
+        const waitRow = async (pred) => {
+          for (let i = 0; i < 80; i++) {
+            const l = await window.zilt.webviews.list();
+            const row = (l || []).find((x) => x.id === cid);
+            if (row && pred(row)) return row;
+            await sleep(100);
+          }
+          return null;
+        };
+        const waitUrl = async (needle) => {
+          for (let i = 0; i < 80; i++) {
+            try {
+              const href = await window.zilt.webviews.eval(cid, 'location.href');
+              if (String(href).indexOf(needle) >= 0) return true;
+            } catch (_) {}
+            await sleep(100);
+          }
+          return false;
+        };
+        const fetchUa = async () => {
+          await window.zilt.webviews.eval(cid,
+            "window.__wvUa=''; fetch('/__proto/echo?probe=wvua&t='+Date.now()).then(r=>r.text()).then(t=>{window.__wvUa=t}).catch(e=>{window.__wvUa='ERR:'+String(e)}); 'queued'");
+          for (let i = 0; i < 80; i++) {
+            const v = await window.zilt.webviews.eval(cid, 'window.__wvUa');
+            if (typeof v === 'string' && v.length > 0) return v;
+            await sleep(100);
+          }
+          return '';
+        };
+        let row1 = null, row2 = null, row3 = null, row4 = null;
+        let uaText1 = '', uaText2 = '', uaText3 = '';
+        if (cid != null) {
+          row1 = await waitRow((r) => r.ready === true && r.user_agent === ua1 && r.browser_accelerators === false);
+          await waitUrl('wvua=1');
+          uaText1 = await fetchUa();
+          const setUa = await window.zilt.webviews.setUserAgent(cid, ua2);
+          await window.zilt.webviews.navigate(cid, 'https://zilt.app/partition-probe.html?wvua=2');
+          await waitUrl('wvua=2');
+          row2 = await waitRow((r) => r.user_agent === ua2);
+          uaText2 = setUa === true ? await fetchUa() : '';
+          const setAcc = await window.zilt.webviews.setBrowserAccelerators(cid, true);
+          row3 = setAcc === true ? await waitRow((r) => r.browser_accelerators === true) : null;
+          const resetUa = await window.zilt.webviews.setUserAgent(cid, '');
+          await window.zilt.webviews.navigate(cid, 'https://zilt.app/partition-probe.html?wvua=3');
+          await waitUrl('wvua=3');
+          row4 = await waitRow((r) => r.user_agent === null && r.browser_accelerators === true);
+          uaText3 = resetUa === true ? await fetchUa() : '';
+        }
+        const uaOk = cid != null && !!row1 && uaText1.endsWith('|' + ua1) &&
+          !!row2 && uaText2.endsWith('|' + ua2) && !!row3 && !!row4 && !uaText3.endsWith('|' + ua2);
+        setCheck('c-wvua', uaOk, uaOk ? 'per-webview UA / browserAccelerators ok (create→set→reset + list fields)' :
+          `cid=${cid} row1=${JSON.stringify(row1)} row2=${JSON.stringify(row2)} row3=${JSON.stringify(row3)} row4=${JSON.stringify(row4)} ua1=${uaText1.slice(-48)} ua2=${uaText2.slice(-48)} ua3=${uaText3.slice(-48)}`);
+        if (!uaOk) window.zilt.log('warn', 'c-wvua note: ' + JSON.stringify({ cid, row1, row2, row3, row4, ua1: uaText1.slice(-60), ua2: uaText2.slice(-60), ua3: uaText3.slice(-60) }));
+        let cdpOk = false, isoOk = false, cdpNote = '';
+        if (cid != null) {
+          try {
+            const versions = await Promise.all([
+              window.zilt.webview.cdp('Browser.getVersion', {}),
+              window.zilt.webviews.cdp(cid, 'Browser.getVersion', {}),
+            ]);
+            const mainV = versions[0], childV = versions[1];
+            cdpOk = !!mainV && /Chrome\/|Edg\//.test(String(mainV.product || '')) &&
+              !!childV && /Chrome\/|Edg\//.test(String(childV.product || ''));
+            const evals = await Promise.all([
+              window.zilt.webview.cdp('Runtime.evaluate', { expression: '"wv-main"', returnByValue: true }),
+              window.zilt.webviews.cdp(cid, 'Runtime.evaluate', { expression: '"wv-child"', returnByValue: true }),
+            ]);
+            const valOf = (r) => r && r.result && r.result.value;
+            isoOk = valOf(evals[0]) === 'wv-main' && valOf(evals[1]) === 'wv-child';
+            cdpNote = `main=${JSON.stringify(mainV).slice(0, 60)} child=${JSON.stringify(childV).slice(0, 60)}`;
+          } catch (e) { cdpNote = String(e.message || e); }
+        }
+        if (cid != null) await window.zilt.webviews.remove(cid).catch(() => {});
+        setCheck('c-wvcdp', cdpOk && isoOk, cdpOk && isoOk ? 'child CDP ok (独立调用 + 并发事件隔离)' : `cdpOk=${cdpOk} isoOk=${isoOk} ${cdpNote}`);
+        if (!(cdpOk && isoOk)) window.zilt.log('warn', 'c-wvcdp note: ' + JSON.stringify({ cdpOk, isoOk, cdpNote }));
+      } catch (e) {
+        setCheck('c-wvua', false, String(e.message || e));
+        setCheck('c-wvcdp', false, String(e.message || e));
+        window.zilt.log('warn', 'c-wvua/wvcdp error: ' + String(e.message || e));
+      }
+
+      // 80c. reparent + 子 webview 事件路由（目标窗口上下文 list/eval/子页 invoke）
+      try {
+        const token = 'wvp-' + Date.now();
+        const bc = new BroadcastChannel('zilt-smoke-wv');
+        const pending = new Map();
+        let seq = 0;
+        let resolveReady;
+        const readyP = new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('probe window timeout')), 8000);
+          resolveReady = (v) => { clearTimeout(timer); resolve(v); };
+        });
+        const onBc = (ev) => {
+          const m = ev.data || {};
+          if (m.probe !== token) return;
+          if (m.op === 'ready') { resolveReady(m.win); return; }
+          if (m.op === 'result') {
+            const fn = pending.get(m.req);
+            if (fn) { pending.delete(m.req); fn(m); }
+          }
+        };
+        bc.addEventListener('message', onBc);
+        const probeReq = (op, extra = {}) => new Promise((resolve, reject) => {
+          const r = ++seq;
+          const timer = setTimeout(() => { pending.delete(r); reject(new Error('probe timeout: ' + op)); }, 8000);
+          pending.set(r, (m) => { clearTimeout(timer); resolve(m); });
+          bc.postMessage(Object.assign({ probe: token, op, req: r }, extra));
+        });
+        let pw = null;
+        try {
+          pw = await window.zilt.window.create({
+            title: 'wv reparent probe',
+            url: 'https://zilt.app/second.html?wvprobe=1&probe=' + encodeURIComponent(token),
+            label: 'wv-reparent-' + Date.now(), width: 360, height: 240, visible: true,
+          });
+          const hello = setInterval(() => { try { bc.postMessage({ probe: token, op: 'hello' }); } catch (_) {} }, 120);
+          try { await readyP; } finally { clearInterval(hello); }
+          const cr = await window.zilt.webviews.create({ x: 10, y: 10, width: 170, height: 110, url: 'https://zilt.app/partition-probe.html' });
+          const childId = cr && cr.id;
+          let childReady = false;
+          for (let i = 0; i < 80 && !childReady; i++) {
+            const l = await window.zilt.webviews.list();
+            const row = (l || []).find((x) => x.id === childId);
+            if (row && row.ready) childReady = true; else await sleep(100);
+          }
+          const reOk = childId != null && await window.zilt.webviews.reparent(childId, pw.id);
+          const afterMain = await window.zilt.webviews.list();
+          const mainGone = childId != null && !(afterMain || []).some((x) => x.id === childId);
+          const targetList = await probeReq('list');
+          const inTarget = childId != null && !!targetList && Array.isArray(targetList.list) &&
+            targetList.list.some((x) => x.id === childId);
+          const evalRes = await probeReq('eval', { childId, script: '1 + 41' });
+          const evalOk = !!evalRes && evalRes.value === 42;
+          await probeReq('eval', {
+            childId,
+            script: "window.__ziltWvReply=null; window.__ziltWvWin=null;" +
+              "window.zilt.invoke('greet',{name:'child'}).then(r=>{window.__ziltWvReply='ok:'+r.message},e=>{window.__ziltWvReply='err:'+e.message});" +
+              "window.zilt.window.state().then(s=>{window.__ziltWvWin=s.id},e=>{window.__ziltWvWin='err'}); 'queued'",
+          });
+          let reply = null, ctxWin = null;
+          for (let i = 0; i < 80; i++) {
+            await sleep(100);
+            const a = await probeReq('eval', { childId, script: 'window.__ziltWvReply' });
+            const b = await probeReq('eval', { childId, script: 'window.__ziltWvWin' });
+            reply = a && a.value; ctxWin = b && b.value;
+            if (reply != null && ctxWin != null) break;
+          }
+          const invokeOk = reply === 'ok:Hello, child!';
+          const ctxOk = ctxWin === pw.id;
+          const ok = childId != null && childReady && reOk === true && mainGone && inTarget && evalOk && invokeOk && ctxOk;
+          setCheck('c-wvreparent', ok, ok ? 'reparent ok (child moved, eval + child invoke + ctx.window_id follow)' :
+            `child=${childId} ready=${childReady} re=${reOk} mainGone=${mainGone} inTarget=${inTarget} eval=${JSON.stringify(evalRes)} reply=${JSON.stringify(reply)} ctxWin=${ctxWin}/${pw && pw.id}`);
+          if (!ok) window.zilt.log('warn', 'c-wvreparent note: ' + JSON.stringify({ childId, childReady, reOk, mainGone, inTarget, evalRes, reply, ctxWin, targetWin: pw && pw.id }));
+        } finally {
+          if (pw && pw.id) await window.zilt.window.close(pw.id).catch(() => {});
+          bc.removeEventListener('message', onBc);
+          bc.close();
+        }
+      } catch (e) { setCheck('c-wvreparent', false, String(e.message || e)); window.zilt.log('warn', 'c-wvreparent error: ' + String(e.message || e)); }
+    }
+
     $('ver').textContent = window.zilt.version;
     $('conn').textContent = '已连接（IPC 正常）';
     // 上报给 Zig 侧断言（events.smokeResult → 通过则退出码 0）。
@@ -1669,6 +1886,11 @@ async function runChecks() {
       secret: $('c-secret').className === 'pass',
       bench: $('c-bench').className === 'pass',
       plugin: $('c-plugin').className === 'pass',
+      // v0.11.4：on_new_window hook + per-webview UA/快捷键 + reparent + 子 webview CDP
+      wnhook: $('c-wnhook').className === 'pass',
+      wvua: $('c-wvua').className === 'pass',
+      wvreparent: $('c-wvreparent').className === 'pass',
+      wvcdp: $('c-wvcdp').className === 'pass',
       appquit: !!window.zilt.app,
     };
     window.zilt.emit('smokeResult', smokeFlags);
