@@ -31,6 +31,8 @@ test {
     _ = @import("check_docs.zig");
     // v0.11.5：zilt shot CLI 参数 / PNG 校验
     _ = @import("shot.zig");
+    // v0.11.6：治理门禁（API 冻结清单 / 弃用矩阵 / 安全归档）
+    _ = @import("check_governance.zig");
 
     if (builtin.os.tag == .windows) {
         _ = @import("win_env.zig");

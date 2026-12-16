@@ -61,9 +61,11 @@ jobs:
       - name: Unit tests
         run: zig build test
 
-      # v0.10.13：文档数字自动校验（README / docs/ZILT.md vs interface.zig）
-      - name: Docs numbers check
-        run: zig build check-docs
+      # v0.10.13 / v0.11.6：文档数字 + 治理门禁（README / ZILT / 冻结清单 / 弃用矩阵）
+      - name: Docs & governance checks
+        run: |
+          zig build check-docs
+          zig build check-governance
 
       - name: Setup Node
         uses: actions/setup-node@v4

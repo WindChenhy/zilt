@@ -678,6 +678,18 @@ pub fn build(b: *std.Build) void {
     const check_docs_step = b.step("check-docs", "Verify README / docs/ZILT.md capability numbers against interface.zig");
     check_docs_step.dependOn(&check_docs_run.step);
 
+    // ---- v0.11.6：1.0 治理门禁（API 冻结清单 / 弃用矩阵 / 安全文档归档）----
+    const check_gov_mod = b.createModule(.{
+        .root_source_file = b.path("src/tools/check_governance.zig"),
+        .target = b.graph.host,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zilt", .module = zilt_mod }},
+    });
+    const check_gov_exe = b.addExecutable(.{ .name = "zilt-check-governance", .root_module = check_gov_mod });
+    const check_gov_run = b.addRunArtifact(check_gov_exe);
+    const check_gov_step = b.step("check-governance", "Verify API freeze list, deprecation matrix and security archive docs");
+    check_gov_step.dependOn(&check_gov_run.step);
+
     // ---- capability 清单（v0.1.11）：构建时由编译期 security 配置生成 ----
     const cap_mod = b.createModule(.{
         .root_source_file = b.path("src/tools/gen_capabilities.zig"),

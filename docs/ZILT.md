@@ -276,7 +276,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 - server TLS（D8：外层反代承担）。
 - 移动端：桌面式进程外插件 / headless / MCP / server / 应用内更新 / WebDriver 真机自动化（移动端 JS 插件宿主见 §6.9，窗口能力边界见 §2.8）。
 - GTK3 legacy 立即移除（D7：保留至少一个发行版周期）。
-- 外部安全审计（R-7：内部自查交付，外审为弹性项）。
+- 外部安全审计（R-7：内部自查交付，外审为弹性项；v0.11.6 内部自查报告见 [`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md)，独立外审仍未执行）。
 
 ---
 
@@ -420,7 +420,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | R-4 | FNV-1a32 校验和防损伤不防攻击 | 防篡改场景走 isolation 密封 |
 | R-5 | AppImage 随包 WebKit 的沙箱取决于发行版构建 | E2E 显式探测 `SANDBOX_SUPPORT`/`SANDBOX_ACTIVE`；高安全场景用发行版包 |
 | R-6 | 单实例未配置 key 时参数明文转发 | opt-in 文档化：暴露深链/多实例面时必须配置 `single_instance_key` |
-| R-7 | 未做外部安全审计 | 内部自查交付，外审为弹性项 |
+| R-7 | 未做外部安全审计 | 内部自查交付，外审为弹性项；v0.11.6 已归档内部自查报告（[`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md)），独立外审仍未执行，不得宣称已外审 |
 | R-8 | 插件宿主代理是**协作式边界** | 不得宣称「已隔离」；`sandboxMode` 如实上报 `cooperative`/`job`/`bwrap`/`sandbox-exec`；MAS 下不运行插件 |
 
 ### 3.5 安全自查清单（摘要）
@@ -1258,6 +1258,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | `zig build gen` | 生成绑定/身份/capabilities 等 codegen 产物 |
 | `zig build gen-plugin-api` / `check-plugin-api` | 生成 / 校验 [`PLUGIN_API.md`](PLUGIN_API.md) |
 | `zig build check-docs` | 校验 README / `docs/ZILT.md` 能力数字与 `interface.zig` 一致（v0.10.13） |
+| `zig build check-governance` | 校验 1.0 冻结清单（能力/runtime/CLI/WML/插件 v2）与弃用矩阵窗口/文档、安全归档（v0.11.6） |
 | `zig build capabilities` | 生成能力清单（供文档与探测） |
 | `zig build bundle` / `pack` | 打包（Windows NSIS/MSI/MSIX/zip、Linux deb/rpm/AppImage/Flatpak、macOS .app/DMG） |
 | `zig build mobile-ios-lib` / `mobile-android-lib` | 移动端静态库 / 共享库 |
@@ -1310,6 +1311,21 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
   - 无障碍告警码：`img-alt`、`img-alt-empty`、`control-name`、`link-no-href`、`input-label`、
     `positive-tabindex`、`aria-hidden-focus`、`heading-skip`。
 
+### 7.6 1.0 治理与安全流程（v0.11.6）
+
+| 文档 / 门禁 | 内容 |
+|---|---|
+| [`docs/GOVERNANCE.md`](GOVERNANCE.md) | 版本策略（1.0 起严格 SemVer）、API 冻结流程、弃用策略（≥2 minor）、安全治理与门禁清单 |
+| [`docs/API_FREEZE.md`](API_FREEZE.md) | 1.0 冻结清单：能力枚举 77 / `window.zilt` 顶层 46 / CLI 顶层 14 / WML 6 / 插件 manifest 字段 10 / 反向 RPC 3；冻结语义与变更控制 |
+| [`docs/DEPRECATIONS.md`](DEPRECATIONS.md) | 弃用矩阵：DEP-001 manifest 字符串 provides、DEP-002 registry v1 写入、DEP-003 GTK3 legacy；宣告 0.11.6，最早移除 1.2.0（含替代面/迁移提示） |
+| [`SECURITY.md`](../SECURITY.md) | 支持版本、私有报告渠道（GitHub Security Advisories）、范围、响应目标、协调披露、GHSA/CVE 流程、安全港 |
+| [`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md) | 内部安全自查与 1.0 差距报告（基线 `35fa6a4`）；关闭 AUD-2026-01/02/03，保留 R-1..R-8；**外部独立审计未执行（R-7）**，明确不冒充外审 |
+| `src/zilt/governance.zig` + `zig build check-governance` | 治理事实来源与自动校验：从真实 runtime/CLI 源码提取顶层公开面与冻结清单双向比对；能力枚举、WML、插件字段/RPC 与文档逐项核对；弃用矩阵 ≥2 minor 窗口校验；治理/安全文档关键声明检查 |
+
+**弃用窗口规则**：同 major `removal.minor >= since.minor + 2`；跨 major 最早为下一 major 第二个 minor（`X.2.0`）；
+移除必须严格晚于宣告；禁止无替代弃用；安全例外需在安全公告列明迁移路径。`check-governance` 单测含
+「删 API 名 / 删弃用条目 / 改短窗口 → 校验失败」负向用例。
+
 ---
 
 ## 8. 决策记录
@@ -1358,6 +1374,10 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | D-0.10-17 | 移动端插件**不做隔离**、**不支持运行时安装**、**不做权限 prompt** | 首片先把能力面收窄做实；插件随 app 分发属第一方代码；运行时安装涉及商店审核与签名策略 |
 | D-0.10-18 | 模块以 **Blob URL 动态 import** 载入 | 两端都不必改资产路由/`WebViewAssetLoader` 去服务 appData；代价是启动时全量载入 + 单文件限制 |
 | D-0.6.4 | 安全做**内部自查**，外审为弹性项 | solo 维护，外审需资金/协调 |
+| D-0.11.6-1 | 1.0 公开面冻结；追加式变更走 minor 且必须同 PR 登记治理表/文档；删除/改名/破坏语义仅 major | 冻结才能让生态稳定；机器门禁防漏登记 |
+| D-0.11.6-2 | 弃用窗口 ≥2 minor（同 major +2；跨 major `X.2.0`），禁止无替代弃用；安全修复可在公告中提前收紧但需迁移路径 | 给下游可预期迁移期，同时保留安全止损能力 |
+| D-0.11.6-3 | 外审仍为弹性项（R-7）：归档内部自查报告并显式标注「未外审」，不冒充第三方审计 | 诚实边界；solo 维护无预算/协调条件 |
+| D-0.11.6-4 | CVE/披露走 GitHub Security Advisories 私有渠道 + GHSA/CVE + 协调披露，写入根 `SECURITY.md` | 使用平台既有 CNA/公告基础设施，不维护私有邮箱 |
 
 ---
 
@@ -1394,6 +1414,11 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | [`README.md`](../README.md) | 项目门面：定位、平台能力矩阵、快速开始、版本记录 | 手写 |
 | [`docs/ZILT.md`](ZILT.md) | 本文件：架构 / 能力矩阵 / 安全 / 插件 / 桌面 / 移动 / 配置 / 决策 | 手写（唯一设计文档） |
 | [`docs/PLUGIN_API.md`](PLUGIN_API.md) | 插件 API 精确参考（manifest v2、反向 RPC、权限矩阵、registry v2） | **生成物**：`zig build gen-plugin-api`；`zig build check-plugin-api` 校验，勿手改 |
+| [`docs/GOVERNANCE.md`](GOVERNANCE.md) | 版本治理、API 冻结流程、弃用策略、安全治理 | 手写；`check-governance` 校验关键声明 |
+| [`docs/API_FREEZE.md`](API_FREEZE.md) | 1.0 冻结清单（能力/runtime/CLI/WML/插件 v2） | 手写；`check-governance` 与源码双向校验 |
+| [`docs/DEPRECATIONS.md`](DEPRECATIONS.md) | 弃用矩阵与迁移路径 | 数据源 `governance.zig`；`check-governance` 校验窗口与逐项一致 |
+| [`SECURITY.md`](../SECURITY.md) | 安全策略、报告渠道、CVE 流程 | 手写；根目录入口 |
+| [`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md) | 内部安全自查报告（外审未执行） | 手写归档；`check-governance` 校验关键声明 |
 | [`docs/WML.md`](WML.md) | 声明式 HTML 绑定（`data-zilt-event/window/target-window/openurl/confirm`）语法规格 | 手写；代码注释引用 |
 | [`docs/ROADMAP.md`](ROADMAP.md) | 版本规划：v0.10.x 收口项与 v0.11.x 能力切片（含验收口径） | 手写；与差距清单双向映射 |
 | [`docs/COMPARISON_TAURI2_WAILS3.md`](COMPARISON_TAURI2_WAILS3.md) | 与 Tauri 2.13 / Wails 3.1 的差距登记（判定 + 落地版本 + 来源） | 手写；对方每个 minor 复核一次 |

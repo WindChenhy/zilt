@@ -171,6 +171,7 @@ const g = await window.zilt.invoke('greet', { name: 'Zilt' });   // 或使用生
 ```sh
 zig build test                 # 单测：0 失败
 zig build check-docs           # README / docs/ZILT.md 能力数字与 interface.zig 一致
+zig build check-governance     # 1.0 冻结清单 / 弃用矩阵 / 安全归档门禁
 zig build check-plugin-api     # 生成物与源码一致
 bash scripts/macos/check.sh --build-only          # 交叉编译检查
 zig build mobile-ios-lib && zig build mobile-android-lib
@@ -193,5 +194,9 @@ Copyright (c) 2026 WindChenhy
 ## 状态
 
 当前 **v0.10.9**：桌面三平台、iOS / Android 移动端（含窗口注册表、JS 插件宿主，以及 picker 保存/文件夹、
-剪贴板多格式、生物识别设备密码回退）、插件平台 v2、HTTP 共享层均已交付，`zig build test` 622/627 通过
-（5 项按平台 skip）。下一步是 1.0 治理（API 冻结、弃用策略、外部安全审计）——移动端对等已达成，不再阻塞。
+剪贴板多格式、生物识别设备密码回退）、插件平台 v2、HTTP 共享层均已交付。
+
+**v0.11.6 1.0 治理已落地**：API 冻结清单（[`docs/API_FREEZE.md`](docs/API_FREEZE.md) + `zig build check-governance`）、
+弃用策略与矩阵（[`docs/GOVERNANCE.md`](docs/GOVERNANCE.md) / [`docs/DEPRECATIONS.md`](docs/DEPRECATIONS.md)，≥2 minor 窗口）、
+安全策略与 CVE 流程（[`SECURITY.md`](SECURITY.md)）、内部安全自查报告（[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)；
+**独立外部审计未执行，R-7 弹性项**）。下一步是 1.0 发布准备（版本号 bump + 发布校验）。

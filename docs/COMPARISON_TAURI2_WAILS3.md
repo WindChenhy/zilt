@@ -10,7 +10,7 @@
 |---|---|---|
 | Tauri | **2.13.1**（2026-12-12 稳定线；2.13.0 于 2026-11-28） | 2.13.1 仅 bugfix；v3 仍为 alpha（CLI 3.0.0-alpha.7，运行时解耦 wry / 可选 CEF、Linux 迁 GTK4），未列入对照 |
 | Wails | **v3.1.0**（2026-11-01 稳定线） | v3.0.0 于 2026-10-26 发布；v3.2.0 目前仅 nightly，不列入对照；移动端官方标注「实验性」，不在稳定承诺内 |
-| Zilt | **main @ e48602f + 0.11.5/0.11.1/0.11.3 未提交批次**（2026-12-16） | 0.10.11 / 0.11.0a/b / 0.11.2 已落地；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 26 / 26；测试数以 README / CI 为准（本次未重跑） |
+| Zilt | **main @ 35fa6a4 + 0.11.6 治理未提交批次**（2026-12-16） | 0.10.11 / 0.11.0a/b / 0.11.2–0.11.5 已落地；0.11.6 治理（冻结清单/弃用矩阵/CVE 流程/内部自查报告）落地；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 26 / 26；测试数与门禁以 README / CI 为准 |
 
 ---
 
@@ -22,7 +22,7 @@
 | 移动端 | **功能性基本对齐**：条码 / NFC（0.11.0a/b）、真机回路（0.11.2）、远程推送 API（0.11.1，待真机验证）已落地；剩余 SQL / WebSocket / 消息对话框 / 原生插件窗口上下文等局部缺口 |
 | 安全 | **模型齐、强制力弱**：Isolation Pattern 已实装（opt-in，仅 invoke 密封）；插件沙箱强制（Windows AppContainer 0.11.3 / Linux bwrap / macOS sandbox-exec；平台无沙箱时 auto 仍降级 cooperative），能力级 IPC 隔离仍弱于 Tauri 的 capability-scoped IPC；Tauri 官方 `persisted-scope` 已覆盖 fs/asset 落盘，Zilt `acl.json` kind 范围更广但不再独有 |
 | 开发体验 | **部分对齐**：运行时命令内省 + 元素检查器（`window.zilt.inspector`）已实装；`zilt shot` CLI 截图已实装（Windows，macOS/Linux 真机验证暂缓）（0.11.5） |
-| 生态与治理 | **结构性落后**：语言生态规模、插件市场、社区、1.0 治理 |
+| 生态与治理 | **治理机制已补（0.11.6）**：API 冻结清单 + 弃用矩阵（≥2 minor）+ CVE/安全策略 + 内部自查报告；语言生态规模、插件市场、社区与独立外审仍为结构性/弹性差距 |
 
 ---
 
@@ -54,7 +54,7 @@
 | 强制隔离 | **已实装** isolation 模式（opt-in）：随机 origin 隔离 iframe + HMAC-SHA256 签名 + 512 槽 nonce 防重放，明文 invoke 拒绝（`src/zilt/isolation.zig`）；仅密封 invoke，事件不密封；插件宿主 IPC 代理仍是协作式边界（OS 沙箱见下行） | **Isolation Pattern**（危险 API 放独立上下文） | 无 | **机制相当**（均为 opt-in）；差异在插件宿主未隔离 | 插件面 0.11.3 |
 | 插件沙箱 | `off` / `auto` / `strict` 三档；Linux `bwrap`、macOS `sandbox-exec`、**Windows AppContainer（0.11.3）**；strict 不可用则拒绝装载（`src/zilt/plugin_sandbox.zig`）；Job Object 仍施加资源限制 | IPC 隔离 + capability 约束 | 无插件体系（Go 包直接编入） | **基本对齐**：三平台 OS 沙箱均落地；平台沙箱不可用时 `auto` 仍降级 `cooperative`，能力级 IPC 隔离弱于 Tauri | Windows AppContainer 已落地（0.11.3）；强制默认待评估 |
 | 供应链 | registry v2 + lock + verify（树哈希 / 清单哈希 + ed25519 registry 验签） | 无内置（靠 crates/npm 生态） | 无内置 | **领先** | — |
-| 安全流程 | 内部自查，无 CVE 流程 / 外审 | 安全公告 + GHSA 流程 | 跟随 Go 安全流程 | **落后（治理）** | 0.11.6 |
+| 安全流程 | `SECURITY.md`：GitHub 私有 advisory → 分级响应时限 → 协调披露 → GHSA/CVE 申请 + 安全港；内部自查报告归档（`docs/security/AUDIT-2026-12.md`）；**独立外审未执行（R-7 弹性项）** | 安全公告 + GHSA 流程 | 跟随 Go 安全流程 | **机制基本对齐（外审仍为 R-7 弹性项）** | 已关闭（治理机制 0.11.6） |
 
 ---
 
@@ -99,7 +99,7 @@
 | 插件分发 | 自建 registry v2 | crates.io + npm | Go modules | 无公共市场 |
 | 可复用库 | 需自写 C/Zig 绑定或走进程外插件 | 任意 crate | 任意 Go 包 | **语言选择的固有代价** |
 | 社区 / 文档 | 中文单语，solo 维护 | 多语言文档 + 大量教程 + 商业支持 | 中等社区 + 双周 minor / nightly 构建 | 采用门槛差距 |
-| 版本治理 | 1.0 治理未开始（API 冻结 / 弃用策略 / 外审） | 1.x → 2.x 迁移路径 + 3.0 alpha 迁移指南 + 安全公告 | v2 → v3 迁移指南；v2 已进入维护期 | **最大非技术差距** |
+| 版本治理 | **0.11.6**：API 冻结清单（`docs/API_FREEZE.md` + `check-governance` 双向校验）、弃用矩阵（≥2 minor，`docs/DEPRECATIONS.md`）、CVE/安全策略、内部自查归档；独立外审未执行（R-7） | 1.x → 2.x 迁移路径 + 3.0 alpha 迁移指南 + 安全公告 | v2 → v3 迁移指南；v2 已进入维护期 | **治理机制已落地（外审/生态/社区仍落后）** | 已关闭（治理机制 0.11.6；外审弹性项） |
 
 ---
 

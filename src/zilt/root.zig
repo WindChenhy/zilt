@@ -62,6 +62,8 @@ pub const sys = @import("sys.zig");
 pub const window_table = @import("window_table.zig");
 /// v0.10.13：能力矩阵（文档数字校验工具的唯一来源）
 pub const platform_interface = @import("platform/interface.zig");
+/// v0.11.6：1.0 治理（API 冻结清单 / 弃用矩阵校验）
+pub const governance = @import("governance.zig");
 
 /// 平台模块（Windows 后端内部使用；用户一般无需直接接触）
 pub const platform_windows = @import("platform/windows/mod.zig");
@@ -91,6 +93,7 @@ test {
     _ = @import("sys.zig");
     _ = @import("platform/interface.zig");
     _ = @import("platform/mod.zig");
+    _ = @import("governance.zig");
     // Linux 后端的纯逻辑单测只在 linux 目标上编译：它们 @import("gtk")，该模块由
     // build.zig 的 translate-c 在 linux 上生成。
     // 测试补齐（v0.3.19 审计）：此前只有 backend.zig 入图，其余 9 个模块的 33 个用例

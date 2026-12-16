@@ -277,19 +277,23 @@ pub fn render(alloc: std.mem.Allocator, io: std.Io) ![]u8 {
     try w.writeAll(
         \\
         \\
-        \\## 10. v0.9 API 冻结候选（未批准）
+        \\## 10. v1.0 API 冻结（已批准，v0.11.6）
         \\
-        \\稳定面：manifest v2 字段、`window.zilt.plugins.*`、`zilt/fs|http|settings` 的
-        \\参数/结果/错误名、`plugin:<name>:<id>` 菜单路由、registry v2 校验语义。
+        \\稳定面：manifest v2 字段（10 项：`name`/`version`/`description`/`platforms`/`entry`/
+        \\`provides`/`subscribes`/`permissions`/`sandbox`/`contributes`）、`window.zilt.plugins.*`、
+        \\`zilt/fs|http|settings` 的参数/结果/错误名、`plugin:<name>:<id>` 菜单路由、
+        \\registry v2 校验语义与 `plugins.lock.json` 树哈希校验语义。
         \\
-        \\拟弃用（候选）：manifest 中纯字符串形式的 `provides.commands/events`
-        \\（建议迁移到对象 + schema）；registry v1 写入（读取保留）。
+        \\已宣告弃用（最早 1.2.0 移除，≥2 minor 窗口；详见 `docs/DEPRECATIONS.md`）：
+        \\
+        \\- `DEP-001`：manifest 中纯字符串形式的 `provides.commands/events` → 迁移对象 + JSON Schema 子集；
+        \\- `DEP-002`：registry v1 写入（publish 已只输出 v2；v1 读取兼容保留）。
         \\
         \\迁移提示：新增必填字段一律走 major；错误名只增不改；schema 子集扩展需同步
-        \\生成器与 `check-plugin-api` 漂移检查。
+        \\生成器与 `check-plugin-api` / `check-governance` 漂移检查。
         \\
-        \\外审清单：API 命名一致性、错误名穷举、沙箱平台矩阵复核、registry 供应链
-        \\元数据、官方插件最小权限。本清单为候选，**不代表冻结已批准**。
+        \\治理来源：`src/zilt/governance.zig`、`docs/API_FREEZE.md`、`docs/GOVERNANCE.md`、
+        \\`SECURITY.md`（CVE 流程）与 `docs/security/AUDIT-2026-12.md`（内部自查，外审未执行）。
         \\
     );
 

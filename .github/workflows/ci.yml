@@ -55,9 +55,11 @@ jobs:
       - name: Unit tests
         run: zig build test
 
-      # v0.10.13：README / docs/ZILT.md 能力数字由 interface.zig 校验（改错数字 → 红）
-      - name: Docs numbers check
-        run: zig build check-docs
+      # v0.10.13 / v0.11.6：文档数字 + 治理门禁（改错数字 / 冻结清单 / 弃用窗口 → 红）
+      - name: Docs & governance checks
+        run: |
+          zig build check-docs
+          zig build check-governance
 
       # v0.8.4：插件 v2 文档漂移 / 官方插件 mock-host / 跨平台插件 E2E
       - name: Plugin v2 checks (API docs / official plugins / E2E)

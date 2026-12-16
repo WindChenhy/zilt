@@ -29,7 +29,7 @@
 | **0.11.3** | 部分落地（P1） | 强制隔离 | **Windows AppContainer 已落地**：插件进程走 `CreateAppContainerProfile` + `CreateProcessW` SECURITY_CAPABILITIES，插件目录 Modify / 解释器目录 RX / 受控环境块，越权直接 syscall / 未授权 fs 由内核拒绝（负向测试）；`strict` 下 Windows 不再拒载；Linux bwrap / macOS sandbox-exec 强制路径沿用；插件宿主仍保留协作式代理（无 OS 沙箱平台 auto 降级 cooperative） | 负向测试：AppContainer 内读取插件目录外文件被拒绝、Node 解释器可启动；`sandboxMode` 如实上报 `appcontainer`/`bwrap`/`sandbox-exec`/`cooperative` |
 | **0.11.4** | ✅ 已落地（Windows 冒烟；Linux 实现编译对齐；macOS / iOS / Android 编译对齐，真机验证暂缓） | 多 webview 细粒度 | `webview.new_window` 四态 + `onNewWindow` 策略钩子（异步决策、缺省/5s 超时 fail-closed deny；hook 不持 deferral 防 `window.open` 死锁）；子 webview per-webview UA / 浏览器加速键（Windows Settings2/3；Linux UA 生效、加速键仅记录）、`reparent`（Win SetParent / Linux GtkOverlay）、独立 CDP（`webviewsCdp` 事件与主 `webviewCdp` 隔离；Linux NotSupported）；isolation 下子 webview 同步注入隔离标记/iframe 路由 | Windows 冒烟四项：`c-wnhook`（window.open deny/allow/fail-closed）、`c-wvua`、`c-wvreparent`（reparent + eval/子页 invoke/`ctx.window_id` 事件路由）、`c-wvcdp`；单测覆盖决策解析/参数映射/ABI；Linux/macOS/iOS/Android 编译对齐（无真机验证） |
 | **0.11.5** | ✅ 已落地（Windows 验证；macOS / Linux 真机验证暂缓） | 命令内省与检查器 | `__zilt.commands.metadata` 运行时内省（单测含 codegen 同源断言）；`zilt shot` CLI 截图（Windows：启动应用 → 导航完成延时 → CDP `Page.captureScreenshot` → PNG 校验/落盘，退出码 0/非 0；macOS/Linux CLI 明确返回未实装）；DevTools 元素检查器 `window.zilt.inspector`（页内点选高亮 + 布局/源码位置/无障碍告警，`open/close/active/report/inspect/pick`；纯运行时 JS 全平台注入，Windows 冒烟 `c-inspect` 验证） | CLI 截图产物进 CI artifact（Windows `zilt shot`）；内省结果与 codegen 一致；冒烟 81 项含 `c-inspect` |
-| **0.11.6** | 待发（P1） | 1.0 治理 | API 冻结、弃用策略（≥2 minor 窗口）、外部安全审计、CVE 流程 | 冻结清单 + 弃用矩阵；审计报告归档 |
+| **0.11.6** | ✅ 已落地（治理/冻结/弃用/CVE/内部自查归档；独立外部审计为 R-7 弹性项，未执行） | 1.0 治理 | **API 冻结**：`src/zilt/governance.zig` 冻结面（能力 77 / runtime 46 / CLI 14 / WML 6 / 插件字段 10 / RPC 3）+ `zig build check-governance` 与真实源码/文档双向校验；**弃用策略**：≥2 minor 窗口（同 major +2；跨 major 最早 `X.2.0`），矩阵 `docs/DEPRECATIONS.md` 3 项（DEP-001/002/003）含替代路径与迁移提示；**CVE 流程**：根 `SECURITY.md`（支持版本/私有 advisory 入口/分级时限/协调披露/GHSA-CVE/安全港）+ `docs/GOVERNANCE.md`；**安全审计**：`docs/security/AUDIT-2026-12.md` 内部自查报告归档（关闭 3 项已修复缺陷，外审未执行并如实标注）；CI 门禁接入 `check-governance` | 冻结清单 + 弃用矩阵；审计报告归档；`zig build check-governance` 改错即红；治理/安全文档与 CI 门禁全绿 |
 
 ## 依赖关系
 
@@ -61,7 +61,7 @@
 | 无强制隔离（Isolation Pattern） | 0.11.3 |
 | 多 webview 细粒度控制缺失 | 0.11.4 |
 | 无命令元数据内省 / 可视化检查器 | 0.11.5（已落地：运行时内省 + Windows `zilt shot` + 元素检查器） |
-| 1.0 治理未开始 | 0.11.6 |
+| 1.0 治理未开始 | 0.11.6（已落地：冻结清单 + 弃用矩阵 + SECURITY/CVE 流程 + 内部自查报告归档；独立外审 R-7 弹性项待定） |
 | iOS 私有桥接初始化器（上架风险） | 0.10.11 |
 | 文档与清单漂移 | 0.10.10 / 0.10.13 |
 | Android 预测性返回 | 0.11.5（已落地） |
