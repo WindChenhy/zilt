@@ -108,6 +108,9 @@ const WM_CLIPBOARDUPDATE: win32.UINT = 0x031D;
 const TRAY_MENU_BASE: u16 = 100;
 const PLUGIN_MENU_TIMER_ID: u16 = 7;
 const PLUGIN_MENU_POLL_MS: u32 = 200;
+/// v0.11.5：`zilt shot`（ZILT_SHOT_OUT）导航完成后延时截图 / 整体超时
+const SHOT_CAPTURE_TIMER_ID: usize = 8;
+const SHOT_TIMEOUT_TIMER_ID: usize = 9;
 
 extern "shell32" fn ShellExecuteW(
     hwnd: ?*anyopaque,
@@ -248,6 +251,29 @@ pub fn run(comptime config: Config) !void {
     }
 
     try backend.init(class_u8);
+
+    // v0.11.5：CLI 截图模式（`zilt shot` → ZILT_SHOT_OUT=<png 路径>）
+    if (win32.getEnvUtf8(alloc, "ZILT_SHOT_OUT")) |p| {
+        if (p.len > 0) {
+            backend.shot_out = p;
+            backend.shot_settle_ms = blk: {
+                const raw = win32.getEnvUtf8(alloc, "ZILT_SHOT_SETTLE_MS") orelse break :blk 500;
+                defer alloc.free(raw);
+                break :blk std.fmt.parseInt(u32, raw, 10) catch 500;
+            };
+            backend.shot_timeout_ms = blk: {
+                const raw = win32.getEnvUtf8(alloc, "ZILT_SHOT_TIMEOUT_MS") orelse break :blk 20000;
+                defer alloc.free(raw);
+                break :blk std.fmt.parseInt(u32, raw, 10) catch 20000;
+            };
+            if (backend.shot_timeout_ms < 1000) backend.shot_timeout_ms = 1000;
+            if (backend.shot_timeout_ms > 600_000) backend.shot_timeout_ms = 600_000;
+            if (backend.shot_settle_ms > 120_000) backend.shot_settle_ms = 120_000;
+            log.print("[shot] enabled out={s} settle={d}ms timeout={d}ms", .{ p, backend.shot_settle_ms, backend.shot_timeout_ms });
+        } else {
+            alloc.free(p);
+        }
+    }
 
     // 更新器环境（公钥解析/URL env 覆盖），命令与自动流共用
     if (config.update) |uc| {
@@ -436,6 +462,12 @@ pub fn run(comptime config: Config) !void {
         if (backend.plugins != null) backend.runPluginMenuProbe();
     }
 
+    // v0.11.5：CLI 截图整体超时（应用未能导航 / 捕获挂起 → 明确失败退出）
+    if (backend.shot_out != null) {
+        _ = win32.SetTimer(main.hwnd, SHOT_TIMEOUT_TIMER_ID, backend.shot_timeout_ms, null);
+        log.print("[shot] timeout timer armed ({d} ms)", .{backend.shot_timeout_ms});
+    }
+
     // 更新健康确认（v0.1.15）：新版本跑满 10s 才删除 .zilt-old 备份，
     // 避免「刚启动就删掉回滚凭据」导致崩溃后无法恢复。
     if (config.update != null) {
@@ -473,7 +505,12 @@ pub fn run(comptime config: Config) !void {
 
     backend.saveAllStates();
     backend.waitForPluginMenuWorkers();
-    if (backend.plugins) |h| h.deinit();
+    if (backend.plugins) |h| {
+        h.deinit();
+        // v0.11.5：宿主已释放；cleanup 销毁窗口仍会发 windowBlur 等事件，
+        // 必须清空指针避免 emitEventPayload 访问悬空 Host（退出时段错误）。
+        backend.plugins = null;
+    }
     if (backend.plugin_job) |j| {
         _ = win32.CloseHandle(j);
         backend.plugin_job = null;
@@ -1502,6 +1539,12 @@ fn Backend(comptime config: Config) type {
         watcher: ?*Watcher = null,
         updater_env: ?updater.Env = null,
         updater_url_override: ?[]u8 = null,
+        /// v0.11.5：CLI 截图输出路径（ZILT_SHOT_OUT；null = 普通启动）
+        shot_out: ?[]u8 = null,
+        shot_started: bool = false,
+        shot_done: bool = false,
+        shot_settle_ms: u32 = 500,
+        shot_timeout_ms: u32 = 20000,
         dev_dir: ?[]const u8 = null,
         dev_url: ?[]const u8 = null,
         /// dev 反代模式（Phase C）：应用保持自身 origin，资产请求转发到该上游（如 vite）
@@ -6379,6 +6422,100 @@ fn Backend(comptime config: Config) type {
             }
         }
 
+        // ---- v0.11.5：CLI 截图（Page.captureScreenshot → PNG 落盘 → 退出） ----
+
+        fn onMainNavigated(self: *Self, hwnd: win32.HWND) void {
+            if (self.shot_out == null or self.shot_started) return;
+            self.shot_started = true;
+            _ = win32.SetTimer(hwnd, SHOT_CAPTURE_TIMER_ID, @max(1, self.shot_settle_ms), null);
+            log.print("[shot] main navigated; capture in {d} ms", .{self.shot_settle_ms});
+        }
+
+        fn startShotCapture(self: *Self) void {
+            if (self.shot_done) return;
+            const main = self.mainWindow() orelse {
+                self.shotFail("main window missing");
+                return;
+            };
+            const wv = main.webview orelse {
+                self.shotFail("main webview not ready");
+                return;
+            };
+            webview_driver.callCdpDirect(
+                self.allocator,
+                wv,
+                "Page.captureScreenshot",
+                "{\"format\":\"png\"}",
+                self,
+                shotCdpDone,
+            ) catch |err| {
+                log.print("[shot] CallDevToolsProtocolMethod failed: {s}", .{@errorName(err)});
+                self.shotFail("cdp call failed");
+            };
+        }
+
+        fn shotCdpDone(user: *anyopaque, ok: bool, result_json: ?[]const u8) void {
+            const self: *Self = @ptrCast(@alignCast(user));
+            self.finishShot(ok, result_json);
+        }
+
+        fn shotFail(self: *Self, reason: []const u8) void {
+            if (self.shot_done) return;
+            self.shot_done = true;
+            self.quit_code.store(4, .monotonic);
+            log.print("[shot] failed: {s}", .{reason});
+            self.exitAfterShot();
+        }
+
+        fn finishShot(self: *Self, ok: bool, result_json: ?[]const u8) void {
+            if (self.shot_done) return;
+            self.shot_done = true;
+            self.quit_code.store(4, .monotonic);
+            defer self.exitAfterShot();
+            if (!ok or result_json == null) {
+                log.print("[shot] CDP capture failed (no result)", .{});
+                return;
+            }
+            const Parsed = struct { data: []const u8 };
+            var parsed = std.json.parseFromSlice(Parsed, self.allocator, result_json.?, .{}) catch |err| {
+                log.print("[shot] CDP result parse failed: {s}", .{@errorName(err)});
+                return;
+            };
+            defer parsed.deinit();
+            const b64 = parsed.value.data;
+            const dec = std.base64.standard.Decoder;
+            const n = dec.calcSizeForSlice(b64) catch |err| {
+                log.print("[shot] base64 size error: {s}", .{@errorName(err)});
+                return;
+            };
+            const bytes = self.allocator.alloc(u8, n) catch return;
+            defer self.allocator.free(bytes);
+            dec.decode(bytes, b64) catch |err| {
+                log.print("[shot] base64 decode error: {s}", .{@errorName(err)});
+                return;
+            };
+            if (bytes.len < 8 or !std.mem.eql(u8, bytes[0..8], "\x89PNG\r\n\x1a\n")) {
+                log.print("[shot] captured payload is not PNG ({d} bytes)", .{bytes.len});
+                return;
+            }
+            const out = self.shot_out orelse return;
+            if (!win32.writeFileAlloc(self.allocator, out, bytes)) {
+                log.print("[shot] write file failed: {s}", .{out});
+                return;
+            }
+            log.print("[shot] saved {s} ({d} bytes)", .{ out, bytes.len });
+            self.quit_code.store(0, .monotonic);
+        }
+
+        fn exitAfterShot(self: *Self) void {
+            if (self.mainWindow()) |main| {
+                _ = win32.KillTimer(main.hwnd, SHOT_CAPTURE_TIMER_ID);
+                _ = win32.KillTimer(main.hwnd, SHOT_TIMEOUT_TIMER_ID);
+            }
+            const code = self.quit_code.load(.monotonic);
+            win32.PostQuitMessage(@intCast(code));
+        }
+
         fn onCopyData(self: *Self, payload: []const u8) void {
             const scheme = if (config.deep_link) |dl| dl.scheme else "zilt";
             // v0.3.16 G22：启用密封密钥时先验封（HMAC 失败/明文一律丢弃）
@@ -7072,6 +7209,7 @@ fn Backend(comptime config: Config) type {
             if (self.icon_small) |ic| _ = win32.DestroyIcon(ic);
             if (self.icon_big) |ic| _ = win32.DestroyIcon(ic);
             if (self.pending_launch) |*l| l.deinit(self.allocator);
+            if (self.shot_out) |p| self.allocator.free(p);
             if (self.class_u8.len > 0) self.allocator.free(self.class_u8);
             self.allocator.free(self.class_w);
         }
@@ -7470,6 +7608,25 @@ fn Backend(comptime config: Config) type {
                     return 0;
                 },
                 win32.WM_TIMER => {
+                    if (wparam == SHOT_CAPTURE_TIMER_ID) {
+                        if (instance) |b| {
+                            _ = win32.KillTimer(hwnd, SHOT_CAPTURE_TIMER_ID);
+                            b.startShotCapture();
+                        }
+                        return 0;
+                    }
+                    if (wparam == SHOT_TIMEOUT_TIMER_ID) {
+                        if (instance) |b| {
+                            _ = win32.KillTimer(hwnd, SHOT_TIMEOUT_TIMER_ID);
+                            if (!b.shot_done and b.shot_out != null) {
+                                b.shot_done = true;
+                                log.print("[shot] timeout waiting for capture", .{});
+                                b.quit_code.store(5, .monotonic);
+                                win32.PostQuitMessage(5);
+                            }
+                        }
+                        return 0;
+                    }
                     if (wparam == PLUGIN_MENU_TIMER_ID) {
                         if (instance) |b| b.rebuildPluginMenus();
                         return 0;
@@ -8598,7 +8755,10 @@ fn Backend(comptime config: Config) type {
                 if (com.failed(success.hr)) return com.E_FAIL;
                 if (success.value != 0) {
                     log.print("[webview] navigation completed: SUCCESS (window #{d})", .{self.window.id});
-                    if (self.window.id == 1) self.window.backend.emitPendingLaunch();
+                    if (self.window.id == 1) {
+                        self.window.backend.emitPendingLaunch();
+                        self.window.backend.onMainNavigated(self.window.hwnd);
+                    }
                 } else {
                     const err = a.getWebErrorStatus();
                     log.print("[webview] navigation completed: FAILED (web_error_status={d})", .{err.value});

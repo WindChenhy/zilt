@@ -56,6 +56,7 @@ zig build run     # 启动示例应用（embedded 资产）
 zig build dev     # dev 模式（磁盘服务 / Vite HMR / 反代）
 zig build test    # 单元测试（当前 622/627 通过，5 项按平台 skip）
 zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / 前端产物
+zilt shot zig-out/bin/zilt-app.exe -o shot.png   # CLI 截图（v0.11.5，Windows 实装）
 ```
 
 移动端真机 / 模拟器开发回路（v0.11.2）：
@@ -80,6 +81,7 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 - **移动端文件与身份**：`mobile.pick` / `save` / `pickFolder` 统一异步 picker；剪贴板 `text`/`html`/`files`；
   生物识别默认仅生物特征，可按需回退设备密码/图案
 - **多 WebView 细粒度（v0.11.4，Windows / Linux）**：`webview.new_window` 四态 + `onNewWindow` 策略钩子（缺省/5s 超时 fail-closed deny）；子 webview per-webview UA / 浏览器加速键（Linux 仅记录对齐）、`reparent`、独立 CDP（`webviewsCdp`，Linux NotSupported）
+- **命令内省与检查器（v0.11.5）**：`window.zilt.commands.metadata()`（与 codegen 同源）；`window.zilt.inspector` 页内点选高亮 + 布局 / 源码位置 / 无障碍告警（runtime JS 全平台注入，Windows 冒烟验证）；`zilt shot` CLI 截图（Windows 实装，CI artifact）
 - **HTTP / WebSocket**：`http` 五端可用、`ws` 四端（Windows / Linux / macOS / 后续移动端），同一份契约；
   流式 `httpChunk` 与 `httpUploadProgress` 事件逐字段同形
 - **进程外插件**：MCP stdio 行协议，语言无关；`zilt/fs` / `zilt/http` 宿主代理收口，沙箱三档，
@@ -139,6 +141,7 @@ iPad 真多 scene，场景激活经模板自带的 Swift 薄封装走公开 API�
 `follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel / 二进制 IPC；
 server TLS 由外层反代承担；插件宿主代理是**协作式边界**
 （`sandboxMode` 如实上报，不宣称已隔离）；`window.open` 策略 hook / 子 webview UA·加速键·reparent·独立 CDP 当前在 Windows（Linux 子 webview 实现对齐、加速键仅记录、子 CDP `NotSupported`）落地，macOS / iOS / Android 仅编译对齐（真机验证暂缓）。
+`zilt shot` CLI 截图当前仅 Windows 实装（macOS / Linux 真机验证暂缓）；元素检查器为纯运行时 JS（Windows 冒烟验证）。
 
 ## 写一个命令
 

@@ -148,6 +148,26 @@ jobs:
           $trayMenu = Select-String -Path zilt.log -Pattern "\[plugin-menu\] platform=windows location=tray ok=true" -Quiet
           if (-not $appMenu -or -not $trayMenu) { throw "plugin menu markers missing (app=$appMenu tray=$trayMenu)" }
 
+      # v0.11.5：CLI 截图（zilt shot）——启动应用 → CDP captureScreenshot → PNG 校验
+      - name: CLI screenshot (zilt shot)
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          New-Item -ItemType Directory -Force -Path .zilt-probe | Out-Null
+          Start-Sleep -Seconds 2
+          .\zig-out\bin\zilt.exe shot .\zig-out\bin\zilt-app.exe -o .zilt-probe\cli-shot.png --settle 800 --timeout 30000
+          if ($LASTEXITCODE -ne 0) { throw "zilt shot failed with exit $LASTEXITCODE" }
+          $b = [IO.File]::ReadAllBytes(".zilt-probe\cli-shot.png")
+          if ($b.Length -lt 2000) { throw "cli-shot.png too small ($($b.Length) bytes)" }
+          $sig = @(0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A)
+          for ($i = 0; $i -lt $sig.Length; $i++) {
+            if ($b[$i] -ne $sig[$i]) { throw "cli-shot.png bad PNG signature" }
+          }
+          $w = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($b, 16))
+          $h = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($b, 20))
+          if ($w -lt 100 -or $h -lt 100) { throw "cli-shot.png unexpected dimensions ${w}x${h}" }
+          Write-Host "cli-shot.png: $($b.Length) bytes, PNG ${w}x${h}"
+
       # v0.6.5：doctor 接入 CI（--json 机器可读形态即门禁——核心依赖缺失 exit 1）
       - name: Doctor (json gate)
         shell: pwsh
@@ -245,6 +265,7 @@ jobs:
             .zilt-probe/bench-headless.json
             .zilt-probe/bench-result.json
             .zilt-probe/doctor.json
+            .zilt-probe/cli-shot.png
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------------------

@@ -79,6 +79,8 @@ pub fn main(init: std.process.Init) !u8 {
         return runDoctor(alloc, args.items[1..]);
     }
     if (eql(u8, cmd, "info")) return runInfo();
+    // v0.11.5：CLI 截图（Windows 实装；启动应用 → Page.captureScreenshot → PNG）
+    if (eql(u8, cmd, "shot")) return @import("shot.zig").run(init, alloc, args.items[1..]);
     // v0.6.0a：flavor 语法糖——翻译成 zig build -Dflavor/-Dconfig
     if (eql(u8, cmd, "build")) return runBuild(init, alloc, args.items[1..]);
     if (eql(u8, cmd, "mcp")) return runMcp(init, alloc, args.items[1..]);
@@ -122,6 +124,8 @@ fn printHelp() void {
         \\                 升级已有项目的 vendored 框架源码（src/zilt + src/tools；
         \\                 --check 只报告版本差不动文件）
         \\  zilt mcp [app] 以 MCP stdio 直连应用（默认取同目录 zilt-app / ZILT_MCP_APP）
+        \\  zilt shot [app] [-o out.png] [--settle ms] [--timeout ms]
+        \\                 启动应用并截图保存 PNG（v0.11.5；Windows 实装）
         \\  zilt version   打印版本
         \\  zilt icon <in.png> [-o out.ico] [--sizes 16,32,48,256]
         \\                 PNG → 多尺寸 .ico（Windows 发布图标）

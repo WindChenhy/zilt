@@ -929,6 +929,38 @@ async function runChecks() {
       setCheck('c-shot', ok, ok ? `screenshot ok (${url.length} chars)` : `url=${String(url).slice(0, 60)} len=${String(url).length}`);
     } catch (e) { setCheck('c-shot', false, String(e.message || e)); }
 
+    // 43b. v0.11.5：CLI 命令内省 + DevTools 元素检查器（report/inspect/open/close）
+    try {
+      const insp = window.zilt.inspector;
+      const rep = await insp.report('#checks');
+      const baseOk = !!rep && rep.tag === 'table' && rep.id === 'checks' &&
+        rep.layout && rep.layout.rect.width > 0 && rep.layout.rect.height > 0 &&
+        typeof rep.layout.margin.left === 'number' && typeof rep.layout.padding.left === 'number' &&
+        rep.source && rep.source.url && typeof rep.source.snippet === 'string' && rep.source.snippet.indexOf('<table') === 0 &&
+        rep.source.line > 0 && Array.isArray(rep.a11y);
+      const probe = document.createElement('img');
+      probe.id = 'zilt-a11y-probe';
+      document.body.appendChild(probe);
+      let bad = null;
+      try { bad = await insp.report(probe); } finally { probe.remove(); }
+      const a11yOk = !!bad && Array.isArray(bad.a11y) && bad.a11y.some((w) => w.code === 'img-alt');
+      const opened = insp.open();
+      const on = insp.active === true;
+      insp.close();
+      const off = insp.active === false;
+      const shown = await insp.inspect('#checks');
+      const inspectedOk = !!shown && shown.tag === 'table';
+      insp.close();
+      const ok = baseOk && a11yOk && opened === true && on && off && inspectedOk;
+      setCheck('c-inspect', ok, ok
+        ? 'inspector ok (report layout/source line + img-alt warn + open/close/inspect)'
+        : `base=${baseOk} a11y=${a11yOk} open=${opened}/${on} close=${off} inspect=${inspectedOk} rep=${JSON.stringify({ tag: rep && rep.tag, id: rep && rep.id, source: rep && rep.source, layout: rep && rep.layout && rep.layout.rect }).slice(0, 220)}`);
+      if (!ok) window.zilt.log('warn', 'c-inspect note: ' + JSON.stringify({ baseOk, a11yOk, opened, on, off, inspectedOk, bad: bad && bad.a11y }));
+    } catch (e) {
+      setCheck('c-inspect', false, String(e.message || e));
+      window.zilt.log('warn', 'c-inspect error: ' + String(e.message || e));
+    }
+
     // 44. v0.1.23：每请求头（CDP Network.setExtraHTTPHeaders）
     try {
       let r1;
@@ -1891,6 +1923,8 @@ async function runChecks() {
       wvua: $('c-wvua').className === 'pass',
       wvreparent: $('c-wvreparent').className === 'pass',
       wvcdp: $('c-wvcdp').className === 'pass',
+      // v0.11.5：DevTools 元素检查器（布局/源码位置/无障碍告警）
+      inspect: $('c-inspect').className === 'pass',
       appquit: !!window.zilt.app,
     };
     window.zilt.emit('smokeResult', smokeFlags);

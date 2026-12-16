@@ -28,7 +28,7 @@
 | **0.11.2** | ✅ 已落地（Android run 49305490973 / iOS run 49298219448） | 真机开发回路 | `zilt mobile run`：构建 → 设备发现 → 安装 → 启动 → 日志流；`--dev-url` 注入壳工程（Android `adb reverse` + `ziltUrl`，iOS `-ZiltDevURL` + `.local`）；`--no-build` / `--dry-run` | CI 用 `--dry-run` 断言命令序列；真机安装/热重载手测 |
 | **0.11.3** | 部分落地（P1） | 强制隔离 | **Windows AppContainer 已落地**：插件进程走 `CreateAppContainerProfile` + `CreateProcessW` SECURITY_CAPABILITIES，插件目录 Modify / 解释器目录 RX / 受控环境块，越权直接 syscall / 未授权 fs 由内核拒绝（负向测试）；`strict` 下 Windows 不再拒载；Linux bwrap / macOS sandbox-exec 强制路径沿用；插件宿主仍保留协作式代理（无 OS 沙箱平台 auto 降级 cooperative） | 负向测试：AppContainer 内读取插件目录外文件被拒绝、Node 解释器可启动；`sandboxMode` 如实上报 `appcontainer`/`bwrap`/`sandbox-exec`/`cooperative` |
 | **0.11.4** | ✅ 已落地（Windows 冒烟；Linux 实现编译对齐；macOS / iOS / Android 编译对齐，真机验证暂缓） | 多 webview 细粒度 | `webview.new_window` 四态 + `onNewWindow` 策略钩子（异步决策、缺省/5s 超时 fail-closed deny；hook 不持 deferral 防 `window.open` 死锁）；子 webview per-webview UA / 浏览器加速键（Windows Settings2/3；Linux UA 生效、加速键仅记录）、`reparent`（Win SetParent / Linux GtkOverlay）、独立 CDP（`webviewsCdp` 事件与主 `webviewCdp` 隔离；Linux NotSupported）；isolation 下子 webview 同步注入隔离标记/iframe 路由 | Windows 冒烟四项：`c-wnhook`（window.open deny/allow/fail-closed）、`c-wvua`、`c-wvreparent`（reparent + eval/子页 invoke/`ctx.window_id` 事件路由）、`c-wvcdp`；单测覆盖决策解析/参数映射/ABI；Linux/macOS/iOS/Android 编译对齐（无真机验证） |
-| **0.11.5** | 部分落地（P2） | 命令内省与检查器 | `__zilt.commands.metadata` 运行时内省（✅ 已落地，单测含 codegen 同源断言）；`zilt shot` 命令行截图；DevTools 元素检查器 | CLI 截图产物进 CI artifact；内省结果与 codegen 一致 |
+| **0.11.5** | ✅ 已落地（Windows 验证；macOS / Linux 真机验证暂缓） | 命令内省与检查器 | `__zilt.commands.metadata` 运行时内省（单测含 codegen 同源断言）；`zilt shot` CLI 截图（Windows：启动应用 → 导航完成延时 → CDP `Page.captureScreenshot` → PNG 校验/落盘，退出码 0/非 0；macOS/Linux CLI 明确返回未实装）；DevTools 元素检查器 `window.zilt.inspector`（页内点选高亮 + 布局/源码位置/无障碍告警，`open/close/active/report/inspect/pick`；纯运行时 JS 全平台注入，Windows 冒烟 `c-inspect` 验证） | CLI 截图产物进 CI artifact（Windows `zilt shot`）；内省结果与 codegen 一致；冒烟 81 项含 `c-inspect` |
 | **0.11.6** | 待发（P1） | 1.0 治理 | API 冻结、弃用策略（≥2 minor 窗口）、外部安全审计、CVE 流程 | 冻结清单 + 弃用矩阵；审计报告归档 |
 
 ## 依赖关系
@@ -60,7 +60,7 @@
 | 移动端无真机 dev 回路 | 0.11.2（已落地） |
 | 无强制隔离（Isolation Pattern） | 0.11.3 |
 | 多 webview 细粒度控制缺失 | 0.11.4 |
-| 无命令元数据内省 / 可视化检查器 | 0.11.5（运行时内省已落地；shot / 检查器待做） |
+| 无命令元数据内省 / 可视化检查器 | 0.11.5（已落地：运行时内省 + Windows `zilt shot` + 元素检查器） |
 | 1.0 治理未开始 | 0.11.6 |
 | iOS 私有桥接初始化器（上架风险） | 0.10.11 |
 | 文档与清单漂移 | 0.10.10 / 0.10.13 |

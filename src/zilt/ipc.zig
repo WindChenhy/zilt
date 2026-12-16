@@ -2310,7 +2310,6 @@ const runtime_js_head =
     \\    },
 ;
 const runtime_js_tail =
-    \\  };
     \\  // v0.1.21：原型冻结（security.freezePrototype）——必须在对象建好之后
     \\  if (window.__ZILT_FREEZE__) {
     \\    try {
@@ -2451,8 +2450,14 @@ const runtime_js_tail =
     \\
 ;
 
+/// v0.11.5：页内 DevTools 元素检查器（点选高亮 / 布局 / 源码位置 / 无障碍告警）。
+/// 独立 JS 文件避免继续膨胀 ipc.zig；运行时拼在 `window.zilt` 建好后、原型冻结前。
+const runtime_inspector_js = @embedFile("runtime_inspector.js");
+
 pub const runtime_js = runtime_js_head ++ "\n" ++
     "    version: '" ++ runtime_version ++ "',\n" ++
+    "  };\n" ++
+    "  window.zilt.inspector = (" ++ runtime_inspector_js ++ ")(window.zilt);\n" ++
     runtime_js_tail;
 
 // ---------------------------------------------------------------------------
@@ -2506,6 +2511,17 @@ test "v0.3.10 C2: decodeIsolated 密封往返 + 明文伪造区分" {
 test "v0.11.5: runtime_js exposes commands.metadata" {
     try testing.expect(std.mem.indexOf(u8, runtime_js, "__zilt.commands.metadata") != null);
     try testing.expect(std.mem.indexOf(u8, runtime_js, "commands: {") != null);
+    // v0.11.5：DevTools 元素检查器（挂到 window.zilt 且位于原型冻结之前）
+    const insp_at = std.mem.indexOf(u8, runtime_js, "window.zilt.inspector = (function ziltInspector") orelse
+        return error.TestUnexpectedResult;
+    const freeze_at = std.mem.indexOf(u8, runtime_js, "Object.freeze(window.zilt)") orelse
+        return error.TestUnexpectedResult;
+    try testing.expect(insp_at < freeze_at);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "aria-hidden-focus") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "img-alt") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "input-label") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "report: function (target)") != null);
+    try testing.expect(std.mem.indexOf(u8, runtime_js, "pick: function ()") != null);
 }
 
 test "v0.11.1: runtime_js exposes mobile.push.register" {

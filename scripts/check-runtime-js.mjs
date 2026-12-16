@@ -35,7 +35,9 @@ function zigMultiline(name) {
 const version = (project.match(/pub const version = "([^"]+)"/) ?? [])[1];
 if (!version) throw new Error('project.zig 缺少 version');
 
-const code = `${zigMultiline('runtime_js_head')}\n    version: '${version}',\n${zigMultiline('runtime_js_tail')}`;
+// v0.11.5：runtime 装配顺序 = head + 版本行 + 闭合对象 + 检查器 + tail
+const inspector = fs.readFileSync(path.join(root, 'src/zilt/runtime_inspector.js'), 'utf8');
+const code = `${zigMultiline('runtime_js_head')}\n    version: '${version}',\n  };\n  window.zilt.inspector = (${inspector})(window.zilt);\n${zigMultiline('runtime_js_tail')}`;
 
 try {
   new vm.Script(code, { filename: 'zilt-runtime.js' });

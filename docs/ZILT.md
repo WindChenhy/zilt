@@ -655,6 +655,7 @@ zilt plugin test my-plugin       # 跑 zilt-plugin.test.json；失败 exit 1
   `skip`（假定已装）；由 `ZILT_WEBVIEW2_MODE` / `ZILT_WEBVIEW2_OFFLINE` / `ZILT_WEBVIEW2_INSTALLER` 控制。
 - **能力面**：窗口/多窗口/覆盖式标题栏/窗口形状 mask/每按钮状态/失焦与 Escape 隐藏/窗口级 KeyBindings；
   WebView2 Settings（含 `printToPdf`、加速键与手势开关）；CDP；二进制 IPC（SharedBuffer）；
+  `zilt shot`（v0.11.5：CLI 命令行截图，`ZILT_SHOT_OUT` 触发 CDP 截图并落盘 PNG）；
   fs（scope/watch/流式）、SQL、store（DPAPI 可选）、http（WinHTTP：https/wss/代理/multipart/流式/上传进度）、
   SQLite、托盘（含暗色图标）/菜单/快捷键/任务栏徽标/通知/剪贴板/拖放/对话框、自启/深链/单实例（HMAC 密封）、
   更新器（ed25519 + 差分 + 回滚 + 周期检查）、WebDriver。
@@ -757,6 +758,8 @@ bash scripts/macos/bundle-mas.sh
 - **ARM64**：交叉构建脚本 + CI job（QEMU 跑模拟，耗时较长）。
 - **边界**：无 server TLS（D8）；无 GNOME 全局/主菜单样式（仅窗口内 GtkPopoverMenuBar）；
   AppImage 随包 WebKit 的沙箱行为随发行版而异（R-5，E2E 显式探测 `SANDBOX_SUPPORT`/`SANDBOX_ACTIVE`）。
+- **v0.11.5**：`zilt shot` CLI 在 Linux 未实装（明确返回 2；WebKitGTK 侧 HiDPI/渲染验证暂缓）；
+  `window.zilt.inspector` 为纯运行时 JS，随 `ipc.runtime_js` 注入；Linux 桌面行为未在本轮验证。
 - **v0.11.4 多 webview 细粒度（Linux 实现、编译对齐）**：`on_new_window` hook（`decide-policy` 立即 ignore 后由前端 `newWindowDecision` 触发 `spawnPolicyWindow` / `openExternalUrl`，不持策略决策避免 `window.open` 阻塞）；子 webview per-webview UA（WebKitSettings）、`browser_accelerators` 仅记录并如实上报、`reparent` 走 GtkOverlay 重挂 + sink 归属更新、子 webview CDP 返回 `NotSupported`（WebKitGTK 无 CDP 通道）。**真实桌面宿主/真机行为未在本轮验证**（以 CI 编译 + Xvfb 冒烟边界为准）。
 
 ---
@@ -1265,7 +1268,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 ### 7.3 CLI
 
 `zilt` 子命令：`version` · `doctor [--json] [--gtk=gtk3|gtk4] [--mobile]` · `info` ·
-`build [--flavor X] [--config F]` · `new` · `upgrade` · `icon` · `npm-pack` · `mcp` ·
+`build [--flavor X] [--config F]` · `new` · `upgrade` · `icon` · `npm-pack` · `mcp` · `shot` ·
 `self-update` · `plugin <new|add|check|list|update|remove|verify|search|info|publish|logs|status|dev|test>` ·
 `mobile <init|build|doctor>` · `help`。
 
@@ -1276,6 +1279,12 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 `zilt upgrade` 升级已有项目的 vendored 框架源码（应用自有文件不动，旧树自动备份）；
 `create-zilt-app` 脚手架支持 vue/react/svelte 与 TS 变体，模板一致性由 `scripts/check-templates.mjs` 门禁。
 
+`zilt shot [app] [-o out.png] [--settle ms] [--timeout ms]`（v0.11.5）：解析应用路径（显式参数 /
+`ZILT_SHOT_APP` / 同目录 `zilt-app.exe`），通过 `ZILT_SHOT_OUT` + `ZILT_SHOT_SETTLE_MS` +
+`ZILT_SHOT_TIMEOUT_MS` 环境变量启动应用；应用在主导航完成后等待 settle、调用
+`Page.captureScreenshot` 写 PNG 并退出；CLI 校验退出码、文件大小、PNG 魔数与 IHDR 宽高后报告
+`zilt shot: saved ...`。**当前仅 Windows 实装**；macOS / Linux 真机验证暂缓，CLI 在这两平台明确返回 2。
+
 ### 7.4 测试与基准
 
 - `zig build test`：框架 + 工具链全量单测（当前 622/627 通过，5 项按平台 skipped）。
@@ -1283,6 +1292,23 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 - 性能基准：`scripts/bench_headless.py`（启动时间 / `POST /zilt/ipc` 吞吐 / 峰值 RSS）+
   GUI 探针（`ZILT_BENCH=1` → 200 次 invoke 延迟 + 4MB 二进制通道回环）+ 阈值门禁
   （`scripts/bench-gate.mjs` + `perf/gate.json`）。
+
+### 7.5 运行时内省与元素检查器（v0.11.5）
+
+- **命令内省**：`window.zilt.commands.metadata()`（转发 `__zilt.commands.metadata`）返回与 TS
+  codegen 同源的命令/事件元数据（参数名、类型、可选、返回类型、事件负载字段）。
+- **DevTools 元素检查器**：`window.zilt.inspector`（纯运行时 JS，全平台随 `ipc.runtime_js` 注入，
+  Windows 冒烟 `c-inspect` 校验）：
+  - `open()` 进入点选模式（悬停高亮 + 标签尺寸提示，点击选择；`Esc` 或 `close()` 退出）；
+    `active` 只读布尔；`pick()` 打开并返回下一次点选报告（取消返回 `null`）。
+  - `report(target)` 返回结构化报告（不显示 UI）：`tag` / `id` / `classes` / `path`、
+    `layout { rect, margin, padding, border, display, position, zIndex, overflow, fontSize, color, backgroundColor }`、
+    `source { url, line, column, snippet }`（同源拉取页面源码定位静态起始标签行/列；动态节点
+    `line=null` 回退 `snippet`）、`a11y[]` 告警列表。
+  - `inspect(target)` 生成报告并显示面板（元素/布局/源码位置/无障碍告警）；面板挂 shadow DOM
+    隔离宿主 CSS。
+  - 无障碍告警码：`img-alt`、`img-alt-empty`、`control-name`、`link-no-href`、`input-label`、
+    `positive-tabindex`、`aria-hidden-focus`、`heading-skip`。
 
 ---
 
@@ -1353,6 +1379,9 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
   `Io.File.Stat.mode` 已移除（需用 `std.c.chmod`）。
 - **主角光环陷阱**：`std.debug.print` 的 stderr 在 iOS 不进 unified log（走 `NSLog` 双写）；
   Android 的 `FindClass` 在 native 线程走 bootstrap classloader（`Bridge` 全局引用须在 UI 线程建）。
+- **开发者工具平台边界（v0.11.5）**：`zilt shot` CLI 当前仅 Windows 实装（macOS / Linux 真机验证暂缓，
+  这两个平台执行时返回 2）；`window.zilt.inspector` 为纯运行时 JS，全平台随 runtime 注入，
+  本轮仅 Windows 冒烟（`c-inspect`）验证；macOS / iOS / Android 未真机验证。
 - **文档与清单漂移**是本项目的高发风险：`interface.zig` 的双向契约 + 本文 §2.8 表是两个防线，
   新增实装时必须同时更新两处。
 

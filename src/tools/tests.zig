@@ -29,6 +29,8 @@ test {
     _ = @import("gen_plugin_api.zig");
     // v0.10.13：README / docs/ZILT.md 能力数字校验
     _ = @import("check_docs.zig");
+    // v0.11.5：zilt shot CLI 参数 / PNG 校验
+    _ = @import("shot.zig");
 
     if (builtin.os.tag == .windows) {
         _ = @import("win_env.zig");
