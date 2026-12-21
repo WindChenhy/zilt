@@ -199,4 +199,9 @@ Copyright (c) 2026 WindChenhy
 **v0.11.6 1.0 治理已落地**：API 冻结清单（[`docs/API_FREEZE.md`](docs/API_FREEZE.md) + `zig build check-governance`）、
 弃用策略与矩阵（[`docs/GOVERNANCE.md`](docs/GOVERNANCE.md) / [`docs/DEPRECATIONS.md`](docs/DEPRECATIONS.md)，≥2 minor 窗口）、
 安全策略与 CVE 流程（[`SECURITY.md`](SECURITY.md)）、内部安全自查报告（[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)；
-**独立外部审计未执行，R-7 弹性项**）。下一步是 1.0 发布准备（版本号 bump + 发布校验）。
+**独立外部审计未执行，R-7 弹性项**）。
+
+**下一步规划（[`docs/ROADMAP.md`](docs/ROADMAP.md) v0.12.x ~ v0.13.x，1.0 发布暂缓）**：
+- `0.12.x`：移动端 SQL / WebSocket / 异步消息对话框 / 原生插件窗口上下文（模拟器 / emulator CI 验证）；可复用库（独立 Zig 包 + TS/Zig 插件 SDK；SQL 驱动抽象与 MySQL / PostgreSQL 驱动包）
+- `0.13.x`：插件生态（多源 registry 与发布链、官方插件精选集）、Agent 驱动（项目生命周期 MCP 工具面 + 虚拟输入闭环）、体验收口（热重载状态保留、菜单 / 托盘图标集）、外审准备；**独立外部安全审计（0.13.6）留到最后**，收尾后再做 1.0 发布准备
+- 不排期：需 macOS / Linux / iOS 真机验证的能力、社区 / 多语言文档运营

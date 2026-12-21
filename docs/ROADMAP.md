@@ -1,4 +1,4 @@
-# Zilt 版本规划（v0.10.x / v0.11.x）
+# Zilt 版本规划（v0.10.x ~ v0.13.x）
 
 > 本文件承接 2026-12 的对标结论（见 [`COMPARISON_TAURI2_WAILS3.md`](COMPARISON_TAURI2_WAILS3.md)），
 > 把 P0–P2 差距落到具体版本切片。
@@ -7,7 +7,11 @@
 > - **v0.10.x 只做收口**：缺陷、文档、合规、CI 门禁。**不新增能力枚举**（`interface.zig` 不变或只补登记）。
 > - **v0.11.x 是 1.0 前最后一个 minor**：承接能力面扩展，每个切片遵守「接口先定 → 两端对等 → CI 硬断言 →
 >   清单与 §2.8 同步」。
-> - v0.11.6 完成后进 1.0（API 冻结）。
+> - v0.11.6 已完成 1.0 治理（API 冻结）；**1.0 发布暂缓**，先按 v0.12.x ~ v0.13.x 收口剩余差距
+>   （仅追加式扩展，遵守冻结语义与弃用窗口；1.0 发布准备等 0.13.6 独立外审收尾后再做）。
+> - **只排可验证项**：需要 macOS / Linux / iOS **真机验证**的能力本阶段不排期（模拟器 / emulator CI
+>   可验证的移动端能力正常排期）；**社区运营 / 多语言翻译**不排期。
+> - 规划日期：2026-12-21。
 
 ## v0.10.x（收口）
 
@@ -31,6 +35,29 @@
 | **0.11.5** | ✅ 已落地（Windows 验证；macOS / Linux 真机验证暂缓） | 命令内省与检查器 | `__zilt.commands.metadata` 运行时内省（单测含 codegen 同源断言）；`zilt shot` CLI 截图（Windows：启动应用 → 导航完成延时 → CDP `Page.captureScreenshot` → PNG 校验/落盘，退出码 0/非 0；macOS/Linux CLI 明确返回未实装）；DevTools 元素检查器 `window.zilt.inspector`（页内点选高亮 + 布局/源码位置/无障碍告警，`open/close/active/report/inspect/pick`；纯运行时 JS 全平台注入，Windows 冒烟 `c-inspect` 验证） | CLI 截图产物进 CI artifact（Windows `zilt shot`）；内省结果与 codegen 一致；冒烟 81 项含 `c-inspect` |
 | **0.11.6** | ✅ 已落地（治理/冻结/弃用/CVE/内部自查归档；独立外部审计为 R-7 弹性项，未执行） | 1.0 治理 | **API 冻结**：`src/zilt/governance.zig` 冻结面（能力 77 / runtime 46 / CLI 14 / WML 6 / 插件字段 10 / RPC 3）+ `zig build check-governance` 与真实源码/文档双向校验；**弃用策略**：≥2 minor 窗口（同 major +2；跨 major 最早 `X.2.0`），矩阵 `docs/DEPRECATIONS.md` 3 项（DEP-001/002/003）含替代路径与迁移提示；**CVE 流程**：根 `SECURITY.md`（支持版本/私有 advisory 入口/分级时限/协调披露/GHSA-CVE/安全港）+ `docs/GOVERNANCE.md`；**安全审计**：`docs/security/AUDIT-2026-12.md` 内部自查报告归档（关闭 3 项已修复缺陷，外审未执行并如实标注）；CI 门禁接入 `check-governance` | 冻结清单 + 弃用矩阵；审计报告归档；`zig build check-governance` 改错即红；治理/安全文档与 CI 门禁全绿 |
 
+## v0.12.x（移动端补齐 + 可复用库）
+
+| 版本 | 状态 | 主题 | 内容 | 验收 |
+|---|---|---|---|---|
+| **0.12.0** | 计划（P0） | 移动端 SQL | 新登记 `.sql` 到 iOS / Android 清单（两端对等 26→27，`must_not_have` 移除 `.sql`）；移动端 `window.zilt.sql`（open / exec / query / close + 事务 + 参数绑定；iOS 系统 SQLite / Android `SQLiteDatabase` 或 NDK SQLite）；ACL 范围与桌面一致，越权 → `ScopeUnavailable`/`SqlDenied`；矩阵 / §2.7 / README / ZILT 计数同步 | 模拟器 / emulator CI 断言打开 / 建表 / 查询 / 事务 / 越权拒绝；`check-docs` + 移动端双向防漂移契约通过 |
+| **0.12.1** | 计划（P0） | 移动端 WebSocket | 新登记 `.websocket`（两端 27→28）；复用 `ws.zig` 帧协议 + 平台网络栈（iOS `NSURLSessionWebSocketTask` / Android OkHttp WebSocket）或平台 TCP 上的统一帧层；`wss` 证书 / 明文策略与 `http` 对齐（ATS / `CleartextNotAllowed`）；连接 / 消息 / 关闭码 / 错误事件 | 模拟器 / emulator CI 回环 echo 断言收发 / 关闭 / 错误；帧与握手单测 |
+| **0.12.2** | 计划（P1） | 移动端消息对话框 | 新增异步 `window.zilt.mobile.dialog.message / confirm / ask`（返回 Promise；iOS `UIAlertController`、Android `AlertDialog`，主线程派发；**不桥接同步 `dialog_fn`** 以避免主线程死锁）；按钮 / 取消 / 默认值 / 输入校验；`interface.zig` 不登记 `.dialog`（保持桌面同步语义，不反向下沉） | 模拟器 / emulator CI 断言 message / confirm / ask 结果与取消路径；决策映射单测 |
+| **0.12.3** | 计划（P1） | 原生插件窗口上下文 | iOS C ABI / Android JNI 注册表扩展：命令回调携带调用方 `UIViewController` / `Activity`（含 window_id / context），宿主按调用 webview 路由；旧 ABI / 旧签名保留兼容 shim；插件可在正确上下文弹 UI / 取材；文档 §6.4 / §6.9 同步 | 模拟器 / emulator CI 断言上下文非空且 window_id 匹配、UI 线程派发；旧签名单测 |
+| **0.12.4** | 计划（P1） | 可复用库 I：Zig 包 + 插件 SDK | 共享层（`http_shared` / `ws_std` / `sqlite_ffi` / 插件协议与宿主代理）抽为独立 Zig 包（`packages/` + `build.zig.zon`），外部 Zig 工程可直接依赖；官方 TS 插件 SDK（类型化 `zilt/fs|http|settings` 反向 RPC 客户端、manifest 生成 / 校验、`zilt-plugin.test.json` 运行器）；Zig 插件 SDK（MCP stdio 行协议 + 宿主事件框架）；`zilt plugin new --ts|--zig` 模板 | 独立示例工程仅依赖 Zig 包编译 + 单测通过；TS / Zig SDK 模板 mock-host 测试通过；`npm pack` 产物校验进 CI |
+| **0.12.5** | 计划（P2） | 可复用库 II：SQL 驱动抽象 | `sql.zig` 统一驱动接口（连接 / 参数绑定 / 事务 / 结果集）；SQLite 内置，新增可复用 MySQL / PostgreSQL 驱动包（动态加载或纯协议；驱动缺失明确报错，不静默降级）；桌面三端 + 移动两端共享同一契约；`sql` 参数新增可选 `engine`（缺省 sqlite，向后兼容） | SQLite 全量单测 + 移动 CI 回归；MySQL / PostgreSQL 协议 / 连接失败路径单测 + 可选环境 e2e（不阻塞 CI）；文档与能力边界同步 |
+
+## v0.13.x（插件生态 + Agent 驱动 + 体验收口 + 外审）
+
+| 版本 | 状态 | 主题 | 内容 | 验收 |
+|---|---|---|---|---|
+| **0.13.0** | 计划（P1） | 插件生态 I：多源 registry 与发布链 | 多索引（`ZILT_PLUGIN_REGISTRIES`，优先级 / 去重 / 回退）；版本约束解析（semver 范围 + `min_zilt` 硬门槛）；索引验签链（ed25519，公钥轮换）；`plugin publish` 产出索引条目 + CI 自动生成 / 验签 / 防回滚；`plugins.lock.json` 记录来源与摘要 | 多源 / 验签 / 回滚 / 版本约束单测；临时 registry 端到端 add / update / search / verify；篡改索引或条目被拒 |
+| **0.13.1** | 计划（P1） | 插件生态 II：官方插件精选集 | 在现有 4 个官方参考插件外补齐一批高频官方插件（目标 8–10 个：如 archive、crypto、markdown、cron、process-manager、keyring、upload、dev 工具桥），全部最小权限 + 宿主代理 + mock-host 单测 + E2E；官方插件统一权限清单 / 测试模板 / README 生成 | 每个插件带 `zilt-plugin.test.json` 与 mock-host 测试；源码守卫（禁直连 fetch / http / fs / child_process）；官方插件索引确定性校验 |
+| **0.13.2** | 计划（P1） | Agent 驱动 I：项目生命周期工具面 | 开发侧 MCP 工具面（`zilt agent` 或 `zilt dev-mcp`）：`project.templates` / `project.new` / `project.build` / `project.run` / `project.doctor`、`ui.add_page` / `ui.add_component`（模板片段 / 组件脚手架）、`commands.metadata`、`logs`、`shot`；统一 JSON 输出 schema、工程根边界与工具级 ACL，禁止越界写 | MCP stdio 端到端脚本（建项目 → 加页面 / 组件 → 构建 → doctor → shot）；工具 schema / ACL / 越界拒绝单测；Windows 冒烟 |
+| **0.13.3** | 计划（P1） | Agent 驱动 II：虚拟输入与闭环验证 | 虚拟输入工具面（鼠标移动 / 点击 / 拖拽、键盘输入、滚动、等待条件）：Windows 走 CDP `Input.*`（WebDriver 通道复用），与 `commands.metadata` / `inspector` / `shot` 联动形成「操作 → 截图 → 断言」闭环；调用审计日志 + 默认关闭开关 | 自动化脚本完成点击 / 输入 / 断言；ACL / 开关单测；Windows 冒烟（虚拟输入仅 Windows 实装，其他平台编译对齐） |
+| **0.13.4** | 计划（P2） | 体验收口 | 热重载状态保留（`zig build dev` 重建后恢复 tab / 滚动 / 焦点 / 输入草稿）；菜单 / 托盘对齐 Tauri 2.13 原生 / 模板图标集 | Windows 冒烟 / 单测；macOS / Linux 仅编译对齐（真机验证暂缓） |
+| **0.13.5** | 计划（P1） | 外审准备（R-7 前置） | 更新攻击面清单与威胁表（移动 SQL / WS / dialog / 原生上下文、插件 SDK / 多源 registry、Agent 工具面 / 虚拟输入）；内部预审整改 + 证据包（审计范围、构建产物签名校验清单、权限矩阵、依赖 / SBOM 清单） | 威胁表 / 残余风险与实现对齐；预审问题清零；证据包归档 |
+| **0.13.6** | 计划（最后 / P1） | 独立外部安全审计（R-7，收尾） | 委托第三方审计（IPC / ACL / isolation、插件沙箱与供应链 / registry、更新链、移动新增面、Agent / MCP 工具面）；第三方报告归档 `docs/security/AUDIT-*.md`；高危项修复 + 回归作为 1.0 发布门禁；预算未批则如实保留 R-7 弹性标记，不伪称已审 | 第三方报告归档；高危项修复 + 回归测试；发布说明披露范围与结论 |
+
 ## 依赖关系
 
 ```
@@ -40,8 +67,33 @@
 0.11.3（强制隔离）
    └─> 0.11.4（多 webview 细粒度，隔离先于扩展面）
 
-0.11.6（1.0 治理）  ← 0.11.0 ~ 0.11.5 全部落地
+0.11.6（1.0 治理）  ← 0.11.0 ~ 0.11.5 全部落地（已完成；1.0 发布暂缓）
+
+0.12.0 / 0.12.1 / 0.12.2 / 0.12.3（移动端剩余能力，模拟器/emulator CI 验证）
+   └─> 0.12.4（Zig 包 + 插件 SDK）
+          └─> 0.12.5（SQL 驱动抽象，衔接 0.12.0）
+
+0.12.4（插件 SDK）
+   └─> 0.13.0（多源 registry）─> 0.13.1（官方插件精选集）
+
+0.12.3（原生插件上下文）+ 0.13.0 / 0.13.1（插件分工）
+   └─> 0.13.2（Agent 生命周期工具面）─> 0.13.3（虚拟输入闭环）
+
+0.12.x ~ 0.13.4 全部新面
+   └─> 0.13.5（外审准备）─> 0.13.6（独立外部安全审计，最后）
+          └─> 1.0 发布准备（暂缓：版本 bump + 发布校验）
 ```
+
+## 暂不排期（按约定忽略）
+
+- **需真机验证（macOS / Linux / iOS）**：macOS 更新器差分 / `auto_restart`；macOS / Linux 桌面文件关联；
+  macOS 与移动端 WebView profile 隔离（Android 无多 profile API）；跨平台二进制 IPC（macOS / Linux 零拷贝）；
+  `window.open` hook / 子 webview / CDP / `zilt shot` 在 macOS / Linux / iOS 的真机行为验收；
+  远程推送真机验收（0.11.1）。
+- **生态 / 社区运营**：多语言文档、论坛 / 社区、公共插件市场运营、商业支持（`0.13.0/0.13.1` 只做技术基座，
+  不做社区运营）。
+- **1.0 发布**：等 0.13.6 收尾后统一 bump（`build.zig.zon` 当前仍为 0.10.9）。
+- 其余"不做"沿用 `ZILT.md` §2.10。
 
 ## 不做（沿用 `ZILT.md` §2.10）
 
@@ -65,6 +117,15 @@
 | iOS 私有桥接初始化器（上架风险） | 0.10.11 |
 | 文档与清单漂移 | 0.10.10 / 0.10.13 |
 | Android 预测性返回 | 0.11.5（已落地） |
-| 文件关联（桌面 macOS/Linux）、移动原生插件窗口上下文、macOS / 移动端 WebView profile 面、跨平台二进制 IPC | 未排期（0.11.x 收尾前评估） |
-| macOS 更新器补齐（差分 / auto_restart；健康确认 0.11.5 已落地） | 未排期（0.11.x 收尾前评估） |
-| SQL 引擎广度（MySQL/PostgreSQL）、移动端 SQL / WebSocket、移动端消息对话框 | 未排期（0.11.x 收尾前评估） |
+| 移动端缺 SQL（`interface.zig` 未登记 `.sql`） | 0.12.0 |
+| 移动端缺 WebSocket（未登记 `.websocket`） | 0.12.1 |
+| 移动端缺消息 / 确认对话框 | 0.12.2 |
+| 原生插件缺窗口上下文（`UIViewController` / `Activity`） | 0.12.3 |
+| 可复用库缺失（需自写 C/Zig 绑定或走进程外插件） | 0.12.4（Zig 包 + 插件 SDK）/ 0.12.5（SQL 驱动抽象） |
+| SQL 引擎广度（MySQL / PostgreSQL） | 0.12.5 |
+| 插件生态数量级差距（官方插件少、无公共市场） | 0.13.0（多源 registry）/ 0.13.1（官方插件精选集） |
+| Agent 驱动缺失（无建项目 / 加页面 / 截图 / 虚拟输入闭环） | 0.13.2 / 0.13.3 |
+| 热重载不保留页面状态；菜单 / 托盘缺 2.13 原生图标集 | 0.13.4 |
+| 独立外部安全审计未执行（R-7 弹性项） | 0.13.5（准备）/ 0.13.6（收尾） |
+| 需真机验证项：macOS 更新器差分 / `auto_restart`、macOS / Linux 桌面文件关联、macOS / 移动端 WebView profile、跨平台二进制 IPC | 暂缓（无真机验证条件，不排期） |
+| 社区 / 多语言文档 / 公共市场运营 | 不排期（按要求忽略社区搭建） |

@@ -1,6 +1,7 @@
 # Zilt vs Tauri 2 / Wails 3：差距登记
 
-> 状态：2026-12-14 复核（静态代码取证 + 对方官方 release / 插件表核对；未重跑全量测试）。
+> 状态：2026-12-14 复核（静态代码取证 + 对方官方 release / 插件表核对；未重跑全量测试）；
+> 2026-12-21 将剩余差距排入 v0.12.x ~ v0.13.x（见 [`ROADMAP.md`](ROADMAP.md)）：忽略需真机验证项与社区搭建，独立外审留到最后（0.13.6）。
 > 用途：把「Zilt 还差什么」写成可追溯的清单，每条都对应 [`ROADMAP.md`](ROADMAP.md) 的版本切片。
 > 纪律：只记**可验证的差异**；不写「更好/更快」这类无法证伪的结论；对方版本的变更以官方 release 为准。
 
@@ -10,7 +11,7 @@
 |---|---|---|
 | Tauri | **2.13.1**（2026-12-12 稳定线；2.13.0 于 2026-11-28） | 2.13.1 仅 bugfix；v3 仍为 alpha（CLI 3.0.0-alpha.7，运行时解耦 wry / 可选 CEF、Linux 迁 GTK4），未列入对照 |
 | Wails | **v3.1.0**（2026-11-01 稳定线） | v3.0.0 于 2026-10-26 发布；v3.2.0 目前仅 nightly，不列入对照；移动端官方标注「实验性」，不在稳定承诺内 |
-| Zilt | **main @ 35fa6a4 + 0.11.6 治理未提交批次**（2026-12-16） | 0.10.11 / 0.11.0a/b / 0.11.2–0.11.5 已落地；0.11.6 治理（冻结清单/弃用矩阵/CVE 流程/内部自查报告）落地；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 26 / 26；测试数与门禁以 README / CI 为准 |
+| Zilt | **main @ 47b6ba0（2026-12-16）+ v0.12.x / v0.13.x 规划（2026-12-21）** | 0.10.11 / 0.11.0a/b / 0.11.2–0.11.6 已落地（含 1.0 治理）；1.0 发布暂缓，先按 ROADMAP 补齐移动剩余能力 / 可复用库 / 插件生态 / Agent 驱动，独立外审（R-7）排到 0.13.6；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 26 / 26；测试数与门禁以 README / CI 为准 |
 
 ---
 
@@ -32,17 +33,17 @@
 |---|---|---|---|---|---|
 | 窗口 / 多窗口 | 多窗口 + 子 webview + 形状 mask + per-window UA | 多窗口成熟；multiwebview 仍 unstable（`add_child` / `reparent`） | v3 重做应用/窗口生命周期，多窗口一等公民 | 持平（Zilt 在 mask / child 上更全，Tauri 在 mulitwebview 更深） | — |
 | `window.open` 策略 | v0.11.4：四态 `webview.new_window`（deny / external / new_window / hook；Windows + Linux）；hook 事件 `webview.new_window` → `webview.onNewWindow(handler)` → `newWindowDecision`（缺省/5s 超时 fail-closed deny；不持 deferral 以免 `window.open` 死锁）；子 webview per-webview UA/加速键/`reparent`/独立 CDP（Win；Linux 加速键仅记录、子 CDP NotSupported）；macOS/移动端未接（编译对齐） | `WindowConfig::on_new_window`、`browser_accelerator_keys` | 未对标 | **Windows/Linux 对齐；macOS/移动端未接（小幅落后）** | 0.11.4 |
-| 菜单 / 托盘 | 菜单 + 托盘 + 托盘挂窗 | 2.13 增 per-item handler、native/template icon、`show_menu` | 菜单 + 托盘 | 小幅落后（2.13 的原生图标集） | 观察 |
-| WebView 面 | eval / devtools / downloads / screenshot / find-in-page 三端；**CDP 仅 Windows**；数据分区 / 子 webview 仅 Windows + Linux，macOS 与移动端无 profile 隔离 | 同类，CEF 可选（v3）；2.13 增 macOS/iOS/Windows profile 隔离与删除 | 同类 | **小幅落后（macOS / 移动端 profile 面）** | 观察 |
+| 菜单 / 托盘 | 菜单 + 托盘 + 托盘挂窗 | 2.13 增 per-item handler、native/template icon、`show_menu` | 菜单 + 托盘 | 小幅落后（2.13 的原生图标集） | 0.13.4 |
+| WebView 面 | eval / devtools / downloads / screenshot / find-in-page 三端；**CDP 仅 Windows**；数据分区 / 子 webview 仅 Windows + Linux，macOS 与移动端无 profile 隔离 | 同类，CEF 可选（v3）；2.13 增 macOS/iOS/Windows profile 隔离与删除 | 同类 | **小幅落后（macOS / 移动端 profile 面）** | 暂缓（需真机验证） |
 | 资产服务 | 自定义 scheme / AssetLoader，无本地 HTTP | 自定义协议 + `tauri://localhost` | 同类 | 持平 | — |
-| IPC | 事件 + 流 + 二进制（WebView2 SharedBuffer；**macOS/Linux 无零拷贝通道，Linux 走 base64 分块**；移动端仅事件） | 事件 + channel（2.12 修过跨 webview 越权；raw IPC 全平台） | 事件 + bindings（`[]byte` base64） | **小幅落后** | 观察 |
+| IPC | 事件 + 流 + 二进制（WebView2 SharedBuffer；**macOS/Linux 无零拷贝通道，Linux 走 base64 分块**；移动端仅事件） | 事件 + channel（2.12 修过跨 webview 越权；raw IPC 全平台） | 事件 + bindings（`[]byte` base64） | **小幅落后（跨平台二进制 IPC）** | 暂缓（需 macOS/Linux 真机验证） |
 | Linux 栈 | **GTK4 + WebKitGTK 6.0** 默认（`-Dgtk=gtk3` 为 legacy；`build.zig` 默认 gtk4） | GTK3 / webkit2gtk-4.1（v3 才迁 GTK4） | GTK4 默认，v3.1 移除 GTK3 | **领先 Tauri 2，与 Wails 持平** | — |
 | 打包 | NSIS/MSI/MSIX、deb/rpm/AppImage/AUR/Flatpak、DMG/公证/MAS、APK/AAB | 同类齐全 | 同类 + Wake 打包签名工具 + MSIX 指南 | 持平 | — |
-| 文件关联 | **桌面仅 Windows**（NSIS `file_exts` / 运行时 `deep_link.file_ext`）；macOS 桌面 `Info.plist` 无 `CFBundleDocumentTypes`，Linux `.desktop` 只注册 scheme；移动模板已自带（iOS `CFBundleDocumentTypes` / Android `intent-filter`） | `bundle.fileAssociations`（Win/macOS） | `fileAssociations`（config.yml + app options） | **落后（小，桌面）** | 未排期 |
-| 更新器 | ed25519 + **差分补丁 + 健康确认/回滚（Windows / Linux）**；**macOS 全量下载 + staging + 健康确认清理（0.11.5）**（仍无差分、无 `auto_restart`） | 官方全量包 + minisign；delta 靠社区插件（pre-release） | 可插拔 provider + 加密验证 + 原子替换 | **领先（Windows / Linux）；macOS 差分/auto_restart 待补** | macOS 差分/auto_restart 未排期 |
+| 文件关联 | **桌面仅 Windows**（NSIS `file_exts` / 运行时 `deep_link.file_ext`）；macOS 桌面 `Info.plist` 无 `CFBundleDocumentTypes`，Linux `.desktop` 只注册 scheme；移动模板已自带（iOS `CFBundleDocumentTypes` / Android `intent-filter`） | `bundle.fileAssociations`（Win/macOS） | `fileAssociations`（config.yml + app options） | **落后（小，桌面）** | 暂缓（需 macOS/Linux 真机验证） |
+| 更新器 | ed25519 + **差分补丁 + 健康确认/回滚（Windows / Linux）**；**macOS 全量下载 + staging + 健康确认清理（0.11.5）**（仍无差分、无 `auto_restart`） | 官方全量包 + minisign；delta 靠社区插件（pre-release） | 可插拔 provider + 加密验证 + 原子替换 | **领先（Windows / Linux）；macOS 差分/auto_restart 待补** | 暂缓（需 macOS 真机验证） |
 | 无头 / 服务器 | headless（3 桌面）+ server 会话；TLS 交反代 | 无官方 server 形态 | **server build 为正式特性** | 持平（TLS 策略不同） | — |
 | 命令内省 | 编译期 TS codegen + WML；**运行时 `window.zilt.commands.metadata()` + `window.zilt.inspector` + `zilt shot`（Windows）已实装（0.11.5）** | 2.13 增 `command_metadata!` 运行时内省 | 静态分析生成 bindings | **已对齐（Windows 验证；shot 其他平台暂缓）** | 已关闭（0.11.5） |
-| SQL / 数据库 | SQLite（桌面三端；动态加载 sqlite3；**移动端未登记 `.sql`**） | `sql` 插件：sqlx 支持 SQLite / MySQL / PostgreSQL，五端 | Go 任意 `database/sql` 驱动直接编入 | **小幅落后（引擎广度 + 移动端缺失）** | 未排期 |
+| SQL / 数据库 | SQLite（桌面三端；动态加载 sqlite3；**移动端未登记 `.sql`**） | `sql` 插件：sqlx 支持 SQLite / MySQL / PostgreSQL，五端 | Go 任意 `database/sql` 驱动直接编入 | **小幅落后（引擎广度 + 移动端缺失）** | 0.12.0 / 0.12.5 |
 
 ---
 
@@ -54,7 +55,7 @@
 | 强制隔离 | **已实装** isolation 模式（opt-in）：随机 origin 隔离 iframe + HMAC-SHA256 签名 + 512 槽 nonce 防重放，明文 invoke 拒绝（`src/zilt/isolation.zig`）；仅密封 invoke，事件不密封；插件宿主 IPC 代理仍是协作式边界（OS 沙箱见下行） | **Isolation Pattern**（危险 API 放独立上下文） | 无 | **机制相当**（均为 opt-in）；差异在插件宿主未隔离 | 插件面 0.11.3 |
 | 插件沙箱 | `off` / `auto` / `strict` 三档；Linux `bwrap`、macOS `sandbox-exec`、**Windows AppContainer（0.11.3）**；strict 不可用则拒绝装载（`src/zilt/plugin_sandbox.zig`）；Job Object 仍施加资源限制 | IPC 隔离 + capability 约束 | 无插件体系（Go 包直接编入） | **基本对齐**：三平台 OS 沙箱均落地；平台沙箱不可用时 `auto` 仍降级 `cooperative`，能力级 IPC 隔离弱于 Tauri | Windows AppContainer 已落地（0.11.3）；强制默认待评估 |
 | 供应链 | registry v2 + lock + verify（树哈希 / 清单哈希 + ed25519 registry 验签） | 无内置（靠 crates/npm 生态） | 无内置 | **领先** | — |
-| 安全流程 | `SECURITY.md`：GitHub 私有 advisory → 分级响应时限 → 协调披露 → GHSA/CVE 申请 + 安全港；内部自查报告归档（`docs/security/AUDIT-2026-12.md`）；**独立外审未执行（R-7 弹性项）** | 安全公告 + GHSA 流程 | 跟随 Go 安全流程 | **机制基本对齐（外审仍为 R-7 弹性项）** | 已关闭（治理机制 0.11.6） |
+| 安全流程 | `SECURITY.md`：GitHub 私有 advisory → 分级响应时限 → 协调披露 → GHSA/CVE 申请 + 安全港；内部自查报告归档（`docs/security/AUDIT-2026-12.md`）；**独立外审未执行（R-7 弹性项）** | 安全公告 + GHSA 流程 | 跟随 Go 安全流程 | **机制基本对齐（独立外审 R-7 排到 0.13.6 收尾）** | 0.13.6（收尾） |
 
 ---
 
@@ -65,9 +66,9 @@
 | 平台就绪度 | iOS 15+ / Android 8+，**26 项两端对等**；返回键按历史动态启停（`OnBackPressedCallback` 仅 `canGoBack` 时启用；manifest `enableOnBackInvokedCallback=true`，首屏交系统动画） | 移动端稳定线，2.13 按历史状态启用返回回调，首屏交系统播放 Android 16 预测性返回动画 | **实验性**（不在稳定承诺） | 介于两者之间；**预测性返回已对齐（0.11.5）** | 已关闭（0.11.5） |
 | 多窗口 | Android 多 Activity；**iOS UIScene（iPad 可开第二 scene）** | 无移动多窗口 | 无 | **领先** | — |
 | 系统能力 | share / haptics / picker / geolocation / biometrics（含设备密码回退）/ notification / clipboard / deeplink / sysinfo；**barcode（0.11.0a）/ nfc（0.11.0b）/ push（0.11.1）已落地** | 官方插件集另有 upload / stronghold 等；biometric 设备凭据 Zilt v0.10.9 已对齐 | 依赖 Go 包，移动面薄 | **基本对齐**（条码 / NFC / 推送已关闭；stronghold / upload 由加密 `store` 与 `http`（含上传进度）部分覆盖） | 已关闭（0.11.0a/b / 0.11.1） |
-| 数据与实时（SQL / WebSocket） | 移动端未登记 `.sql` / `.websocket`（`interface.zig` 移动端 `must_not_have`）；`http` 五端可用 | `sql`（SQLite/MySQL/PostgreSQL）与 `websocket` 插件五端可用 | 实验性，靠 Go 包 | **落后（中）** | 未排期 |
-| 消息对话框 | `dialog` 不桥接（同步模态与异步 picker 会死锁）；仅 `mobile.pick` / `save` / `pickFolder` 覆盖文件类，无 message / confirm 对话框 | `dialog` 插件五端支持文件 + message / ask / confirm | 实验性 | **落后（小，Zilt 有意边界）** | 未排期 |
-| 原生插件窗口上下文 | 全局注册表，命令同步返回 JSON；未把调用方 `UIViewController` / `Activity` 传给插件（`platform/ios/native_plugins.zig` C ABI 只有 command/args/request_id） | 2.13 `run_mobile_plugin_with_webview`：按调用 webview 传 controller/activity，支持上下文 UI | — | **落后（小）** | 未排期 |
+| 数据与实时（SQL / WebSocket） | 移动端未登记 `.sql` / `.websocket`（`interface.zig` 移动端 `must_not_have`）；`http` 五端可用 | `sql`（SQLite/MySQL/PostgreSQL）与 `websocket` 插件五端可用 | 实验性，靠 Go 包 | **落后（中）** | 0.12.0 / 0.12.1 |
+| 消息对话框 | `dialog` 不桥接（同步模态与异步 picker 会死锁）；仅 `mobile.pick` / `save` / `pickFolder` 覆盖文件类，无 message / confirm 对话框 | `dialog` 插件五端支持文件 + message / ask / confirm | 实验性 | **落后（小，Zilt 有意边界）** | 0.12.2（异步面） |
+| 原生插件窗口上下文 | 全局注册表，命令同步返回 JSON；未把调用方 `UIViewController` / `Activity` 传给插件（`platform/ios/native_plugins.zig` C ABI 只有 command/args/request_id） | 2.13 `run_mobile_plugin_with_webview`：按调用 webview 传 controller/activity，支持上下文 UI | — | **落后（小）** | 0.12.3 |
 | 远程推送 | `window.zilt.mobile.push.register({foreground})`：APNs / FCM token + 权限状态 + 前台展示策略（0.11.1；真机待验证） | 需第三方/自接 APNs-FCM（亦无官方推送插件） | 同左 | **领先（可选）**：两家均无官方内置推送 | 已落地（0.11.1） |
 | 真机开发 | `zilt mobile run`（0.11.2）：构建 → 设备发现 → 安装 → 启动 → 日志流；`--dev-url` 热重载，`--dry-run` 可测 | `tauri android dev` 直连真机（含权限申请、日志） | 实验性 | 基本对齐（iOS 真机安装仍需外部签名） | 已关闭（0.11.2） |
 | 真机自动化 | 无（WebDriver 限桌面） | 移动端亦无官方 WebDriver | 无 | 持平 | 观察 |
@@ -80,11 +81,11 @@
 
 | 维度 | Zilt | Tauri 2.13 | Wails 3.1 | 判定 | 版本 |
 |---|---|---|---|---|---|
-| 热重载 | `zig build dev`（Vite HMR / 反代）；重建后不保留页面状态 | `tauri dev` | `wails3 dev`（重建后保留 tab / 滚动 / 光标） | **小幅落后** | 观察 |
+| 热重载 | `zig build dev`（Vite HMR / 反代）；重建后不保留页面状态 | `tauri dev` | `wails3 dev`（重建后保留 tab / 滚动 / 光标） | **小幅落后** | 0.13.4 |
 | 原生 GPU UI | 无（WebView 单栈） | 无（v3 alpha 解耦 runtime，仍是 WebView / CEF） | **preview**：Go 写 UI、GPU 原生绘制，含 64 类组件 / 布局 / 动效工具链 | 观察（对方未稳定） | — |
 | 元素检查器 | `window.zilt.inspector`：页内点选高亮 + 布局 / 源码位置 / 无障碍告警（shadow DOM 隔离；0.11.5，Windows 冒烟 `c-inspect`） | DevTools / inspector | **点选元素看布局与源码位置 + 无障碍告警** | **基本对齐（Windows 验证；其他平台真机验证暂缓）** | 已关闭（0.11.5） |
 | 命令行截图 | `zilt shot [app] [-o out.png]`（Windows：CDP 截图 + PNG 校验 + CI artifact；macOS/Linux 暂缓） | 无 | **`wails3 shot`** | **基本对齐（Windows 验证）** | 已关闭（Windows 0.11.5） |
-| Agent 驱动 | MCP server 暴露 app 能力（工具级 ACL） | 无官方 | **agent 可建项目 / 加组件 / 截图 / 虚拟输入** | 目标不同，DX 落后 | 观察 |
+| Agent 驱动 | MCP server 暴露 app 能力（工具级 ACL） | 无官方 | **agent 可建项目 / 加组件 / 截图 / 虚拟输入** | 目标不同，DX 落后 | 0.13.2 / 0.13.3 |
 | 模板数量 | 12 套前端模板 + 移动壳工程 | `create-tauri-app` + 插件 add | 少量模板 | 持平 | — |
 | 绑定生成 | TS codegen + WML | invoke + 社区 tauri-specta | 静态分析（注释/参数名直通） | 持平 | — |
 | 工具链稳定性 | **Zig 0.17.x 语言仍在演进**，升级破坏性 | Rust 稳定 | Go 稳定 | **落后（风险）** | 长期 |
@@ -95,11 +96,11 @@
 
 | 项 | Zilt | Tauri | Wails | 说明 |
 |---|---|---|---|---|
-| 插件生态 | 4 个官方 MCP 插件 + 2 参考实现 | 30+ 官方插件 + 社区 | Go 包直接编入二进制 | 数量级差距 |
-| 插件分发 | 自建 registry v2 | crates.io + npm | Go modules | 无公共市场 |
-| 可复用库 | 需自写 C/Zig 绑定或走进程外插件 | 任意 crate | 任意 Go 包 | **语言选择的固有代价** |
-| 社区 / 文档 | 中文单语，solo 维护 | 多语言文档 + 大量教程 + 商业支持 | 中等社区 + 双周 minor / nightly 构建 | 采用门槛差距 |
-| 版本治理 | **0.11.6**：API 冻结清单（`docs/API_FREEZE.md` + `check-governance` 双向校验）、弃用矩阵（≥2 minor，`docs/DEPRECATIONS.md`）、CVE/安全策略、内部自查归档；独立外审未执行（R-7） | 1.x → 2.x 迁移路径 + 3.0 alpha 迁移指南 + 安全公告 | v2 → v3 迁移指南；v2 已进入维护期 | **治理机制已落地（外审/生态/社区仍落后）** | 已关闭（治理机制 0.11.6；外审弹性项） |
+| 插件生态 | 4 个官方 MCP 插件 + 2 参考实现 | 30+ 官方插件 + 社区 | Go 包直接编入二进制 | 数量级差距；规划 0.13.0 / 0.13.1（只做技术基座，不排社区运营） |
+| 插件分发 | 自建 registry v2 | crates.io + npm | Go modules | 无公共市场；规划 0.13.0（多源 registry，无社区市场运营） |
+| 可复用库 | 需自写 C/Zig 绑定或走进程外插件 | 任意 crate | 任意 Go 包 | **语言选择的固有代价**；规划 0.12.4 / 0.12.5（Zig 包 + 插件 SDK + SQL 驱动，不消除生态规模差） |
+| 社区 / 文档 | 中文单语，solo 维护 | 多语言文档 + 大量教程 + 商业支持 | 中等社区 + 双周 minor / nightly 构建 | 采用门槛差距；不排期（按要求忽略社区搭建） |
+| 版本治理 | **0.11.6**：API 冻结清单（`docs/API_FREEZE.md` + `check-governance` 双向校验）、弃用矩阵（≥2 minor，`docs/DEPRECATIONS.md`）、CVE/安全策略、内部自查归档；独立外审未执行（R-7） | 1.x → 2.x 迁移路径 + 3.0 alpha 迁移指南 + 安全公告 | v2 → v3 迁移指南；v2 已进入维护期 | **治理机制已落地（外审/生态/社区仍落后）** | 0.11.6 已关闭治理机制；独立外审 0.13.6（收尾） |
 
 ---
 
