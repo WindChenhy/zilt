@@ -2235,7 +2235,7 @@ const probe_js =
     \\  // 早于 JS 订阅，故 open 缺失时 600ms 后直接尝试发送，以 echo 为准）
     \\  let wsOk = false, wsErr = null;
     \\  try {
-    \\    const wsId = await window.zilt.ws.connect("ws://localhost:8765/echo");
+    \\    const wsId = await window.zilt.ws.connect("ws://127.0.0.1:8765/echo");
     \\    const wsEvents = [];
     \\    const wsOff = window.zilt.ws.on(wsId, (p) => wsEvents.push(p));
     \\    let sent = false;
