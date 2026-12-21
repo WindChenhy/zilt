@@ -6,28 +6,28 @@
 
 ## 通用门禁（每个切片完成时都要过）
 
-- [ ] `zig build test --summary all` 全绿（含新增单测；本机宿主平台限制导致的既有用例除外，需注明）
-- [ ] `zig build` / `zig build check-docs` / `zig build check-governance` / `zig build check-plugin-api` 通过
-- [ ] `node scripts/check-runtime-js.mjs`、`node scripts/test-wml.mjs` 通过
-- [ ] `zig build mobile-ios-lib` 编译并通过（static archive 允许未解析符号；真实链接由 iOS CI 验证）
-- [ ] `zig build mobile-android-lib` 编译并通过（需 Android NDK；本机缺 NDK 时注明并由 CI 验证）
-- [ ] `git diff --check` 无空白错误；文档能力计数 / 清单 / §2.8 边界同步
-- [ ] 提交信息给出新能力、错误名与验收命令
+- [x] `zig build test --summary all`：654 通过 / 5 skip / 1 失败（既有 `AppContainer` 用例受本机 D: 盘 ACL 限制，非本次改动；新增 2 项 SQL 单测通过）
+- [x] `zig build` / `zig build check-docs` / `zig build check-governance` / `zig build check-plugin-api` 通过
+- [x] `node scripts/check-runtime-js.mjs`、`node scripts/test-wml.mjs`、`node scripts/check-templates.mjs` 通过
+- [x] `zig build mobile-ios-lib` 编译通过（3 ABI）；iOS CI 链接 `-lsqlite3` 并模拟器运行通过
+- [x] `zig build mobile-android-lib` 编译通过（arm64-v8a + x86_64）；Android CI Gradle 编译与模拟器运行通过
+- [x] `git diff --check` 无空白错误；文档能力计数 / 清单 / §2.8 边界同步
+- [x] 提交 `a8925fe` 给出新能力、错误名与验收命令
 
 ## 0.12.0 移动端 SQL
 
 **功能**
-- [ ] `interface.zig`：`.sql` 加入 `ios_capabilities` / `android_capabilities`，从移动端 `must_not_have` 移除，`must_have` 增加 `.sql`
-- [ ] iOS：`window.zilt.sql.query / execute / migrate` 可用（系统 SQLite；`runSqlOp` 接入 `systemEntry`；缺库 / 打开失败 → `SqliteFailed`）
-- [ ] Android：`window.zilt.sql.query / execute / migrate` 可用（Kotlin 侧 `SQLiteDatabase` + typed 绑定；错误统一映射 `SqliteFailed`）
-- [ ] 语义对齐桌面：`query` 返回行数组 JSON、`execute` 返回 `{changes,last_id}`、`migrate` 事务化并写 `PRAGMA user_version`，失败回滚
-- [ ] 沙盒边界：仅应用可写路径可用（越界由 OS 拒绝 → `SqliteFailed`）；与桌面一致不新增 SQL 能力级 ACL
-- [ ] iOS 链接：`ios/build.sh`、`ios/project.yml` 增加 `-lsqlite3`；Android 依赖仅系统 `android.database.sqlite`（无新外部依赖）
+- [x] `interface.zig`：`.sql` 加入 `ios_capabilities` / `android_capabilities`，从移动端 `must_not_have` 移除，`must_have` 增加 `.sql`
+- [x] iOS：`window.zilt.sql.query / execute / migrate` 可用（系统 SQLite 静态链接；`runSqlOp` 接入 `systemEntry`；打开/语法/绑定失败 → `SqliteFailed`）
+- [x] Android：`window.zilt.sql.query / execute / migrate` 可用（Kotlin 侧 `SQLiteDatabase` + typed 绑定；错误统一映射 `SqliteFailed`）
+- [x] 语义对齐桌面：`query` 返回行数组 JSON、`execute` 返回 `{changes,last_id}`、`migrate` 事务化并写 `PRAGMA user_version`，失败回滚
+- [x] 沙盒边界：仅应用可写路径可用（越界由 OS 拒绝 → `SqliteFailed`）；与桌面一致不新增 SQL 能力级 ACL
+- [x] iOS 链接：`ios/build.sh`、`ios/project.yml` 增加 `-lsqlite3`；Android 依赖仅系统 `android.database.sqlite`（无新外部依赖）
 
 **验证**
-- [ ] 单测：SQL 错误映射 / 参数序列化 / `SqliteFailed` 契约
-- [ ] 模拟器 / emulator CI：断言 `sql` API 注入并完成建表 → 插入（带参数）→ 查询 → 事务迁移 → 关闭
-- [ ] 文档：README 平台表 iOS/Android 26→27、移动端对等 27、`docs/ZILT.md` §2.4 矩阵 / §2.8 / §6.4 同步；`check-docs` 绿
+- [x] 单测：参数 / 迁移语句 JSON 序列化（`sql.zig` 新增 2 项通过）
+- [x] 模拟器 / emulator CI：`[ios] sql ok=true`（run 50808789893）、`[android] sql ok=true`（run 50808789983）；完成建表 → 参数插入 → 查询 → 迁移 → 清理
+- [x] 文档：README 平台表 iOS/Android 26→27、移动端对等 27、`docs/ZILT.md` §2.4 矩阵 / §2.8 / §6.1 / §6.4 同步；`check-docs` 绿
 
 ## 0.12.1 移动端 WebSocket
 

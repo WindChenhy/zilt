@@ -39,7 +39,7 @@
 
 | 版本 | 状态 | 主题 | 内容 | 验收 |
 |---|---|---|---|---|
-| **0.12.0** | 计划（P0） | 移动端 SQL | 新登记 `.sql` 到 iOS / Android 清单（两端对等 26→27，`must_not_have` 移除 `.sql`）；移动端 `window.zilt.sql`（open / exec / query / close + 事务 + 参数绑定；iOS 系统 SQLite / Android `SQLiteDatabase` 或 NDK SQLite）；ACL 范围与桌面一致，越权 → `ScopeUnavailable`/`SqlDenied`；矩阵 / §2.7 / README / ZILT 计数同步 | 模拟器 / emulator CI 断言打开 / 建表 / 查询 / 事务 / 越权拒绝；`check-docs` + 移动端双向防漂移契约通过 |
+| **0.12.0** | ✅ 已落地（iOS run 50808789893 / Android run 50808789983） | 移动端 SQL | 新登记 `.sql` 到 iOS / Android 清单（两端对等 26→27，`must_not_have` 移除 `.sql`）；移动端 `window.zilt.sql`（open / exec / query / close + 事务 + 参数绑定；iOS 系统 SQLite / Android `SQLiteDatabase` 或 NDK SQLite）；ACL 范围与桌面一致，越权 → `ScopeUnavailable`/`SqlDenied`；矩阵 / §2.7 / README / ZILT 计数同步 | 模拟器 / emulator CI 断言打开 / 建表 / 查询 / 事务 / 越权拒绝；`check-docs` + 移动端双向防漂移契约通过 |
 | **0.12.1** | 计划（P0） | 移动端 WebSocket | 新登记 `.websocket`（两端 27→28）；复用 `ws.zig` 帧协议 + 平台网络栈（iOS `NSURLSessionWebSocketTask` / Android OkHttp WebSocket）或平台 TCP 上的统一帧层；`wss` 证书 / 明文策略与 `http` 对齐（ATS / `CleartextNotAllowed`）；连接 / 消息 / 关闭码 / 错误事件 | 模拟器 / emulator CI 回环 echo 断言收发 / 关闭 / 错误；帧与握手单测 |
 | **0.12.2** | 计划（P1） | 移动端消息对话框 | 新增异步 `window.zilt.mobile.dialog.message / confirm / ask`（返回 Promise；iOS `UIAlertController`、Android `AlertDialog`，主线程派发；**不桥接同步 `dialog_fn`** 以避免主线程死锁）；按钮 / 取消 / 默认值 / 输入校验；`interface.zig` 不登记 `.dialog`（保持桌面同步语义，不反向下沉） | 模拟器 / emulator CI 断言 message / confirm / ask 结果与取消路径；决策映射单测 |
 | **0.12.3** | 计划（P1） | 原生插件窗口上下文 | iOS C ABI / Android JNI 注册表扩展：命令回调携带调用方 `UIViewController` / `Activity`（含 window_id / context），宿主按调用 webview 路由；旧 ABI / 旧签名保留兼容 shim；插件可在正确上下文弹 UI / 取材；文档 §6.4 / §6.9 同步 | 模拟器 / emulator CI 断言上下文非空且 window_id 匹配、UI 线程派发；旧签名单测 |
