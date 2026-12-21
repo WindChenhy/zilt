@@ -218,6 +218,8 @@ jobs:
             grep -qF "[android] barcode api=true nfc api=true" android-run.log
             # v0.11.1：远程推送 API 已注入（未配置 google-services 时 register 返回 PushUnconfigured）
             grep -qF "[android] push api=true" android-run.log
+            # v0.12.0：移动端 SQL（SQLiteDatabase）
+            grep -qF "[android] sql ok=true" android-run.log
             grep -qF "[android] winListOk=true" android-run.log
             grep -qF "[android] starting window=2" android-run.log
             grep -qF "[android] win2Ok=true" android-run.log

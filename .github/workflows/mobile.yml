@@ -231,6 +231,8 @@ jobs:
           grep -qF "[ios] nfc api=true" ios-run.log
           # v0.11.1：远程推送 API 注入（权限弹窗不在 CI 中触发；真机验收见 ROADMAP）
           grep -qF "[ios] push api=true" ios-run.log
+          # v0.12.0：移动端 SQL（系统 SQLite）
+          grep -qF "[ios] sql ok=true" ios-run.log
           grep -qF "[ios] winListOk=true" ios-run.log
           # v0.10.8：iPhone 单 scene 的"不串"门禁
           #  - list 只有 id=1；state(2) 报 WindowNotAvailable（不返回窗口 1 的状态）

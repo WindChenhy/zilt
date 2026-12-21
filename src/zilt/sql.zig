@@ -115,6 +115,73 @@ test "serializeRows builds named JSON array" {
     try std.testing.expectEqual(@as(usize, 2), parsed.value.array.items.len);
 }
 
+/// v0.12.0：参数数组 → JSON（Android JNI 桥与测试共用；与 runtime `ziltSqlParam` 同形）。
+pub fn serializeParamsJson(alloc: std.mem.Allocator, params: []const SqlValue) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.append(alloc, '[');
+    for (params, 0..) |p, i| {
+        if (i != 0) try out.append(alloc, ',');
+        switch (p.kind) {
+            .text => {
+                try out.appendSlice(alloc, "{\"kind\":\"text\",\"text\":\"");
+                try appendJsonEscaped(&out, alloc, p.text orelse "");
+                try out.appendSlice(alloc, "\"}");
+            },
+            .int => try out.print(alloc, "{{\"kind\":\"int\",\"int\":{d}}}", .{p.int}),
+            .real => try out.print(alloc, "{{\"kind\":\"real\",\"real\":{d}}}", .{p.real}),
+            .nul => try out.appendSlice(alloc, "{\"kind\":\"nul\"}"),
+        }
+    }
+    try out.append(alloc, ']');
+    return out.toOwnedSlice(alloc);
+}
+
+/// v0.12.0：migrate 语句 → JSON 字符串数组（Android JNI 桥）。
+pub fn serializeStatementsJson(alloc: std.mem.Allocator, statements: []const []const u8) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.append(alloc, '[');
+    for (statements, 0..) |st, i| {
+        if (i != 0) try out.append(alloc, ',');
+        try out.append(alloc, '"');
+        try appendJsonEscaped(&out, alloc, st);
+        try out.append(alloc, '"');
+    }
+    try out.append(alloc, ']');
+    return out.toOwnedSlice(alloc);
+}
+
+test "v0.12.0: serializeParamsJson encodes typed params" {
+    const a = std.testing.allocator;
+    const params = [_]SqlValue{
+        SqlValue.textOf("he\"llo\n"),
+        SqlValue.intOf(-42),
+        SqlValue.realOf(1.5),
+        SqlValue.nul(),
+    };
+    const out = try serializeParamsJson(a, &params);
+    defer a.free(out);
+    try std.testing.expectEqualStrings(
+        "[{\"kind\":\"text\",\"text\":\"he\\\"llo\\n\"},{\"kind\":\"int\",\"int\":-42},{\"kind\":\"real\",\"real\":1.5},{\"kind\":\"nul\"}]",
+        out,
+    );
+    const parsed = try std.json.parseFromSlice(std.json.Value, a, out, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 4), parsed.value.array.items.len);
+}
+
+test "v0.12.0: serializeStatementsJson escapes statements" {
+    const a = std.testing.allocator;
+    const stmts = [_][]const u8{ "CREATE TABLE t (a TEXT)", "INSERT INTO t VALUES ('x\ny')" };
+    const out = try serializeStatementsJson(a, &stmts);
+    defer a.free(out);
+    const parsed = try std.json.parseFromSlice([][]const u8, a, out, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 2), parsed.value.len);
+    try std.testing.expectEqualStrings(stmts[1], parsed.value[1]);
+}
+
 test "appendJsonEscaped handles control chars" {
     const a = std.testing.allocator;
     var out: std.ArrayListUnmanaged(u8) = .empty;

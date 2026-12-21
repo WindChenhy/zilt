@@ -36,6 +36,7 @@ const objc = @import("../macos/objc.zig");
 const keychain = @import("keychain.zig");
 const native_plugins = @import("native_plugins.zig");
 const window_table = @import("../../window_table.zig");
+const sqlite = @import("../../sqlite_ffi.zig");
 
 pub const platform_name = "ios";
 
@@ -208,6 +209,24 @@ const probe_js =
     \\      winReuseOk = closed && recreateId === closeId;
     \\    }
     \\  } catch (e) { winSingleOk = false; }
+    \\  // v0.12.0：移动端 SQL（系统 SQLite）——建表 / 带参数插入 / 查询 / 迁移事务
+    \\  let sqlOk = false, sqlErr = null;
+    \\  try {
+    \\    const roots = await window.zilt.fs.roots();
+    \\    const sdb = String(roots.appData || "") + "/zilt-sql-smoke.db";
+    \\    if (!roots.appData) throw new Error("no appData root");
+    \\    await window.zilt.sql.execute(sdb, "DROP TABLE IF EXISTS zilt_smoke");
+    \\    await window.zilt.sql.execute(sdb, "CREATE TABLE zilt_smoke (id INTEGER PRIMARY KEY, name TEXT, score REAL)");
+    \\    const ins = await window.zilt.sql.execute(sdb, "INSERT INTO zilt_smoke (name, score) VALUES (?, ?)", ["ios", 1.5]);
+    \\    const q = await window.zilt.sql.query(sdb, "SELECT id, name, score FROM zilt_smoke WHERE id = ?", [ins.last_id]);
+    \\    await window.zilt.sql.migrate(sdb, 1, ["ALTER TABLE zilt_smoke ADD COLUMN note TEXT"]);
+    \\    const ins2 = await window.zilt.sql.execute(sdb, "INSERT INTO zilt_smoke (name, score, note) VALUES (?, ?, ?)", ["n2", 2.5, "ok"]);
+    \\    const q2 = await window.zilt.sql.query(sdb, "SELECT note FROM zilt_smoke WHERE id = ?", [ins2.last_id]);
+    \\    sqlOk = !!ins && ins.changes === 1 && ins.last_id >= 1 && Array.isArray(q) && q.length === 1
+    \\      && q[0].name === "ios" && q[0].score === 1.5
+    \\      && Array.isArray(q2) && q2.length === 1 && q2[0].note === "ok";
+    \\    await window.zilt.sql.execute(sdb, "DROP TABLE zilt_smoke");
+    \\  } catch (e) { sqlErr = String(e); }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -237,6 +256,7 @@ const probe_js =
     \\             barcodeApiOk: barcodeApiOk,
     \\             nfcApiOk: nfcApiOk,
     \\             pushApiOk: pushApiOk,
+    \\             sqlOk: sqlOk, sqlErr: sqlErr,
     \\             pickerApiOk: pickerApiOk}});
     \\})();
 ;
@@ -1587,6 +1607,10 @@ fn Backend(comptime config: Config) type {
                         ilog("[ios] barcode api={s}", .{jsonField(ev.payload_json, "barcodeApiOk")});
                         ilog("[ios] nfc api={s}", .{jsonField(ev.payload_json, "nfcApiOk")});
                         ilog("[ios] push api={s}", .{jsonField(ev.payload_json, "pushApiOk")});
+                        ilog("[ios] sql ok={s} err={s}", .{
+                            jsonField(ev.payload_json, "sqlOk"),
+                            jsonField(ev.payload_json, "sqlErr"),
+                        });
                         ilog("[ios] sysinfo {s} {s}", .{
                             jsonField(ev.payload_json, "osName"),
                             jsonField(ev.payload_json, "osVersion"),
@@ -3116,10 +3140,44 @@ fn Backend(comptime config: Config) type {
                 .acl => |op| return inst.acl.runOp(op, alloc),
                 // v0.10.4：受限文件访问（仅 app 私有 scope；集合外 → ScopeUnavailable）
                 .fs => |op| return fs_shared.runOp(fsEnv(), op, alloc),
+                // v0.12.0：SQL（系统 SQLite 静态链接；语义与桌面 sqlite_ffi 同一实现）
+                .sql => |op| return runSqlOp(op, alloc),
                 // v0.10.5：HTTP（NSURLSession + delegate → httpResponse/httpChunk 事件）
                 .http => |op| return runHttpOp(op, alloc, window_id),
                 else => return error.SystemNotAvailable,
             }
+        }
+
+        // ------------------------------------------------------------------
+        // v0.12.0：SQL（系统 SQLite；与桌面同一份 sqlite_ffi 语义）
+        //
+        // iOS 通过 `-lsqlite3` 链接系统 SQLite（见 sqlite_ffi.zig 的 loadStatic）：
+        // query → 行集 JSON、execute → {changes,last_id}、migrate 事务化并写
+        // PRAGMA user_version；打开/语法/绑定失败统一映射 `SqliteFailed`。
+        // 数据库路径由前端传入：仅应用沙盒可写路径可用（越界由 iOS 沙盒拒绝）。
+        // ------------------------------------------------------------------
+
+        fn runSqlOp(op: system_api.SqlOp, alloc: std.mem.Allocator) !system_api.Result {
+            if (op == .migrate) {
+                const m = op.migrate;
+                sqlite.migrate(alloc, m.db, m.statements, m.version) catch |e| {
+                    ilog("[sql] migrate failed: {s} (db={s})", .{ @errorName(e), m.db });
+                    return error.SqliteFailed;
+                };
+                ilog("[sql] migrated to v{d} ({d} statements)", .{ m.version, m.statements.len });
+                return .{ .ok = true };
+            }
+            const q = switch (op) {
+                .query => |x| x,
+                .execute => |x| x,
+                .migrate => unreachable,
+            };
+            const want_rows = op == .query;
+            const out = sqlite.run(alloc, q.db, q.sql, q.params, want_rows) catch |e| {
+                ilog("[sql] {s} failed: {s} (db={s})", .{ @tagName(op), @errorName(e), q.db });
+                return error.SqliteFailed;
+            };
+            return .{ .json = out };
         }
 
         // ------------------------------------------------------------------

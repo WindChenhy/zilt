@@ -38,3 +38,4 @@ targets:
       base:
         OTHER_LDFLAGS:
           - -L$(SRCROOT)/../zig-out/ios
+          - -lsqlite3

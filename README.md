@@ -100,8 +100,8 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 | Windows | 10 / 11 | WebView2（四供应模式：download / embed / offline / skip） | 63 |
 | Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 54 |
 | macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 41 |
-| iOS / iPadOS | 15.0+ | WKWebView | 26 |
-| Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 26 |
+| iOS / iPadOS | 15.0+ | WKWebView | 27 |
+| Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 27 |
 
 ## 已实现能力
 
@@ -113,7 +113,7 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 | 窗口与外观 | 11 | 11/11 | 10/11 | 5/11 | 2/11 | 2/11 |
 | WebView / 内容 | 16 | 16/16 | 13/16 | 9/16 | 0/16 | 0/16 |
 | IPC / 资产 | 4 | 4/4 | 3/4 | 3/4 | 2/4 | 2/4 |
-| 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 4/7 | 4/7 |
+| 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 5/7 | 5/7 |
 | 系统集成 | 17 | 17/17 | 16/17 | 14/17 | 4/17 | 4/17 |
 | 运行 / 更新 / 分发 | 8 | 8/8 | 5/8 | 3/8 | 0/8 | 0/8 |
 | 移动专属 | 14 | 0/14 | 0/14 | 0/14 | 14/14 | 14/14 |
@@ -123,8 +123,8 @@ IPC + 事件、capability ACL、受限 fs、`store`（可加密）、`http`、`s
 托盘 / 菜单 / 通知 / 剪贴板 / 拖放 / 对话框、深链 / 单实例（HMAC 密封）/ 全局快捷键 / shell / sysinfo / 主题、
 headless / MCP / server、更新器、打包。
 
-**移动端（两端对等 26 项）**：窗口 + **多窗口**（Android 多 Activity；iOS UIScene——iPad 可开第二窗口，iPhone 系统只允许单 scene）、资产服务、IPC / 事件、
-capability ACL、受限 fs（仅 app 私有目录）、`store`（Keychain / Keystore）、`http`、通知 / 剪贴板 / 深链 / sysinfo、
+**移动端（两端对等 27 项）**：窗口 + **多窗口**（Android 多 Activity；iOS UIScene——iPad 可开第二窗口，iPhone 系统只允许单 scene）、资产服务、IPC / 事件、
+capability ACL、受限 fs（仅 app 私有目录）、`store`（Keychain / Keystore）、`http`、`sql`（系统 SQLite）、通知 / 剪贴板 / 深链 / sysinfo、
 `barcode`（无相机/未授权返回错误）/ `nfc`（NDEF 读 + 写；无硬件返回 `NfcUnavailable`）/  `share` / `haptics` / `safe_area` / `orientation` / `mobile_lifecycle` / `picker` / `mobile_plugins` /
 `geolocation` / `biometrics` / `native_plugins` / `push`（APNs / FCM；未配置或模拟器返回明确错误码）。
 

@@ -20,6 +20,7 @@ const bindings = @import("../../bindings.zig");
 const clipboard = @import("../../clipboard.zig");
 const notification = @import("../../notification.zig");
 const system_api = @import("../../system_api.zig");
+const sql_shared = @import("../../sql.zig");
 const mobile_store = @import("../../mobile_store.zig");
 const store_mod = @import("../../store.zig");
 const security = @import("../../security.zig");
@@ -863,6 +864,9 @@ fn Backend(comptime config: Config) type {
                 jsonField(payload, "barcodeApiOk"), jsonField(payload, "nfcApiOk"),
             });
             alog("[android] push api={s}", .{jsonField(payload, "pushApiOk")});
+            alog("[android] sql ok={s} err={s}", .{
+                jsonField(payload, "sqlOk"), jsonField(payload, "sqlErr"),
+            });
             alog("[android] nativeOk={s} nativeList={s}", .{
                 jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
             });
@@ -1472,10 +1476,82 @@ fn Backend(comptime config: Config) type {
                 .acl => |op| return inst.acl.runOp(op, alloc),
                 // v0.10.4：受限文件访问（仅 app 私有 scope；集合外 → ScopeUnavailable）
                 .fs => |op| return fs_shared.runOp(fsEnv(), op, alloc),
+                // v0.12.0：SQL（JNI → Kotlin SQLiteDatabase；与桌面同一契约）
+                .sql => |op| return runSqlOp(op, alloc),
                 // v0.10.5：HTTP（JNI → Kotlin OkHttp 异步；结果回传 httpResponse/httpChunk）
                 .http => |op| return runHttpOp(op, alloc),
                 else => return error.SystemNotAvailable,
             }
+        }
+
+        // ------------------------------------------------------------------
+        // v0.12.0：SQL（JNI + Kotlin `SQLiteDatabase`）
+        //
+        // 语义与桌面 sqlite_ffi 对齐：query → 行集 JSON、execute → {changes,last_id}、
+        // migrate 单连接事务化并写 PRAGMA user_version。Android 无公开 NDK SQLite
+        // 符号，走系统 `android.database.sqlite`（零新依赖）；错误字符串以 "E:" 前缀
+        // 回传，统一映射 `SqliteFailed`。数据库路径由前端传入，OS 沙盒保证仅应用
+        // 可写路径可用（与桌面一致不额外做能力级 ACL）。
+        // ------------------------------------------------------------------
+
+        fn runSqlOp(op: system_api.SqlOp, alloc: std.mem.Allocator) !system_api.Result {
+            var g = jni.acquire() orelse return error.MobileNotAvailable;
+            defer g.deinit();
+
+            if (op == .migrate) {
+                const m = op.migrate;
+                const db = jni.newString(g.env, m.db) orelse return error.SqliteFailed;
+                defer if (g.env.*.DeleteLocalRef) |del| del(g.env, db);
+                const stmts = sql_shared.serializeStatementsJson(inst.alloc, m.statements) catch return error.OutOfMemory;
+                defer inst.alloc.free(stmts);
+                const sj = jni.newString(g.env, stmts) orelse return error.SqliteFailed;
+                defer if (g.env.*.DeleteLocalRef) |del| del(g.env, sj);
+                var args = [_]jni.jvalue{ .{ .l = db }, .{ .l = sj }, .{ .i = @intCast(m.version) } };
+                const out = jni.callStaticObject(g.env, "sqlMigrate", "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;", &args) orelse
+                    return error.SqliteFailed;
+                defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+                const text = jni.stringToUtf8(g.env, inst.alloc, out) orelse return error.SqliteFailed;
+                defer inst.alloc.free(text);
+                if (!std.mem.eql(u8, text, "OK")) {
+                    alog("[sql] migrate failed: {s} (db={s})", .{ text, m.db });
+                    return error.SqliteFailed;
+                }
+                alog("[android] [sql] migrated to v{d} ({d} statements)", .{ m.version, m.statements.len });
+                return .{ .ok = true };
+            }
+
+            const q = switch (op) {
+                .query => |x| x,
+                .execute => |x| x,
+                .migrate => unreachable,
+            };
+            const db = jni.newString(g.env, q.db) orelse return error.SqliteFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, db);
+            const sq = jni.newString(g.env, q.sql) orelse return error.SqliteFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, sq);
+            const pj = sql_shared.serializeParamsJson(inst.alloc, q.params) catch return error.OutOfMemory;
+            defer inst.alloc.free(pj);
+            const ps = jni.newString(g.env, pj) orelse return error.SqliteFailed;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, ps);
+            var args = [_]jni.jvalue{
+                .{ .l = db },
+                .{ .l = sq },
+                .{ .l = ps },
+                .{ .z = if (op == .query) 1 else 0 },
+            };
+            const out = jni.callStaticObject(g.env, "sqlExec", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;", &args) orelse {
+                alog("[sql] {s} failed: JNI bridge unavailable", .{@tagName(op)});
+                return error.SqliteFailed;
+            };
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+            const text = jni.stringToUtf8(g.env, alloc, out) orelse return error.SqliteFailed;
+            if (text.len > 1 and text[0] == 'E' and text[1] == ':') {
+                alog("[sql] {s} failed: {s} (db={s})", .{ @tagName(op), text[2..], q.db });
+                alloc.free(text);
+                return error.SqliteFailed;
+            }
+            alog("[android] [sql] {s} ok ({d} bytes db={s})", .{ @tagName(op), text.len, q.db });
+            return .{ .json = text };
         }
 
         // ------------------------------------------------------------------
@@ -2006,6 +2082,24 @@ const probe_js =
     \\    win2List = await window.zilt.window.list();
     \\    win2Ok = Array.isArray(win2List) && win2List.length >= 2;
     \\  } catch (e) { win2Ok = false; }
+    \\  // v0.12.0：移动端 SQL（SQLiteDatabase）——建表 / 带参数插入 / 查询 / 迁移事务
+    \\  let sqlOk = false, sqlErr = null;
+    \\  try {
+    \\    const roots = await window.zilt.fs.roots();
+    \\    const sdb = String(roots.appData || "") + "/zilt-sql-smoke.db";
+    \\    if (!roots.appData) throw new Error("no appData root");
+    \\    await window.zilt.sql.execute(sdb, "DROP TABLE IF EXISTS zilt_smoke");
+    \\    await window.zilt.sql.execute(sdb, "CREATE TABLE zilt_smoke (id INTEGER PRIMARY KEY, name TEXT, score REAL)");
+    \\    const ins = await window.zilt.sql.execute(sdb, "INSERT INTO zilt_smoke (name, score) VALUES (?, ?)", ["android", 1.5]);
+    \\    const q = await window.zilt.sql.query(sdb, "SELECT id, name, score FROM zilt_smoke WHERE id = ?", [ins.last_id]);
+    \\    await window.zilt.sql.migrate(sdb, 1, ["ALTER TABLE zilt_smoke ADD COLUMN note TEXT"]);
+    \\    const ins2 = await window.zilt.sql.execute(sdb, "INSERT INTO zilt_smoke (name, score, note) VALUES (?, ?, ?)", ["n2", 2.5, "ok"]);
+    \\    const q2 = await window.zilt.sql.query(sdb, "SELECT note FROM zilt_smoke WHERE id = ?", [ins2.last_id]);
+    \\    sqlOk = !!ins && ins.changes === 1 && ins.last_id >= 1 && Array.isArray(q) && q.length === 1
+    \\      && q[0].name === "android" && q[0].score === 1.5
+    \\      && Array.isArray(q2) && q2.length === 1 && q2[0].note === "ok";
+    \\    await window.zilt.sql.execute(sdb, "DROP TABLE zilt_smoke");
+    \\  } catch (e) { sqlErr = String(e); }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -2028,6 +2122,7 @@ const probe_js =
     \\             hapticOk: hapticOk, notifOk: notifOk,
     \\             pluginCount: pluginCount, pluginNames: pluginNames,
     \\             barcodeApiOk: barcodeApiOk, nfcApiOk: nfcApiOk, pushApiOk: pushApiOk,
+    \\             sqlOk: sqlOk, sqlErr: sqlErr,
     \\             pluginInvoke: pluginInvoke, pluginErr: pluginErr,
     \\             pluginCatErr: pluginCatErr, pluginCatLen: pluginCatLen}});
     \\})();

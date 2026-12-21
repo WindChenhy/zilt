@@ -8,6 +8,7 @@
 //! API 表与语义和 Windows 版完全一致（行集 JSON / {changes,last_id} / 事务迁移）。
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sql = @import("sql.zig");
 const log = @import("log.zig");
 
@@ -44,7 +45,6 @@ const transient_aligned: ?*align(1) const fn (?*anyopaque) callconv(.c) void =
     @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
 
 pub const Lib = struct {
-    module: std.DynLib,
     open: OpenFn,
     close: CloseFn,
     prepare: PrepareFn,
@@ -73,7 +73,6 @@ pub const Lib = struct {
     pub fn fromModule(module: std.DynLib) ?Lib {
         var m = module;
         return .{
-            .module = module,
             .open = lookup(&m, OpenFn, "sqlite3_open_v2") orelse return null,
             .close = lookup(&m, CloseFn, "sqlite3_close_v2") orelse return null,
             .prepare = lookup(&m, PrepareFn, "sqlite3_prepare_v2") orelse return null,
@@ -97,8 +96,56 @@ pub const Lib = struct {
     }
 };
 
+/// v0.12.0：iOS 静态链接系统 SQLite（`-lsqlite3`；iOS 无独立 libsqlite3.dylib 文件，
+/// dlopen 在真机不可依赖）。静态库归档允许未解析符号，由 App 链接阶段解析。
+/// 其余平台仍走下面的 dlopen 路径（桌面/Linux/macOS 与单测）。
+extern "c" fn sqlite3_open_v2(filename: [*:0]const u8, db: *SqlHandle, flags: SqlInt, vfs: ?[*:0]const u8) callconv(.c) SqlInt;
+extern "c" fn sqlite3_close_v2(db: SqlHandle) callconv(.c) SqlInt;
+extern "c" fn sqlite3_prepare_v2(db: SqlHandle, zSql: [*:0]const u8, nByte: SqlInt, stmt: *StmtHandle, tail: ?*?[*:0]const u8) callconv(.c) SqlInt;
+extern "c" fn sqlite3_step(stmt: StmtHandle) callconv(.c) SqlInt;
+extern "c" fn sqlite3_finalize(stmt: StmtHandle) callconv(.c) SqlInt;
+extern "c" fn sqlite3_column_count(stmt: StmtHandle) callconv(.c) SqlInt;
+extern "c" fn sqlite3_column_type(stmt: StmtHandle, i: SqlInt) callconv(.c) SqlInt;
+extern "c" fn sqlite3_column_int64(stmt: StmtHandle, i: SqlInt) callconv(.c) i64;
+extern "c" fn sqlite3_column_double(stmt: StmtHandle, i: SqlInt) callconv(.c) f64;
+extern "c" fn sqlite3_column_text(stmt: StmtHandle, i: SqlInt) callconv(.c) ?[*:0]const u8;
+extern "c" fn sqlite3_column_bytes(stmt: StmtHandle, i: SqlInt) callconv(.c) SqlInt;
+extern "c" fn sqlite3_column_name(stmt: StmtHandle, i: SqlInt) callconv(.c) ?[*:0]const u8;
+extern "c" fn sqlite3_bind_int64(stmt: StmtHandle, i: SqlInt, v: i64) callconv(.c) SqlInt;
+extern "c" fn sqlite3_bind_double(stmt: StmtHandle, i: SqlInt, v: f64) callconv(.c) SqlInt;
+extern "c" fn sqlite3_bind_text(stmt: StmtHandle, i: SqlInt, v: [*]const u8, n: SqlInt, destructor: ?*align(1) const fn (?*anyopaque) callconv(.c) void) callconv(.c) SqlInt;
+extern "c" fn sqlite3_bind_null(stmt: StmtHandle, i: SqlInt) callconv(.c) SqlInt;
+extern "c" fn sqlite3_changes(db: SqlHandle) callconv(.c) SqlInt;
+extern "c" fn sqlite3_last_insert_rowid(db: SqlHandle) callconv(.c) i64;
+extern "c" fn sqlite3_errmsg(db: SqlHandle) callconv(.c) ?[*:0]const u8;
+
+fn loadStatic() Lib {
+    return .{
+        .open = &sqlite3_open_v2,
+        .close = &sqlite3_close_v2,
+        .prepare = &sqlite3_prepare_v2,
+        .step = &sqlite3_step,
+        .finalize = &sqlite3_finalize,
+        .column_count = &sqlite3_column_count,
+        .column_type = &sqlite3_column_type,
+        .column_int64 = &sqlite3_column_int64,
+        .column_double = &sqlite3_column_double,
+        .column_text = &sqlite3_column_text,
+        .column_bytes = &sqlite3_column_bytes,
+        .column_name = &sqlite3_column_name,
+        .bind_int = &sqlite3_bind_int64,
+        .bind_double = &sqlite3_bind_double,
+        .bind_text = &sqlite3_bind_text,
+        .bind_null = &sqlite3_bind_null,
+        .changes = &sqlite3_changes,
+        .last_insert_rowid = &sqlite3_last_insert_rowid,
+        .errmsg = &sqlite3_errmsg,
+    };
+}
+
 /// 加载 libsqlite3。找不到或符号不齐 → error.SqliteNotFound。
 pub fn load() load_error!Lib {
+    if (builtin.os.tag == .ios) return loadStatic();
     for (candidateNames()) |name| {
         var module = std.DynLib.open(name) catch continue;
         if (Lib.fromModule(module)) |lib| {

@@ -65,7 +65,7 @@ if [ -n "$SWIFTC" ]; then
   # 用 swiftc 当链接驱动：它会把 Swift 运行时 autolink（-lswiftCore 等）与 rpath 一并带上
   "$SWIFTC" -sdk "$SDK_PATH" -target "$CLANG_TARGET" -O -o "$APP_BIN" \
     "$OUT/main.o" "$OUT/ZiltScene.o" "$ZIG_DIR/libzilt.a" \
-    "${FRAMEWORKS[@]}" \
+    "${FRAMEWORKS[@]}" -lsqlite3 \
     -Xlinker -rpath -Xlinker /usr/lib/swift
 else
   echo "   警告：未找到 swiftc 或 ios/ZiltScene.swift，回落到 ObjC 直链"
@@ -74,7 +74,7 @@ else
     -o "$APP_BIN" \
     "$ROOT/ios/main.m" \
     "$ZIG_DIR/libzilt.a" \
-    "${FRAMEWORKS[@]}"
+    "${FRAMEWORKS[@]}" -lsqlite3
 fi
 
 echo "==> 组装 .app"

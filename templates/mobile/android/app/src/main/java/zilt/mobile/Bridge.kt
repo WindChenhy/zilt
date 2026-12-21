@@ -6,6 +6,8 @@ package zilt.mobile
 
 import android.app.Activity
 import android.content.Intent
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
 import android.os.Handler
 import android.os.Looper
 import android.security.NetworkSecurityPolicy
@@ -23,6 +25,7 @@ import okio.Buffer
 import okio.BufferedSink
 import okio.ForwardingSink
 import okio.buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -520,6 +523,108 @@ object Bridge {
             nativeOnHttpProgress(
                 JSONObject().put("id", id).put("written", finalTotal).put("total", finalTotal).toString(),
             )
+        }
+    }
+
+    // ---- v0.12.0：SQLite（android.database.sqlite；零新依赖）----
+    // 参数以 JSON 传入（[{kind:'text'|'int'|'real'|'nul', ...}]），错误以 "E:" 前缀
+    // 回传，Zig 侧统一映射 SqliteFailed；query 返回行集 JSON 数组，execute 返回
+    // {changes,last_id}（与桌面 sqlite_ffi 同形）。
+    private fun sqliteScalarLong(db: SQLiteDatabase, sql: String): Long {
+        db.rawQuery(sql, null).use { c ->
+            return if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        }
+    }
+
+    @JvmStatic
+    fun sqlExec(dbPath: String, sql: String, paramsJson: String, wantRows: Boolean): String {
+        return try {
+            val params = JSONArray(paramsJson)
+            val db = SQLiteDatabase.openDatabase(
+                dbPath,
+                null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY,
+            )
+            try {
+                if (!wantRows) {
+                    val bindArgs = arrayOfNulls<Any>(params.length())
+                    for (i in 0 until params.length()) {
+                        val p = params.optJSONObject(i)
+                        bindArgs[i] = when (p?.optString("kind") ?: "nul") {
+                            "int" -> p?.optLong("int", 0L) ?: 0L
+                            "real" -> p?.optDouble("real", 0.0) ?: 0.0
+                            "text" -> p?.optString("text", "") ?: ""
+                            else -> null
+                        }
+                    }
+                    db.execSQL(sql, bindArgs)
+                    JSONObject()
+                        .put("changes", sqliteScalarLong(db, "SELECT changes()"))
+                        .put("last_id", sqliteScalarLong(db, "SELECT last_insert_rowid()"))
+                        .toString()
+                } else {
+                    val selectionArgs = arrayOfNulls<String>(params.length())
+                    for (i in 0 until params.length()) {
+                        val p = params.optJSONObject(i)
+                        selectionArgs[i] = when (p?.optString("kind") ?: "nul") {
+                            "int" -> (p?.optLong("int", 0L) ?: 0L).toString()
+                            "real" -> (p?.optDouble("real", 0.0) ?: 0.0).toString()
+                            "text" -> p?.optString("text", "") ?: ""
+                            else -> null
+                        }
+                    }
+                    val rows = JSONArray()
+                    db.rawQuery(sql, selectionArgs).use { c ->
+                        while (c.moveToNext()) {
+                            val row = JSONObject()
+                            for (i in 0 until c.columnCount) {
+                                val name = c.getColumnName(i)
+                                when (c.getType(i)) {
+                                    Cursor.FIELD_TYPE_INTEGER -> row.put(name, c.getLong(i))
+                                    Cursor.FIELD_TYPE_FLOAT -> row.put(name, c.getDouble(i))
+                                    Cursor.FIELD_TYPE_STRING -> row.put(name, c.getString(i))
+                                    else -> row.put(name, JSONObject.NULL)
+                                }
+                            }
+                            rows.put(row)
+                        }
+                    }
+                    rows.toString()
+                }
+            } finally {
+                db.close()
+            }
+        } catch (e: Throwable) {
+            "E:" + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    @JvmStatic
+    fun sqlMigrate(dbPath: String, statementsJson: String, version: Int): String {
+        return try {
+            val stmts = JSONArray(statementsJson)
+            val db = SQLiteDatabase.openDatabase(
+                dbPath,
+                null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY,
+            )
+            try {
+                db.beginTransaction()
+                try {
+                    for (i in 0 until stmts.length()) {
+                        db.execSQL(stmts.getString(i))
+                    }
+                    db.execSQL("PRAGMA user_version = $version")
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            } finally {
+                db.close()
+            }
+            "OK"
+        } catch (e: Throwable) {
+            "E:" + (e.message ?: e.javaClass.simpleName)
         }
     }
 }

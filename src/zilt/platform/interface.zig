@@ -199,6 +199,8 @@ pub const ios_capabilities = [_]Capability{
     // follow_redirects=false 不支持（FollowRedirectsUnsupported，需 block 回调）、
     // upload_resumable 不做、ATS 拦截（-1022）事后映射为 CleartextNotAllowed。
     .http,
+    // v0.12.0：SQL（系统 SQLite 静态链接；与桌面 sqlite_ffi 同一契约）
+    .sql,
     // v0.10.3：与 Android 对齐的系统集成
     .store,
     .notification,
@@ -248,6 +250,8 @@ pub const android_capabilities = [_]Capability{
     // upload_resumable 不做、明文 http 先问 NetworkSecurityPolicy（不允许 →
     // CleartextNotAllowed）、timeout_ms 经 OkHttp callTimeout 强制。
     .http,
+    // v0.12.0：SQL（JNI → Kotlin SQLiteDatabase；与桌面同一契约）
+    .sql,
     .store,
     .notification,
     .clipboard,
@@ -626,13 +630,15 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         .nfc,
         // v0.11.1：远程推送（APNs / FCM）
         .push,
+        // v0.12.0：移动端 SQL（iOS 系统 SQLite / Android SQLiteDatabase）
+        .sql,
     };
     // 移动端无实现证据的项。注意 `.dialog` 刻意不在清单里：picker 走异步
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`
     // 是同步模态契约（返回 DialogResponse）——阻塞 UI 线程等 delegate 会死锁，
     // 因此不桥接、不登记，文件选择用 `window.zilt.mobile.pick`。
     const must_not_have = [_]Capability{
-        .dialog,           .fs_watch,          .websocket,         .sql,
+        .dialog,           .fs_watch,          .websocket,
         .tray,             .menu,              .global_hotkey,
         .drag_drop,        .updater,           .headless,          .mcp,
         .webdriver,        .autostart,         .taskbar,           .window_material,
