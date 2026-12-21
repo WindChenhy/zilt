@@ -32,15 +32,15 @@
 ## 0.12.1 移动端 WebSocket
 
 **功能**
-- [ ] `interface.zig`：`.websocket` 加入两端清单（27→28），移出 `must_not_have`
-- [ ] 两端 `window.zilt.ws.connect / send / close` 可用（帧协议与桌面同语义，事件 `wsEvent {id, kind, data, binary, code, err}`）
-- [ ] `wss` 证书 / 明文策略对齐 `http`：iOS ATS、Android `CleartextNotAllowed`；`insecure_tls` 不支持
-- [ ] 关闭码 / 错误传播 / 连接清理与桌面一致
+- [x] `interface.zig`：`.websocket` 加入两端清单（27→28），移出 `must_not_have`、加入 `must_have`
+- [x] 两端 `window.zilt.ws.connect / send / close` 可用（事件 `wsEvent {id, kind, data, binary, code, err}`；事件只回发起窗口，close/error 释放映射）
+- [x] `wss` 证书 / 明文策略对齐 `http`：iOS 系统信任链 + ATS（`NSAllowsLocalNetworking`）、Android `NetworkSecurityPolicy` 预检（`CleartextNotAllowed`）；`insecure_tls` → `InsecureTlsUnsupported`
+- [x] 关闭码 / 错误传播 / 连接清理：iOS 取消走 close 事件（didComplete 去重），Android onClosed/onFailure 事件 + 链接表释放
 
 **验证**
-- [ ] 单测：消息/关闭事件 JSON 映射与帧层回归
-- [ ] 模拟器 / emulator CI：本地回环 echo 连接 → 发送 → 收到消息 → 关闭成功
-- [ ] 文档：平台计数 28、矩阵 / §2.8 / §6.4 / README 同步；`check-docs` 绿
+- [x] 单测：`mobile_ws.zig` 新增 2 项（Links 映射 / 满表；事件载荷 open/message/binary/close/error JSON 映射）；`zig build test` 656 通过 + 1 既有 AppContainer(D: ACL) 失败
+- [x] 模拟器 / emulator CI：`[ios] ws ok=true`（run 50815059499）、`[android] ws ok=true`（run 50815059688）；本地 `scripts/ws_echo.py` + 127.0.0.1（匹配 demo ACL），iOS 轮询等待服务就绪 / Android adb reverse 8765
+- [x] 文档：平台计数 28、能力矩阵安全/数据 6/7、§2.8 / §6.1 / §6.4 / README 同步；`check-docs` 绿
 
 ## 0.12.2 移动端消息对话框
 

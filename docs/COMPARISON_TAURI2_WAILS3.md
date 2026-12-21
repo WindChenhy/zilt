@@ -11,7 +11,7 @@
 |---|---|---|
 | Tauri | **2.13.1**（2026-12-12 稳定线；2.13.0 于 2026-11-28） | 2.13.1 仅 bugfix；v3 仍为 alpha（CLI 3.0.0-alpha.7，运行时解耦 wry / 可选 CEF、Linux 迁 GTK4），未列入对照 |
 | Wails | **v3.1.0**（2026-11-01 稳定线） | v3.0.0 于 2026-10-26 发布；v3.2.0 目前仅 nightly，不列入对照；移动端官方标注「实验性」，不在稳定承诺内 |
-| Zilt | **main @ a8925fe（2026-12-21）+ v0.12.x / v0.13.x 规划** | 0.11.6 治理已落地；**0.12.0 移动端 SQL 已落地**（iOS/Android 27 项）；1.0 发布暂缓，按 ROADMAP 继续 0.12.1–0.12.5 / 0.13.x，独立外审（R-7）排到 0.13.6；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 27 / 27；测试数与门禁以 README / CI 为准 |
+| Zilt | **main @ 511d2e2（2026-12-21）+ v0.12.x / v0.13.x 规划** | 0.11.6 治理已落地；**0.12.0 移动端 SQL / 0.12.1 移动端 WebSocket 已落地**（iOS/Android 28 项）；1.0 发布暂缓，按 ROADMAP 继续 0.12.2–0.12.5 / 0.13.x，独立外审（R-7）排到 0.13.6；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 28 / 28；测试数与门禁以 README / CI 为准 |
 
 ---
 
@@ -66,7 +66,7 @@
 | 平台就绪度 | iOS 15+ / Android 8+，**26 项两端对等**；返回键按历史动态启停（`OnBackPressedCallback` 仅 `canGoBack` 时启用；manifest `enableOnBackInvokedCallback=true`，首屏交系统动画） | 移动端稳定线，2.13 按历史状态启用返回回调，首屏交系统播放 Android 16 预测性返回动画 | **实验性**（不在稳定承诺） | 介于两者之间；**预测性返回已对齐（0.11.5）** | 已关闭（0.11.5） |
 | 多窗口 | Android 多 Activity；**iOS UIScene（iPad 可开第二 scene）** | 无移动多窗口 | 无 | **领先** | — |
 | 系统能力 | share / haptics / picker / geolocation / biometrics（含设备密码回退）/ notification / clipboard / deeplink / sysinfo；**barcode（0.11.0a）/ nfc（0.11.0b）/ push（0.11.1）已落地** | 官方插件集另有 upload / stronghold 等；biometric 设备凭据 Zilt v0.10.9 已对齐 | 依赖 Go 包，移动面薄 | **基本对齐**（条码 / NFC / 推送已关闭；stronghold / upload 由加密 `store` 与 `http`（含上传进度）部分覆盖） | 已关闭（0.11.0a/b / 0.11.1） |
-| 数据与实时（SQL / WebSocket） | 移动端 SQL 已落地（0.12.0）；`.websocket` 未登记（`must_not_have` 保留，待 0.12.1）；`http` 五端可用 | `sql`（SQLite/MySQL/PostgreSQL）与 `websocket` 插件五端可用 | 实验性，靠 Go 包 | **部分对齐（SQL 已补；WebSocket 待 0.12.1）** | 0.12.0（已落地）/ 0.12.1 |
+| 数据与实时（SQL / WebSocket） | 移动端 SQL（0.12.0）与 WebSocket（0.12.1：iOS NSURLSessionWebSocketTask / Android OkHttp，回环 echo CI 验证）均已落地；`http` 五端可用 | `sql`（SQLite/MySQL/PostgreSQL）与 `websocket` 插件五端可用 | 实验性，靠 Go 包 | **基本对齐（移动端 SQL / WS 已补；SQL 引擎广度待 0.12.5）** | 0.12.0 / 0.12.1（已落地）/ 0.12.5 |
 | 消息对话框 | `dialog` 不桥接（同步模态与异步 picker 会死锁）；仅 `mobile.pick` / `save` / `pickFolder` 覆盖文件类，无 message / confirm 对话框 | `dialog` 插件五端支持文件 + message / ask / confirm | 实验性 | **落后（小，Zilt 有意边界）** | 0.12.2（异步面） |
 | 原生插件窗口上下文 | 全局注册表，命令同步返回 JSON；未把调用方 `UIViewController` / `Activity` 传给插件（`platform/ios/native_plugins.zig` C ABI 只有 command/args/request_id） | 2.13 `run_mobile_plugin_with_webview`：按调用 webview 传 controller/activity，支持上下文 UI | — | **落后（小）** | 0.12.3 |
 | 远程推送 | `window.zilt.mobile.push.register({foreground})`：APNs / FCM token + 权限状态 + 前台展示策略（0.11.1；真机待验证） | 需第三方/自接 APNs-FCM（亦无官方推送插件） | 同左 | **领先（可选）**：两家均无官方内置推送 | 已落地（0.11.1） |
