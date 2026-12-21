@@ -146,6 +146,18 @@ pub export fn Java_zilt_mobile_Bridge_nativeOnPushResult(
     zilt.mobile_android.onPushResult(text);
 }
 
+/// v0.12.1：WebSocket 事件（OkHttp 回调线程 → Zig → `wsEvent` 事件）
+pub export fn Java_zilt_mobile_Bridge_nativeOnWsEvent(
+    env: ?*jni.Env,
+    _: ?*anyopaque,
+    json: jni.jstring,
+) callconv(.c) void {
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onWsEvent(text);
+}
+
 /// v0.11.1：收到推送消息（FirebaseMessagingService → Zig → `pushNotification` 事件）
 pub export fn Java_zilt_mobile_Bridge_nativeOnPushMessage(
     env: ?*jni.Env,

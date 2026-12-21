@@ -182,6 +182,10 @@ jobs:
             sleep 1
             curl -sf http://127.0.0.1:8099/ping.txt > /dev/null || (echo "::error::宿主 http probe server 没起来"; cat http-probe.log || true; exit 1)
             adb reverse tcp:8099 tcp:8099
+            nohup python3 scripts/ws_echo.py 8765 > ws-echo.log 2>&1 &
+            sleep 1
+            grep -q "ws echo listening" ws-echo.log || (cat ws-echo.log; exit 1)
+            adb reverse tcp:8765 tcp:8765
             adb logcat -c
             adb shell am start -n app.ziltdemo/zilt.mobile.MainActivity --es ziltHttpProbeUrl "http://localhost:8099/ping.txt"
             sleep 20
@@ -189,6 +193,7 @@ jobs:
             adb exec-out screencap -p > android-shot.png || true
             tail -120 android-run.log
             pkill -f "[h]ttp.server 8099" 2>/dev/null || true
+            pkill -f "[w]s_echo.py 8765" 2>/dev/null || true
 
             # 深链（应用已在前台，走 onNewIntent）
             adb shell am start -a android.intent.action.VIEW -d "zilt://app/cold?from=ci" || true
@@ -220,6 +225,8 @@ jobs:
             grep -qF "[android] push api=true" android-run.log
             # v0.12.0：移动端 SQL（SQLiteDatabase）
             grep -qF "[android] sql ok=true" android-run.log
+            # v0.12.1：移动端 WebSocket（OkHttp WebSocket + 本地 echo 服务）
+            grep -qF "[android] ws ok=true" android-run.log
             grep -qF "[android] winListOk=true" android-run.log
             grep -qF "[android] starting window=2" android-run.log
             grep -qF "[android] win2Ok=true" android-run.log

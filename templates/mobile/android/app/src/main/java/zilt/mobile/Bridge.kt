@@ -21,7 +21,10 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okio.Buffer
+import okio.ByteString
 import okio.BufferedSink
 import okio.ForwardingSink
 import okio.buffer
@@ -129,6 +132,10 @@ object Bridge {
 
     @JvmStatic
     external fun nativeOnHttpProgress(json: String)
+
+    // v0.12.1：WebSocket 事件（OkHttp 回调线程 → Zig → wsEvent）
+    @JvmStatic
+    external fun nativeOnWsEvent(json: String)
 
     // ---- Zig 调用的 helper（全部经 main 线程）----
     @JvmStatic
@@ -483,6 +490,99 @@ object Bridge {
             }
         })
         return "ok"
+    }
+
+    // ---- v0.12.1：WebSocket（OkHttp WebSocket；Zig 侧做 ACL / 明文预检 / 事件映射）----
+    // 系统信任链与 TLS 由 OkHttp/Android 平台负责；`insecure_tls` 在 Zig 侧直接拒绝。
+    private val baseWs: OkHttpClient by lazy { OkHttpClient.Builder().build() }
+    private val wsClients = LinkedHashMap<Long, WebSocket>()
+    private val wsLock = Any()
+
+    private fun wsEmit(id: Long, kind: String, data: String, binary: Boolean, code: Int, err: String) {
+        nativeOnWsEvent(
+            JSONObject()
+                .put("id", id)
+                .put("kind", kind)
+                .put("data", data)
+                .put("binary", binary)
+                .put("code", code)
+                .put("err", err)
+                .toString(),
+        )
+    }
+
+    /** Zig → Kotlin：建立 WebSocket 连接（异步 open/message/close/error 走 nativeOnWsEvent）。
+     *  返回 "ok" 或 "E:<原因>"。 */
+    @JvmStatic
+    fun wsConnect(json: String): String {
+        return try {
+            val req = JSONObject(json)
+            val id = req.optLong("id", 0L)
+            val url = req.optString("url", "")
+            if (url.isEmpty()) return "E:InvalidUrl"
+            val builder = Request.Builder().url(url)
+            val headers = req.optString("headers", "")
+            for (line in headers.split("\n")) {
+                val colon = line.indexOf(':')
+                if (colon <= 0) continue
+                val name = line.substring(0, colon).trim()
+                val value = line.substring(colon + 1).trim()
+                if (name.isNotEmpty()) builder.header(name, value)
+            }
+            val ws = baseWs.newWebSocket(
+                builder.build(),
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        wsEmit(id, "open", "", false, 0, "")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        wsEmit(id, "message", text, false, 0, "")
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        wsEmit(
+                            id, "message",
+                            Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP), true, 0, "",
+                        )
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        // 对端发起关闭：回 close 帧，onClosed 统一发 close 事件
+                        webSocket.close(code, reason)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        synchronized(wsLock) { wsClients.remove(id) }
+                        wsEmit(id, "close", reason, false, code, "")
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        synchronized(wsLock) { wsClients.remove(id) }
+                        wsEmit(
+                            id, "error", "", false, 0,
+                            t.javaClass.simpleName + ": " + (t.message ?: ""),
+                        )
+                    }
+                },
+            )
+            synchronized(wsLock) { wsClients[id] = ws }
+            "ok"
+        } catch (e: Throwable) {
+            "E:" + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    @JvmStatic
+    fun wsSend(id: Long, text: String): String {
+        val ws = synchronized(wsLock) { wsClients[id] } ?: return "E:NotFound"
+        return if (ws.send(text)) "ok" else "E:SendFailed"
+    }
+
+    @JvmStatic
+    fun wsClose(id: Long, code: Int, reason: String): String {
+        val ws = synchronized(wsLock) { wsClients[id] } ?: return "E:NotFound"
+        return if (ws.close(code, reason)) "ok" else "E:CloseFailed"
     }
 
     /** 上传进度：包一层计数 Sink，~10Hz 节流回调 nativeOnHttpProgress

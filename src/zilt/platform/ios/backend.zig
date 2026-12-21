@@ -37,6 +37,7 @@ const keychain = @import("keychain.zig");
 const native_plugins = @import("native_plugins.zig");
 const window_table = @import("../../window_table.zig");
 const sqlite = @import("../../sqlite_ffi.zig");
+const ws_bridge = @import("ws_bridge.zig");
 
 pub const platform_name = "ios";
 
@@ -227,6 +228,41 @@ const probe_js =
     \\      && Array.isArray(q2) && q2.length === 1 && q2[0].note === "ok";
     \\    await window.zilt.sql.execute(sdb, "DROP TABLE zilt_smoke");
     \\  } catch (e) { sqlErr = String(e); }
+    \\  // v0.12.1：移动端 WebSocket（本地 echo 服务：scripts/ws_echo.py :8765；open 事件可能
+    \\  // 早于 JS 订阅，故 open 缺失时 600ms 后直接尝试发送，以 echo 为准）
+    \\  let wsOk = false, wsErr = null;
+    \\  try {
+    \\    const wsId = await window.zilt.ws.connect("ws://localhost:8765/echo");
+    \\    const wsEvents = [];
+    \\    const wsOff = window.zilt.ws.on(wsId, (p) => wsEvents.push(p));
+    \\    let sent = false;
+    \\    await new Promise((resolve, reject) => {
+    \\      const t0 = Date.now();
+    \\      const tick = () => {
+    \\        if (!sent && (wsEvents.some((e) => e.kind === "open") || Date.now() - t0 > 600)) {
+    \\          sent = true;
+    \\          window.zilt.ws.send(wsId, "ws-smoke-ios").catch(() => { sent = false; });
+    \\        }
+    \\        if (sent && wsEvents.some((e) => e.kind === "message" && e.data === "ws-smoke-ios")) return resolve();
+    \\        if (wsEvents.some((e) => e.kind === "error")) return reject(new Error("ws error: " + JSON.stringify(wsEvents)));
+    \\        if (Date.now() - t0 > 8000) return reject(new Error("ws timeout: " + JSON.stringify(wsEvents.map((e) => e.kind))));
+    \\        setTimeout(tick, 100);
+    \\      };
+    \\      tick();
+    \\    });
+    \\    await window.zilt.ws.close(wsId, 1000, "done");
+    \\    await new Promise((resolve) => {
+    \\      const t0 = Date.now();
+    \\      const tick = () => {
+    \\        if (wsEvents.some((e) => e.kind === "close") || Date.now() - t0 > 3000) resolve();
+    \\        else setTimeout(tick, 100);
+    \\      };
+    \\      tick();
+    \\    });
+    \\    wsOff();
+    \\    wsOk = wsEvents.some((e) => e.kind === "message" && e.data === "ws-smoke-ios")
+    \\      && wsEvents.some((e) => e.kind === "close");
+    \\  } catch (e) { wsErr = String(e); }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -257,6 +293,7 @@ const probe_js =
     \\             nfcApiOk: nfcApiOk,
     \\             pushApiOk: pushApiOk,
     \\             sqlOk: sqlOk, sqlErr: sqlErr,
+    \\             wsOk: wsOk, wsErr: wsErr,
     \\             pickerApiOk: pickerApiOk}});
     \\})();
 ;
@@ -370,10 +407,13 @@ fn Backend(comptime config: Config) type {
         http_delegate: ?Id = null,
         http_ctxs: std.ArrayListUnmanaged(HttpCtx) = .empty,
         next_http_id_seq: i64 = 1,
+        /// v0.12.1：WebSocket 连接 id 序列（链接表在 ws_bridge；事件经 wsEmit → wsEvent）
+        next_ws_id_seq: i64 = 1,
 
         fn main() !void {
             inst = .{ .alloc = std.heap.page_allocator };
             inst.acl = acl_store.Grants.init(inst.alloc, aclIo(), null);
+            ws_bridge.install(&wsEmit);
             registerClasses();
             initStorage();
             ilog("[ios] starting (app_id={s}, assets={d})", .{ config.app_id, config.assets.len });
@@ -1610,6 +1650,10 @@ fn Backend(comptime config: Config) type {
                         ilog("[ios] sql ok={s} err={s}", .{
                             jsonField(ev.payload_json, "sqlOk"),
                             jsonField(ev.payload_json, "sqlErr"),
+                        });
+                        ilog("[ios] ws ok={s} err={s}", .{
+                            jsonField(ev.payload_json, "wsOk"),
+                            jsonField(ev.payload_json, "wsErr"),
                         });
                         ilog("[ios] sysinfo {s} {s}", .{
                             jsonField(ev.payload_json, "osName"),
@@ -3144,6 +3188,8 @@ fn Backend(comptime config: Config) type {
                 .sql => |op| return runSqlOp(op, alloc),
                 // v0.10.5：HTTP（NSURLSession + delegate → httpResponse/httpChunk 事件）
                 .http => |op| return runHttpOp(op, alloc, window_id),
+                // v0.12.1：WebSocket（NSURLSessionWebSocketTask → wsEvent 事件）
+                .ws => |op| return runWsOp(op, alloc, window_id),
                 else => return error.SystemNotAvailable,
             }
         }
@@ -3178,6 +3224,52 @@ fn Backend(comptime config: Config) type {
                 return error.SqliteFailed;
             };
             return .{ .json = out };
+        }
+
+        // ------------------------------------------------------------------
+        // v0.12.1：WebSocket（Swift `ZiltWebSocketHub` → NSURLSessionWebSocketTask）
+        //
+        // 语义与桌面一致：
+        //   * `insecure_tls` 不支持 → `InsecureTlsUnsupported`（系统信任链）；
+        //   * ACL 复用 `http` scope（`aclAllowed("http", url)`，与桌面 ws 同策略）；
+        //   * open / message / close / error 全走 `wsEvent`（id/kind/data/binary/code/err），
+        //     事件只回发起窗口（ws_bridge 的 id→窗口映射）；
+        //   * 失败/关闭后映射释放；文本消息为 UTF-8，二进制消息 data 为 base64 + binary:true。
+        // ------------------------------------------------------------------
+
+        fn wsEmit(win: u32, payload: []const u8) void {
+            emitEventTo(win, "wsEvent", payload);
+        }
+
+        fn runWsOp(op: system_api.WsOp, alloc: std.mem.Allocator, window_id: u32) !system_api.Result {
+            switch (op) {
+                .connect => |req| {
+                    if (!aclAllowed("http", req.url)) {
+                        ilog("[ws] denied: {s}", .{req.url});
+                        return error.PermissionDenied;
+                    }
+                    if (req.insecure_tls) return error.InsecureTlsUnsupported;
+                    const id = if (req.id != 0) req.id else blk: {
+                        const v = inst.next_ws_id_seq;
+                        inst.next_ws_id_seq += 1;
+                        break :blk v;
+                    };
+                    if (!ws_bridge.connect(id, window_id, req.url, req.headers)) {
+                        ilog("[ws] connect failed id={d} url={s}", .{ id, req.url });
+                        return error.WsUnavailable;
+                    }
+                    ilog("[ios] [ws] connect id={d} {s}", .{ id, req.url });
+                    return .{ .json = try std.fmt.allocPrint(alloc, "{{\"id\":{d}}}", .{id}) };
+                },
+                .send => |req| {
+                    if (!ws_bridge.send(req.id, req.data)) return error.WsSendFailed;
+                    return .{ .ok = true };
+                },
+                .close => |req| {
+                    if (!ws_bridge.close(req.id, req.code, req.reason)) return error.WsNotFound;
+                    return .{ .ok = true };
+                },
+            }
         }
 
         // ------------------------------------------------------------------

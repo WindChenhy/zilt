@@ -21,6 +21,7 @@ const clipboard = @import("../../clipboard.zig");
 const notification = @import("../../notification.zig");
 const system_api = @import("../../system_api.zig");
 const sql_shared = @import("../../sql.zig");
+const mobile_ws = @import("../../mobile_ws.zig");
 const mobile_store = @import("../../mobile_store.zig");
 const store_mod = @import("../../store.zig");
 const security = @import("../../security.zig");
@@ -92,6 +93,8 @@ var g_back: ?*const fn () void = null;
 var g_http_response: ?*const fn (json: []const u8) void = null;
 var g_http_chunk: ?*const fn (json: []const u8) void = null;
 var g_http_progress: ?*const fn (json: []const u8) void = null;
+// v0.12.1：WebSocket 事件（OkHttp 回调线程 → Zig → wsEvent）
+var g_ws_event: ?*const fn (json: []const u8) void = null;
 
 pub fn run(comptime config: Config) !void {
     const B = Backend(config);
@@ -203,6 +206,10 @@ pub fn onHttpProgress(json: []const u8) void {
     if (g_http_progress) |f| f(json);
 }
 
+pub fn onWsEvent(json: []const u8) void {
+    if (g_ws_event) |f| f(json);
+}
+
 // ---------------------------------------------------------------------------
 // Backend
 // ---------------------------------------------------------------------------
@@ -250,6 +257,9 @@ fn Backend(comptime config: Config) type {
         /// v0.11.0：扫码 / NFC 的发起窗口（结果只回这一个窗口）
         barcode_win: u32 = 1,
         nfc_win: u32 = 1,
+        /// v0.12.1：WebSocket 连接 id → 发起窗口 + id 序列
+        ws_links: mobile_ws.Links = .{},
+        next_ws_id_seq: i64 = 1,
 
         fn install() void {
             inst = .{ .alloc = std.heap.page_allocator };
@@ -278,6 +288,7 @@ fn Backend(comptime config: Config) type {
             g_http_response = &httpResponseImpl;
             g_http_chunk = &httpChunkImpl;
             g_http_progress = &httpProgressImpl;
+            g_ws_event = &wsEventImpl;
         }
 
         // ------------------------------------------------------------------
@@ -866,6 +877,9 @@ fn Backend(comptime config: Config) type {
             alog("[android] push api={s}", .{jsonField(payload, "pushApiOk")});
             alog("[android] sql ok={s} err={s}", .{
                 jsonField(payload, "sqlOk"), jsonField(payload, "sqlErr"),
+            });
+            alog("[android] ws ok={s} err={s}", .{
+                jsonField(payload, "wsOk"), jsonField(payload, "wsErr"),
             });
             alog("[android] nativeOk={s} nativeList={s}", .{
                 jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
@@ -1457,7 +1471,7 @@ fn Backend(comptime config: Config) type {
             alog("[android] notification requested title={s}", .{options.title});
         }
 
-        fn systemEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
+        fn systemEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
             switch (req) {
                 .info => |kind| {
                     const name = switch (kind) {
@@ -1480,7 +1494,124 @@ fn Backend(comptime config: Config) type {
                 .sql => |op| return runSqlOp(op, alloc),
                 // v0.10.5：HTTP（JNI → Kotlin OkHttp 异步；结果回传 httpResponse/httpChunk）
                 .http => |op| return runHttpOp(op, alloc),
+                // v0.12.1：WebSocket（JNI → Kotlin OkHttp WebSocket → wsEvent）
+                .ws => |op| return runWsOp(op, alloc, window_id),
                 else => return error.SystemNotAvailable,
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // v0.12.1：WebSocket（JNI + Kotlin OkHttp WebSocket）
+        //
+        // 与桌面 ws 语义对齐：
+        //   * ACL 复用 http scope（aclAllowed("http", url)）；`insecure_tls` 不支持；
+        //   * 明文 ws:// 走 NetworkSecurityPolicy 预检（与 HTTP 同策略）；
+        //   * open/message/close/error 全走 `wsEvent`（id/kind/data/binary/code/err），
+        //     事件只回发起窗口；close/error 后释放 id→窗口映射；
+        //   * 二进制消息 data 为 base64 + binary:true（与 Linux/macOS 对齐）。
+        // ------------------------------------------------------------------
+
+        const AndroidWsMsg = struct {
+            id: i64 = 0,
+            kind: []const u8 = "",
+            data: []const u8 = "",
+            binary: bool = false,
+            code: u16 = 0,
+            err: []const u8 = "",
+        };
+
+        fn wsEventImpl(json: []const u8) void {
+            const parsed = std.json.parseFromSlice(AndroidWsMsg, inst.alloc, json, .{ .ignore_unknown_fields = true }) catch return;
+            defer parsed.deinit();
+            const m = parsed.value;
+            if (m.kind.len == 0) return;
+            const win = inst.ws_links.windowOf(m.id) orelse 1;
+            const payload = mobile_ws.eventPayload(inst.alloc, m.id, m.kind, m.data, m.binary, m.code, m.err) catch return;
+            defer inst.alloc.free(payload);
+            if (std.mem.eql(u8, m.kind, "close") or std.mem.eql(u8, m.kind, "error")) inst.ws_links.remove(m.id);
+            emitEventTo(win, "wsEvent", payload);
+            alog("[android] [ws] event kind={s} id={d} win={d}", .{ m.kind, m.id, win });
+        }
+
+        fn runWsOp(op: system_api.WsOp, alloc: std.mem.Allocator, window_id: u32) !system_api.Result {
+            switch (op) {
+                .connect => |req| {
+                    if (!aclAllowed("http", req.url)) {
+                        alog("[ws] denied: {s}", .{req.url});
+                        return error.PermissionDenied;
+                    }
+                    if (req.insecure_tls) return error.InsecureTlsUnsupported;
+                    if (http_shared.isCleartext(req.url)) {
+                        const host = http_shared.hostOf(req.url) orelse return error.InvalidUrl;
+                        if (!cleartextPermitted(host)) {
+                            alog("[ws] cleartext denied by platform: {s}", .{host});
+                            return error.CleartextNotAllowed;
+                        }
+                    }
+                    const id = if (req.id != 0) req.id else blk: {
+                        const v = inst.next_ws_id_seq;
+                        inst.next_ws_id_seq += 1;
+                        break :blk v;
+                    };
+                    var g = jni.acquire() orelse return error.MobileNotAvailable;
+                    defer g.deinit();
+                    const uj = try jsonStr(alloc, req.url);
+                    defer alloc.free(uj);
+                    const hj = try jsonStr(alloc, req.headers);
+                    defer alloc.free(hj);
+                    const json = try std.fmt.allocPrint(alloc, "{{\"id\":{d},\"url\":{s},\"headers\":{s}}}", .{ id, uj, hj });
+                    defer alloc.free(json);
+                    const js = jni.newString(g.env, json) orelse return error.WsUnavailable;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, js);
+                    inst.ws_links.add(id, window_id);
+                    errdefer inst.ws_links.remove(id);
+                    var args = [_]jni.jvalue{.{ .l = js }};
+                    const out = jni.callStaticObject(g.env, "wsConnect", "(Ljava/lang/String;)Ljava/lang/String;", &args) orelse
+                        return error.WsUnavailable;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+                    const status = jni.stringToUtf8(g.env, alloc, out) orelse return error.WsUnavailable;
+                    defer alloc.free(status);
+                    if (!std.mem.eql(u8, status, "ok")) {
+                        alog("[ws] connect failed: {s} url={s}", .{ status, req.url });
+                        return if (std.mem.eql(u8, status, "E:InvalidUrl")) error.InvalidUrl else error.WsUnavailable;
+                    }
+                    alog("[android] [ws] connect id={d} {s}", .{ id, req.url });
+                    return .{ .json = try std.fmt.allocPrint(alloc, "{{\"id\":{d}}}", .{id}) };
+                },
+                .send => |req| {
+                    var g = jni.acquire() orelse return error.MobileNotAvailable;
+                    defer g.deinit();
+                    const ds = jni.newString(g.env, req.data) orelse return error.WsSendFailed;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, ds);
+                    var args = [_]jni.jvalue{ .{ .j = req.id }, .{ .l = ds } };
+                    const out = jni.callStaticObject(g.env, "wsSend", "(JLjava/lang/String;)Ljava/lang/String;", &args) orelse
+                        return error.WsSendFailed;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+                    const status = jni.stringToUtf8(g.env, alloc, out) orelse return error.WsSendFailed;
+                    defer alloc.free(status);
+                    if (std.mem.eql(u8, status, "ok")) return .{ .ok = true };
+                    if (std.mem.eql(u8, status, "E:NotFound")) return error.WsNotFound;
+                    return error.WsSendFailed;
+                },
+                .close => |req| {
+                    var g = jni.acquire() orelse return error.MobileNotAvailable;
+                    defer g.deinit();
+                    const rs = jni.newString(g.env, req.reason) orelse return error.WsCloseFailed;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rs);
+                    var args = [_]jni.jvalue{
+                        .{ .j = req.id },
+                        .{ .i = @intCast(req.code) },
+                        .{ .l = rs },
+                    };
+                    const out = jni.callStaticObject(g.env, "wsClose", "(JILjava/lang/String;)Ljava/lang/String;", &args) orelse
+                        return error.WsCloseFailed;
+                    defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+                    const status = jni.stringToUtf8(g.env, alloc, out) orelse return error.WsCloseFailed;
+                    defer alloc.free(status);
+                    if (std.mem.eql(u8, status, "ok")) return .{ .ok = true };
+                    if (std.mem.eql(u8, status, "E:NotFound")) return error.WsNotFound;
+                    return error.WsCloseFailed;
+                },
             }
         }
 
@@ -2100,6 +2231,41 @@ const probe_js =
     \\      && Array.isArray(q2) && q2.length === 1 && q2[0].note === "ok";
     \\    await window.zilt.sql.execute(sdb, "DROP TABLE zilt_smoke");
     \\  } catch (e) { sqlErr = String(e); }
+    \\  // v0.12.1：移动端 WebSocket（本地 echo 服务：scripts/ws_echo.py :8765；open 事件可能
+    \\  // 早于 JS 订阅，故 open 缺失时 600ms 后直接尝试发送，以 echo 为准）
+    \\  let wsOk = false, wsErr = null;
+    \\  try {
+    \\    const wsId = await window.zilt.ws.connect("ws://localhost:8765/echo");
+    \\    const wsEvents = [];
+    \\    const wsOff = window.zilt.ws.on(wsId, (p) => wsEvents.push(p));
+    \\    let sent = false;
+    \\    await new Promise((resolve, reject) => {
+    \\      const t0 = Date.now();
+    \\      const tick = () => {
+    \\        if (!sent && (wsEvents.some((e) => e.kind === "open") || Date.now() - t0 > 600)) {
+    \\          sent = true;
+    \\          window.zilt.ws.send(wsId, "ws-smoke-android").catch(() => { sent = false; });
+    \\        }
+    \\        if (sent && wsEvents.some((e) => e.kind === "message" && e.data === "ws-smoke-android")) return resolve();
+    \\        if (wsEvents.some((e) => e.kind === "error")) return reject(new Error("ws error: " + JSON.stringify(wsEvents)));
+    \\        if (Date.now() - t0 > 8000) return reject(new Error("ws timeout: " + JSON.stringify(wsEvents.map((e) => e.kind))));
+    \\        setTimeout(tick, 100);
+    \\      };
+    \\      tick();
+    \\    });
+    \\    await window.zilt.ws.close(wsId, 1000, "done");
+    \\    await new Promise((resolve) => {
+    \\      const t0 = Date.now();
+    \\      const tick = () => {
+    \\        if (wsEvents.some((e) => e.kind === "close") || Date.now() - t0 > 3000) resolve();
+    \\        else setTimeout(tick, 100);
+    \\      };
+    \\      tick();
+    \\    });
+    \\    wsOff();
+    \\    wsOk = wsEvents.some((e) => e.kind === "message" && e.data === "ws-smoke-android")
+    \\      && wsEvents.some((e) => e.kind === "close");
+    \\  } catch (e) { wsErr = String(e); }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -2123,6 +2289,7 @@ const probe_js =
     \\             pluginCount: pluginCount, pluginNames: pluginNames,
     \\             barcodeApiOk: barcodeApiOk, nfcApiOk: nfcApiOk, pushApiOk: pushApiOk,
     \\             sqlOk: sqlOk, sqlErr: sqlErr,
+    \\             wsOk: wsOk, wsErr: wsErr,
     \\             pluginInvoke: pluginInvoke, pluginErr: pluginErr,
     \\             pluginCatErr: pluginCatErr, pluginCatLen: pluginCatLen}});
     \\})();

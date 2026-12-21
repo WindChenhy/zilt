@@ -78,6 +78,10 @@ else
 
 /// v0.10.7：iOS 原生插件 C 注册表（仅 iOS 入口使用）
 pub const mobile_ios_native_plugins = @import("platform/ios/native_plugins.zig");
+/// v0.12.1：iOS WebSocket Zig ↔ Swift 桥（仅 iOS 入口使用）
+pub const mobile_ios_ws_bridge = if (builtin.os.tag == .ios) @import("platform/ios/ws_bridge.zig") else struct {};
+/// v0.12.1：移动端 WebSocket 共享纯逻辑（事件载荷 / id→窗口映射）
+pub const mobile_ws = @import("mobile_ws.zig");
 
 /// 运行应用（入口）。config 为编译期值（commands 等类型字段要求）。
 /// 平台选择与契约校验在 `platform/mod.zig`，本函数只做转发。
@@ -87,6 +91,7 @@ pub fn run(comptime config: Config) !void {
 
 test {
     _ = @import("window_table.zig");
+    _ = @import("mobile_ws.zig");
     _ = @import("version.zig");
     _ = @import("protocol.zig");
     _ = @import("inflate.zig");

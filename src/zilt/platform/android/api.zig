@@ -39,3 +39,5 @@ pub const onBack = backend.onBack;
 pub const onHttpResponse = backend.onHttpResponse;
 pub const onHttpChunk = backend.onHttpChunk;
 pub const onHttpProgress = backend.onHttpProgress;
+// v0.12.1：WebSocket 事件（Kotlin OkHttp WebSocket 回调线程）
+pub const onWsEvent = backend.onWsEvent;

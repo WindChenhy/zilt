@@ -40,6 +40,27 @@ pub export fn zilt_native_plugin_resolve(
     native_plugins.resolve(std.mem.span(request_id), ok != 0, std.mem.span(result_json));
 }
 
+/// v0.12.1：Swift `ZiltWebSocketHub` → Zig 的 wsEvent 上行。
+/// `kind` = open / message / close / error；`data` 文本或 base64；`code` 关闭码；`err` 错误文本。
+pub export fn zilt_ios_ws_event(
+    id: i64,
+    kind: [*:0]const u8,
+    data: ?[*:0]const u8,
+    binary: c_int,
+    code: c_int,
+    err: ?[*:0]const u8,
+) callconv(.c) void {
+    const c: u16 = if (code > 0 and code <= 65535) @intCast(code) else 0;
+    zilt.mobile_ios_ws_bridge.emit(
+        id,
+        std.mem.span(kind),
+        if (data) |p| std.mem.span(p) else "",
+        binary != 0,
+        c,
+        if (err) |p| std.mem.span(p) else "",
+    );
+}
+
 /// C ABI 入口：Swift/ObjC launcher 直接调用。
 pub export fn zilt_ios_start() callconv(.c) void {
     zilt.run(comptime mobileConfig()) catch |err| {

@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （77 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 27 / Android 27）。
+> （77 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 28 / Android 28）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -163,7 +163,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | `sql` SQLite | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `store` KV 存储 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `http` HTTP | ✅ | ✅ | ✅ | ✅ | ✅ |
-| `websocket` WebSocket | ✅ | ✅ | ✅ | — | — |
+| `websocket` WebSocket | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 `store` 的加密形态：Windows DPAPI（`dpapi:` 前缀）/ Linux libsecret（`secret:`）/ macOS Keychain /
 iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同语义）。
@@ -246,6 +246,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.native_plugins`（移动端） | 原生插件与应用同进程、同权限，**无沙箱**；插件必须在原生侧注册，命令同步返回 JSON；与 JS 插件宿主（`mobile_plugins`）是两套注册表 | iOS C ABI `zilt_native_plugin_register/resolve`；Android `Bridge.registerNativePlugin` |
 | `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick` / `mobile.save` / `mobile.pickFolder`（见 §6.5） |
 | `.sql`（移动端） | v0.12.0：iOS 系统 SQLite（`-lsqlite3` 静态链接）/ Android `SQLiteDatabase`（JNI）；`query` → 行集 JSON、`execute` → `{changes,last_id}`、`migrate` 事务化并写 `PRAGMA user_version`，与桌面同一契约；数据库路径由前端传入，仅应用沙盒可写路径可用（越界由 OS 拒绝 → `SqliteFailed`）；与桌面一致不额外做 SQL 能力级 ACL | — |
+| `.websocket`（移动端） | v0.12.1：iOS `NSURLSessionWebSocketTask`（模板 Swift `ZiltWebSocketHub`）/ Android OkHttp WebSocket（JNI）；`window.zilt.ws.connect/send/close` + `wsEvent`（`id/kind/data/binary/code/err`）：文本 UTF-8、二进制 base64+binary:true、close/error 收尾释放映射；ACL 复用 `http` scope；`insecure_tls` 不支持；明文 `ws://` 在 Android 走 `NetworkSecurityPolicy` 预检（不支持明文 → `CleartextNotAllowed`），iOS 由 ATS（`NSAllowsLocalNetworking`）管理；系统信任链 | — |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |
 | `.window`（移动端） | v0.10.10 起：Android 多 Activity（`create`/`close`/`list` 全通）；iOS 已切 UIScene，`create` 经 `UISceneSessionActivationRequest` 激活新 scene，**iPad 可用、iPhone 返回 `{id:null}`**（系统单 scene）；场景激活走模板自带的 Swift 薄封装（公开 API `UISceneSessionActivationRequest(role:userActivity:options:)`，v0.10.11）；仅在未编入 Swift 的构建里回落到私有桥接 `_initWithSession:role:` | Android 第二窗口为独立 Activity/WebView；iOS 为独立 UIWindowScene |
@@ -783,6 +784,7 @@ bash scripts/macos/bundle-mas.sh
 | 受限 fs（app 私有目录） | ✅ | ✅ | 见 §6.5 |
 | HTTP | ✅ NSURLSession | ✅ OkHttp | 见 §6.6 |
 | SQL（SQLite） | ✅ 系统 SQLite（`-lsqlite3`） | ✅ `SQLiteDatabase` | `window.zilt.sql`；见 §6.4 |
+| WebSocket | ✅ `NSURLSessionWebSocketTask`（Swift 桥） | ✅ OkHttp WebSocket | `window.zilt.ws.*` / `wsEvent`；见 §6.4 |
 | 条码 / 二维码 | ✅ AVCaptureMetadataOutput | ✅ CameraX + ML Kit（bundled） | `mobile.barcode.scan()`；模拟器/无相机返回 `BarcodeUnavailable` |
 | NFC NDEF 读 / 写 | ✅ CoreNFC `NFCNDEFReaderSession` | ✅ `NfcAdapter` reader mode | `mobile.nfc.read()/write()`；无硬件返回 `NfcUnavailable`；iOS 需 NFC entitlement |
 | 多窗口 | ✅ UIScene（iPad 可开第二 scene；iPhone 单 scene，`create` 返回 `{id:null}`） | ✅ 多 Activity | 边界与私有桥接风险见 §2.8 / §9 |
@@ -946,6 +948,23 @@ await window.zilt.sql.migrate(db, 1, ["ALTER TABLE notes ADD COLUMN pinned INTEG
 - 两端与桌面共用 `window.zilt.sql` 契约（`src/zilt/sql.zig` + 平台驱动）；`params` 支持原生值或 `{kind}` 标记形态。
 - iOS 走系统 SQLite（模板 `-lsqlite3`）；Android 走 `android.database.sqlite.SQLiteDatabase`（参数按类型绑定；错误统一映射 `SqliteFailed`）。
 - 路径由调用方传入；仅应用沙盒可写路径可用（越界由 OS 拒绝）。
+
+**WebSocket（v0.12.1）**：
+
+```js
+const id = await window.zilt.ws.connect("wss://example.com/socket", { headers: { Authorization: "Bearer …" } });
+const off = window.zilt.ws.on(id, (ev) => {
+  // ev.kind: open | message | close | error
+  // ev.data: 文本或二进制（base64，ev.binary === true）；ev.code 关闭码；ev.err 错误名
+});
+await window.zilt.ws.send(id, "ping");
+await window.zilt.ws.close(id, 1000, "bye");
+off();
+```
+
+- 两端与桌面共用 `wsEvent` 契约（`id/kind/data/binary/code/err`）；事件只回发起窗口。
+- iOS 走 `NSURLSessionWebSocketTask`（Swift `ZiltWebSocketHub`）；Android 走 OkHttp WebSocket（JNI 回调）。
+- ACL 复用 `http` scope；`insecure_tls` 不支持（系统信任链）；Android 明文 `ws://` 按 `NetworkSecurityPolicy` 预检，iOS 由 ATS 管理。
 
 **事件（两端同名同载荷）**：
 
