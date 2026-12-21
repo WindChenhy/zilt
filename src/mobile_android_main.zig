@@ -158,6 +158,18 @@ pub export fn Java_zilt_mobile_Bridge_nativeOnWsEvent(
     zilt.mobile_android.onWsEvent(text);
 }
 
+/// v0.12.2：异步消息对话框结果（AlertDialog 回调 → Zig → `mobileDialog` 事件）
+pub export fn Java_zilt_mobile_Bridge_nativeOnDialogResult(
+    env: ?*jni.Env,
+    _: ?*anyopaque,
+    json: jni.jstring,
+) callconv(.c) void {
+    const alloc = std.heap.page_allocator;
+    const text = jni.stringToUtf8(env, alloc, json) orelse return;
+    defer alloc.free(text);
+    zilt.mobile_android.onDialogResult(text);
+}
+
 /// v0.11.1：收到推送消息（FirebaseMessagingService → Zig → `pushNotification` 事件）
 pub export fn Java_zilt_mobile_Bridge_nativeOnPushMessage(
     env: ?*jni.Env,

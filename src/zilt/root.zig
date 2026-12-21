@@ -92,6 +92,7 @@ pub fn run(comptime config: Config) !void {
 test {
     _ = @import("window_table.zig");
     _ = @import("mobile_ws.zig");
+    _ = @import("mobile_dialog.zig");
     _ = @import("version.zig");
     _ = @import("protocol.zig");
     _ = @import("inflate.zig");

@@ -244,7 +244,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.geolocation`（移动端） | 仅**前台单次**（`requestLocation`）；无后台/持续定位；权限拒绝返回 `PermissionDenied`，超时 15s；并发第二个返回 `LocationInProgress` | Android `requestPermission('location')`；iOS 首次调用弹系统授权 |
 | `.biometrics`（移动端） | v0.10.9：默认仅**生物特征**（iOS `deviceOwnerAuthenticationWithBiometrics`；Android `BIOMETRIC_WEAK`）；`authenticate(reason, {allowDeviceCredential:true})` 可回退到设备密码/图案；`available()` 同步返回 `{available,type,deviceCredential}`，`authenticate()` 异步；错误码透传（iOS LAError / Android BiometricPrompt code） | — |
 | `.native_plugins`（移动端） | 原生插件与应用同进程、同权限，**无沙箱**；插件必须在原生侧注册，命令同步返回 JSON；与 JS 插件宿主（`mobile_plugins`）是两套注册表 | iOS C ABI `zilt_native_plugin_register/resolve`；Android `Bridge.registerNativePlugin` |
-| `.dialog`（移动端） | **未登记、整体不可用**（`DialogNotAvailable`）：`dialog_fn` 是同步模态契约，picker 是异步，阻塞 UI 线程会死锁 | `mobile.pick` / `mobile.save` / `mobile.pickFolder`（见 §6.5） |
+| `.dialog`（移动端） | **不登记**：同步 `window.zilt.dialog.*` 仍不桥接（`DialogNotAvailable`；`dialog_fn` 是同步模态契约，阻塞 UI 线程会死锁）。v0.12.2 新增**异步消息对话框** `window.zilt.mobile.dialog.message / confirm / ask`（返回 Promise；iOS `UIAlertController` / Android `AlertDialog` 主线程派发；不改变桌面同步语义，见 §6.4） | `mobile.dialog.*`、`mobile.pick` / `mobile.save` / `mobile.pickFolder`（见 §6.4 / §6.5） |
 | `.sql`（移动端） | v0.12.0：iOS 系统 SQLite（`-lsqlite3` 静态链接）/ Android `SQLiteDatabase`（JNI）；`query` → 行集 JSON、`execute` → `{changes,last_id}`、`migrate` 事务化并写 `PRAGMA user_version`，与桌面同一契约；数据库路径由前端传入，仅应用沙盒可写路径可用（越界由 OS 拒绝 → `SqliteFailed`）；与桌面一致不额外做 SQL 能力级 ACL | — |
 | `.websocket`（移动端） | v0.12.1：iOS `NSURLSessionWebSocketTask`（模板 Swift `ZiltWebSocketHub`）/ Android OkHttp WebSocket（JNI）；`window.zilt.ws.connect/send/close` + `wsEvent`（`id/kind/data/binary/code/err`）：文本 UTF-8、二进制 base64+binary:true、close/error 收尾释放映射；ACL 复用 `http` scope；`insecure_tls` 不支持；明文 `ws://` 在 Android 走 `NetworkSecurityPolicy` 预检（不支持明文 → `CleartextNotAllowed`），iOS 由 ATS（`NSAllowsLocalNetworking`）管理；系统信任链 | — |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
@@ -255,7 +255,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.child_webview`（桌面） | v0.11.4：Windows / Linux 支持子 webview per-webview UA（Win Settings2 / Linux WebKitSettings）、浏览器加速键（Win Settings3；Linux 无对等 API 仅记录）、`reparent`（Win `SetParent` + 事件路由跟随 / Linux GtkOverlay 重挂）与子 webview 独立 CDP（仅 Windows，事件 `webviewsCdp` 与主 `webviewCdp` 隔离；Linux 返回 `NotSupported`）；macOS / iOS / Android 未实现子 webview（`SystemNotAvailable`，仅编译对齐；真机验证暂缓） | Windows / Linux 桌面 |
 | `.window.open` 策略（`.hook`） | v0.11.4：Windows（WebView2 `NewWindowRequested`）与 Linux（WebKitGTK `decide-policy`）支持四态 `webview.new_window` + hook：事件 `webview.new_window {url,policy,request_id,is_user_initiated}` → `window.zilt.webview.onNewWindow(handler)` → `newWindowDecision`（`allow` 为 `new_window` 别名；缺省/抛错/5s 超时 fail-closed `deny`）。hook 立即 `put_Handled(1)`/`ignore` 而不持 deferral（持有会让 `window.open` 同步等待导致 JS 线程死锁；`window.open` 返回 null，允许决策后由后端异步开窗）；macOS / iOS / Android 未接新窗口策略（默认阻止，仅编译对齐） | 静态 `deny`/`external`/`new_window`；真机/桌面宿主验证 |
 | `.store`（iOS 模拟器） | ad-hoc 签名下 Keychain 不可用（`SecItemAdd` 返回 `-34018`）→ 降级明文 | 真机验证 |
-| `.mobile` 动作集 | **两端不对称**：共享 `share`/`haptic`/`pick`/`save`/`pickFolder`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
+| `.mobile` 动作集 | **两端不对称**：共享 `share`/`haptic`/`pick`/`save`/`pickFolder` 与 v0.12.2 异步对话框 `mobile.dialog.message/confirm/ask`；Android 另有 `permissionStatus`/`requestPermission` | iOS 权限走系统弹窗 |
 | `.fs_watch`（macOS） | `renamed_old` / `renamed_new` 不产生（kqueue 不区分 rename 与 delete+create）；added/modified/removed 已实装 | — |
 | `.headless`（macOS） | 已实装；`.mcp` 经它复用，无独立登记 | — |
 
@@ -785,6 +785,7 @@ bash scripts/macos/bundle-mas.sh
 | HTTP | ✅ NSURLSession | ✅ OkHttp | 见 §6.6 |
 | SQL（SQLite） | ✅ 系统 SQLite（`-lsqlite3`） | ✅ `SQLiteDatabase` | `window.zilt.sql`；见 §6.4 |
 | WebSocket | ✅ `NSURLSessionWebSocketTask`（Swift 桥） | ✅ OkHttp WebSocket | `window.zilt.ws.*` / `wsEvent`；见 §6.4 |
+| 消息对话框（异步） | ✅ `UIAlertController` | ✅ `AlertDialog` | `mobile.dialog.message/confirm/ask` → `mobileDialog`；见 §6.4 |
 | 条码 / 二维码 | ✅ AVCaptureMetadataOutput | ✅ CameraX + ML Kit（bundled） | `mobile.barcode.scan()`；模拟器/无相机返回 `BarcodeUnavailable` |
 | NFC NDEF 读 / 写 | ✅ CoreNFC `NFCNDEFReaderSession` | ✅ `NfcAdapter` reader mode | `mobile.nfc.read()/write()`；无硬件返回 `NfcUnavailable`；iOS 需 NFC entitlement |
 | 多窗口 | ✅ UIScene（iPad 可开第二 scene；iPhone 单 scene，`create` 返回 `{id:null}`） | ✅ 多 Activity | 边界与私有桥接风险见 §2.8 / §9 |
@@ -792,7 +793,7 @@ bash scripts/macos/bundle-mas.sh
 | 桌面式进程外插件 / headless / MCP / server | ❌ | ❌ | 无子进程/Node；WASM 插件候选 v0.11+；移动端 JS 插件宿主见 §6.9 |
 | 应用内更新器 | ❌ | ❌ | 走商店更新 |
 | WebDriver 真机自动化 | ❌ | ❌ | XCUITest / UiAutomator 冒烟后续产品化 |
-| `dialog` | ❌ | ❌ | 不桥接（§6.5） |
+| `dialog`（同步）/ `mobile.dialog`（异步） | 同步 ❌ / 异步 ✅ | 同步 ❌ / 异步 ✅ | 不桥接同步 `dialog_fn`；异步消息/确认/输入走 `mobile.dialog.*`（§6.4 / §6.5） |
 
 ### 6.2 目录与构建
 
@@ -966,6 +967,38 @@ off();
 - iOS 走 `NSURLSessionWebSocketTask`（Swift `ZiltWebSocketHub`）；Android 走 OkHttp WebSocket（JNI 回调）。
 - ACL 复用 `http` scope；`insecure_tls` 不支持（系统信任链）；Android 明文 `ws://` 按 `NetworkSecurityPolicy` 预检，iOS 由 ATS 管理。
 
+**消息对话框（v0.12.2）**：
+
+```js
+const m = await window.zilt.mobile.dialog.message("已保存", { title: "提示", okText: "好" });
+// → { requestId, ok: true, action: "message", confirmed: true, cancelled: false, value: "", error: null }
+
+const c = await window.zilt.mobile.dialog.confirm("删除？", {
+  title: "确认", okText: "删除", cancelText: "取消", destructive: true,
+});
+// → { requestId, ok: true, action: "confirm", confirmed: true|false, cancelled: false|true, value: "", error: null }
+
+const a = await window.zilt.mobile.dialog.ask("名称", {
+  title: "输入", defaultValue: "未命名", placeholder: "名称", required: true, maxLength: 32, trim: true,
+});
+// → { requestId, ok: true, action: "ask", confirmed: true, cancelled: false, value: "…", error: null }
+```
+
+- **不桥接同步 `window.zilt.dialog.*`**（`dialog_fn` 阻塞 UI 线程等主 runloop 会死锁，仍返回 `DialogNotAvailable`）。
+- `mobile.dialog.*` 走异步 `requestId` → 原生主线程（iOS `UIAlertController` / Android `AlertDialog`）→
+  `mobileDialog` 事件（只回发起窗口）→ Promise resolve；结果统一形状
+  `{requestId, ok, action, confirmed, cancelled, value, error}`（`error` 成功为 `null`）。
+- 取消：`confirmed:false, cancelled:true, value:""`；失败：`ok:false, error:"<ErrName>"`，Promise 始终 resolve 不悬空。
+- `ask` 支持 `defaultValue` / `placeholder` / `required` / `maxLength`（UTF-16 码元计数，对齐 iOS `NSString.length`
+  与 Android `LengthFilter`）/ `trim`；`required` 为空时原生保持对话框并提示（iOS 禁用确定按钮；Android 拦截提交并设
+  `error`）；`destructive` 映射 iOS destructive 样式 / Android 确定按钮红色。
+- 错误码：`MissingRequestId` / `InvalidDialogArgs`（未知 `kind`、空正文+空标题、字段超长、`maxLength` 越界、
+  默认值超长）/ `DialogInProgress`（单飞，或当前 VC 正在展示模态）/ `NoDialogHost`（无宿主 Activity / VC）/
+  `DialogPresentFailed`（Android 原生展示异常）；`ask` 防御性校验 `InputRequired` / `InputTooLong`。
+- 单测：`src/zilt/mobile_dialog.zig`（动作分派 / 参数校验 / UTF-16 长度 / trim-required-maxLength / 结果 JSON）；
+  CI 用 `ZILT_DIALOG_AUTO`（iOS）/ `ziltDialogAuto`（Android）按序自动响应，断言 message / confirm（含取消）/
+  ask（默认值、输入、取消）/ 参数非法错误。
+
 **事件（两端同名同载荷）**：
 
 | 事件 | 载荷 | 触发 |
@@ -977,6 +1010,7 @@ off();
 | `deepLink` | `{url}` | `zilt://app/...` |
 | `mobilePermission` | `{kind,granted}` | 权限请求结果 |
 | `mobilePick` | `{requestId,ok,cancelled,files,mode?,path?,uri?}` | pick / save / pickFolder 结果 |
+| `mobileDialog` | `{requestId,ok,action,confirmed,cancelled,value,error}` | message / confirm / ask 对话框结果 |
 
 两端都维护 `window.__ziltSafeArea`（页面就绪时写初值，事件到达时更新）。
 
@@ -1015,11 +1049,11 @@ off();
 落盘 `{appData}/acl.json`（`"<kind>:<pattern>"` 字符串数组，格式与桌面一致）；
 **载入失败 → 空表 + fail-closed**；app 私有 scope 免 ACL。
 
-**为什么移动端没有 `window.zilt.dialog.*`**：`dialog_fn` 是**同步模态**契约（直接返回 `DialogResponse`），
-而 picker 是**异步**（`requestId` → `mobilePick` 事件 → Promise resolve）；在 `dialog_fn` 里阻塞 UI 线程
-等 picker delegate 会**死锁**（delegate 需要主 runloop）。因此不桥接、不登记 `.dialog`：
-文件/照片选择走 `mobile.pick`，其余 `DialogNotAvailable`。将来若要支持，需要 IPC 层先支持
-「暂存 invoke id、稍后响应」。
+**为什么移动端没有同步 `window.zilt.dialog.*`**：`dialog_fn` 是**同步模态**契约（直接返回 `DialogResponse`），
+而 picker / 原生模态回调是**异步**（`requestId` → 事件 → Promise resolve）；在 `dialog_fn` 里阻塞 UI 线程
+等主 runloop 会**死锁**。因此不桥接、不登记 `.dialog`：文件/照片选择走 `mobile.pick`，消息/确认/输入对话框
+走 v0.12.2 的异步 `mobile.dialog.message / confirm / ask`（`requestId` → `mobileDialog` 事件 → Promise，见 §6.4），
+其余同步对话框仍 `DialogNotAvailable`。
 
 ### 6.6 HTTP（三端）
 
@@ -1106,7 +1140,8 @@ Gradle 找不到工程 → 用 `-p android`（`zilt mobile build` 已内置）�
 
 断言线（日志前缀是断言来源）：iOS `didFinishLaunching` / `webview created` / `page loaded` /
 `[assets] /index.html -> 200` / `[ios] ipc roundtrip greet=true` / 安全区 / 旋转 / `trait dark=` /
-剪贴板 / sysinfo / 分享 / 触觉 / 通知；Android `[android] starting` / `runtime injected at document-start` /
+剪贴板 / sysinfo / 分享 / 触觉 / 通知 / ws / dialog（`dialog api=true` / `dialog ok=true`）；Android
+`[android] starting` / `runtime injected at document-start` /
 `[assets] /index.html -> 200` / `page loaded` / `greet` / `store` / `clipboard` / `sysinfo` / `battery` /
 `safe area` / `orientation` / `theme` / `hapticOk` / 深链（`onNewIntent`）。
 

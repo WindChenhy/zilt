@@ -10,6 +10,7 @@ package zilt.mobile
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -40,6 +41,7 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.OpenableColumns
+import android.text.InputFilter
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -47,6 +49,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.FrameLayout
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -95,6 +99,10 @@ open class MainActivity : FragmentActivity() {
     // v0.10.9：save 的源文件（弹窗期间保留）
     private var pendingSaveSource: String? = null
     private var pickSeq: Long = 0
+    // v0.12.2：异步消息对话框（单飞；结果经 Bridge.nativeOnDialogResult → mobileDialog 事件）
+    private var pendingDialogId: String? = null
+    private var activeDialog: AlertDialog? = null
+    private var dialogAutoIndex: Int = 0
     private var lastDeepLink: String? = null
     private var lastDeepLinkAt: Long = 0
 
@@ -194,6 +202,8 @@ open class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         windowId = intent.getIntExtra("ziltWindowId", 1)
         Bridge.activity = this
+        // v0.12.2：主窗口 intent 携带的 CI 自动响应脚本（子窗口 intent 不带该 extra，不覆盖）
+        intent.getStringExtra("ziltDialogAuto")?.let { if (it.isNotEmpty()) Bridge.dialogAutoScript = it }
         // v0.10.7：原生插件示例（echo 原样回显 args）
         Bridge.registerNativePlugin(object : Bridge.NativePlugin {
             override val name = "demoNative"
@@ -803,6 +813,188 @@ open class MainActivity : FragmentActivity() {
                 .put("uri", uri.toString())
                 .toString(),
         )
+    }
+
+    // ------------------------------------------------------------------
+    // v0.12.2：异步消息对话框（AlertDialog；不桥接同步 dialog_fn）
+    // ------------------------------------------------------------------
+    fun presentDialog(
+        requestId: String,
+        action: String,
+        title: String,
+        text: String,
+        okText: String,
+        cancelText: String,
+        defaultValue: String,
+        placeholder: String,
+        required: Boolean,
+        maxLength: Int,
+        trim: Boolean,
+        destructive: Boolean,
+    ) {
+        runOnUiThread {
+            if (pendingDialogId != null) {
+                Bridge.nativeOnDialogResult(dialogError(requestId, action, "DialogInProgress"))
+                return@runOnUiThread
+            }
+            if (isFinishing || isDestroyed) {
+                Bridge.nativeOnDialogResult(dialogError(requestId, action, "NoDialogHost"))
+                return@runOnUiThread
+            }
+            pendingDialogId = requestId
+            try {
+                val builder = AlertDialog.Builder(this)
+                if (title.isNotEmpty()) builder.setTitle(title)
+                if (text.isNotEmpty()) builder.setMessage(text)
+                val okLabel = okText.ifEmpty { "OK" }
+                val cancelLabel = cancelText.ifEmpty { "Cancel" }
+                var edit: EditText? = null
+
+                when (action) {
+                    "message" -> {
+                        builder.setPositiveButton(okLabel) { _, _ ->
+                            completeDialog(requestId, action, true, false, "")
+                        }
+                        builder.setOnCancelListener {
+                            completeDialog(requestId, action, false, true, "")
+                        }
+                    }
+                    "confirm" -> {
+                        builder.setPositiveButton(okLabel) { _, _ ->
+                            completeDialog(requestId, action, true, false, "")
+                        }
+                        builder.setNegativeButton(cancelLabel) { _, _ ->
+                            completeDialog(requestId, action, false, true, "")
+                        }
+                        builder.setOnCancelListener {
+                            completeDialog(requestId, action, false, true, "")
+                        }
+                    }
+                    "ask" -> {
+                        val field = EditText(this).apply {
+                            setSingleLine(true)
+                            hint = placeholder
+                            setText(defaultValue)
+                            if (maxLength > 0) filters = arrayOf(InputFilter.LengthFilter(maxLength))
+                        }
+                        val pad = (20 * resources.displayMetrics.density).toInt()
+                        val container = FrameLayout(this).apply {
+                            setPadding(pad, pad / 2, pad, 0)
+                            addView(field)
+                        }
+                        edit = field
+                        builder.setView(container)
+                        builder.setPositiveButton(okLabel, null)
+                        builder.setNegativeButton(cancelLabel) { _, _ ->
+                            completeDialog(requestId, action, false, true, "")
+                        }
+                        builder.setOnCancelListener {
+                            completeDialog(requestId, action, false, true, "")
+                        }
+                    }
+                    else -> {
+                        pendingDialogId = null
+                        Bridge.nativeOnDialogResult(dialogError(requestId, action, "InvalidDialogArgs"))
+                        return@runOnUiThread
+                    }
+                }
+
+                val dialog = builder.create()
+                if (action == "ask") {
+                    dialog.setOnShowListener {
+                        val field = edit
+                        if (field != null) {
+                            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                                val raw = field.text.toString()
+                                if (required && raw.trim().isEmpty()) {
+                                    field.error = "必填"
+                                    return@setOnClickListener
+                                }
+                                val value = if (trim) raw.trim() else raw
+                                if (maxLength > 0 && value.length > maxLength) {
+                                    field.error = "输入过长"
+                                    return@setOnClickListener
+                                }
+                                dialog.dismiss()
+                                completeDialog(requestId, action, true, false, value)
+                            }
+                        }
+                    }
+                }
+                activeDialog = dialog
+                dialog.show()
+                if (destructive && action != "message") {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(Color.RED)
+                }
+                Log.i(TAG, "[android] dialog presented kind=$action id=$requestId")
+                scheduleDialogAuto(dialog, action, edit, requestId)
+            } catch (e: Exception) {
+                activeDialog = null
+                pendingDialogId = null
+                Log.w(TAG, "[android] dialog present failed: ${e.message}")
+                Bridge.nativeOnDialogResult(dialogError(requestId, action, "DialogPresentFailed"))
+            }
+        }
+    }
+
+    private fun completeDialog(
+        requestId: String,
+        action: String,
+        confirmed: Boolean,
+        cancelled: Boolean,
+        value: String,
+    ) {
+        if (pendingDialogId != requestId) return
+        pendingDialogId = null
+        activeDialog = null
+        val json = JSONObject()
+            .put("requestId", requestId)
+            .put("ok", true)
+            .put("action", action)
+            .put("confirmed", confirmed)
+            .put("cancelled", cancelled)
+            .put("value", value)
+            .put("error", JSONObject.NULL)
+            .toString()
+        Log.i(TAG, "[android] dialog done action=$action confirmed=$confirmed cancelled=$cancelled")
+        Bridge.nativeOnDialogResult(json)
+    }
+
+    private fun dialogError(requestId: String, action: String, err: String): String = JSONObject()
+        .put("requestId", requestId)
+        .put("ok", false)
+        .put("action", action)
+        .put("confirmed", false)
+        .put("cancelled", false)
+        .put("value", "")
+        .put("error", err)
+        .toString()
+
+    /** v0.12.2：CI 自动响应（intent extra ziltDialogAuto 逗号队列；普通启动为空不触发）。 */
+    private fun scheduleDialogAuto(dialog: AlertDialog, action: String, edit: EditText?, requestId: String) {
+        val script = Bridge.dialogAutoScript
+        if (script.isEmpty()) return
+        val tokens = script.split(",")
+        val idx = dialogAutoIndex
+        if (idx >= tokens.size) return
+        dialogAutoIndex = idx + 1
+        val token = tokens[idx]
+        dialog.window?.decorView?.postDelayed({
+            if (pendingDialogId != requestId) return@postDelayed
+            Log.i(TAG, "[android] dialog auto kind=$action token=$token")
+            if (token == "cancel") {
+                if (action == "message") {
+                    dialog.cancel()
+                } else {
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+                }
+            } else {
+                if (action == "ask" && edit != null && token.startsWith("ok:")) {
+                    edit.setText(token.removePrefix("ok:"))
+                }
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            }
+        }, 350)
     }
 
     private fun finishPick(uris: List<Uri>?) {

@@ -22,6 +22,7 @@ const notification = @import("../../notification.zig");
 const system_api = @import("../../system_api.zig");
 const sql_shared = @import("../../sql.zig");
 const mobile_ws = @import("../../mobile_ws.zig");
+const mobile_dialog = @import("../../mobile_dialog.zig");
 const mobile_store = @import("../../mobile_store.zig");
 const store_mod = @import("../../store.zig");
 const security = @import("../../security.zig");
@@ -95,6 +96,8 @@ var g_http_chunk: ?*const fn (json: []const u8) void = null;
 var g_http_progress: ?*const fn (json: []const u8) void = null;
 // v0.12.1：WebSocket 事件（OkHttp 回调线程 → Zig → wsEvent）
 var g_ws_event: ?*const fn (json: []const u8) void = null;
+// v0.12.2：异步消息对话框结果（Kotlin AlertDialog 回调 → Zig → mobileDialog）
+var g_dialog_result: ?*const fn (json: []const u8) void = null;
 
 pub fn run(comptime config: Config) !void {
     const B = Backend(config);
@@ -210,6 +213,10 @@ pub fn onWsEvent(json: []const u8) void {
     if (g_ws_event) |f| f(json);
 }
 
+pub fn onDialogResult(json: []const u8) void {
+    if (g_dialog_result) |f| f(json);
+}
+
 // ---------------------------------------------------------------------------
 // Backend
 // ---------------------------------------------------------------------------
@@ -252,6 +259,9 @@ fn Backend(comptime config: Config) type {
         /// 第二次请求在 JNI 派发前就返回 error.PickInProgress，避免两个 SAF 流程
         /// 争抢同一个 pending 槽位（Kotlin 侧另有同样的兜底保护）。
         pick_pending: bool = false,
+        /// v0.12.2：异步消息对话框单飞与发起窗口（结果回调清除）
+        dialog_pending: bool = false,
+        dialog_win: u32 = 1,
         /// v0.11.1：推送注册发起窗口
         push_win: u32 = 1,
         /// v0.11.0：扫码 / NFC 的发起窗口（结果只回这一个窗口）
@@ -289,6 +299,7 @@ fn Backend(comptime config: Config) type {
             g_http_chunk = &httpChunkImpl;
             g_http_progress = &httpProgressImpl;
             g_ws_event = &wsEventImpl;
+            g_dialog_result = &dialogResultImpl;
         }
 
         // ------------------------------------------------------------------
@@ -307,7 +318,10 @@ fn Backend(comptime config: Config) type {
             inst.page_loaded = false;
             // 同一窗口重建（旋转/返回）时，之前挂起的 picker 结果已无处投递：
             // 清掉单飞槽位，避免此后所有 pick/save/pickFolder 永久返回 PickInProgress。
-            if (inst.findHandle(window_id) != null) inst.pick_pending = false;
+            if (inst.findHandle(window_id) != null) {
+                inst.pick_pending = false;
+                inst.dialog_pending = false;
+            }
             // 同一窗口重建（旋转/返回）时先释放它自己的全局引用，避免泄漏
             inst.releaseWindowRefs(env, window_id);
             inst.activity = globalRef(env, activity);
@@ -829,9 +843,15 @@ fn Backend(comptime config: Config) type {
             // 每窗都跑会递归开窗（实测 1→9 窗口）。
             if (window_id != 1 or inst.probe_started) return;
             inst.probe_started = true;
+            // v0.12.2：探针的对话框段只在原生配置了自动响应脚本（intent extra ziltDialogAuto）时执行，
+            // 避免普通启动/本地调试卡在无人点击的模态框上。
+            const auto_flag = if (dialogAutoEnabled()) "true" else "false";
+            const probe_script = std.fmt.allocPrint(inst.alloc, "window.__ziltDialogAuto = {s};\n{s}", .{ auto_flag, probe_js }) catch null;
+            const script: []const u8 = if (probe_script) |s| s else probe_js;
+            defer if (probe_script) |s| inst.alloc.free(s);
             var g = jni.acquire() orelse return;
             defer g.deinit();
-            _ = jni.callWithString(g.env, "evaluateJs", "(Ljava/lang/String;)V", probe_js, false);
+            _ = jni.callWithString(g.env, "evaluateJs", "(Ljava/lang/String;)V", script, false);
             // v0.10.5：HTTP 冒烟（仅 intent extra 存在时）
             startHttpProbe();
         }
@@ -880,6 +900,10 @@ fn Backend(comptime config: Config) type {
             });
             alog("[android] ws ok={s} err={s}", .{
                 jsonField(payload, "wsOk"), jsonField(payload, "wsErr"),
+            });
+            alog("[android] dialog api={s}", .{jsonField(payload, "dialogApiOk")});
+            alog("[android] dialog ok={s} err={s}", .{
+                jsonField(payload, "dialogOk"), jsonField(payload, "dialogErr"),
             });
             alog("[android] nativeOk={s} nativeList={s}", .{
                 jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
@@ -1061,6 +1085,22 @@ fn Backend(comptime config: Config) type {
             emitEvent("mobilePick", json);
         }
 
+        fn dialogResultImpl(json: []const u8) void {
+            inst.dialog_pending = false;
+            alog("[android] dialog result {s}", .{json});
+            emitEventTo(inst.dialog_win, "mobileDialog", json);
+        }
+
+        fn dialogAutoEnabled() bool {
+            var g = jni.acquire() orelse return false;
+            defer g.deinit();
+            const out = jni.callStaticObject(g.env, "dialogAuto", "()Ljava/lang/String;", null) orelse return false;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+            const s = jni.stringToUtf8(g.env, inst.alloc, out) orelse return false;
+            defer inst.alloc.free(s);
+            return s.len > 0;
+        }
+
         // ------------------------------------------------------------------
         // v0.10.3：移动端动作
         // ------------------------------------------------------------------
@@ -1085,6 +1125,15 @@ fn Backend(comptime config: Config) type {
             records_json: []const u8 = "[]",
             /// v0.11.1：推送前台展示策略（banner | none）
             foreground: []const u8 = "banner",
+            /// v0.12.2：异步消息对话框（__zilt.mobile action=dialog）
+            ok_text: []const u8 = "",
+            cancel_text: []const u8 = "",
+            default_value: []const u8 = "",
+            placeholder: []const u8 = "",
+            required: bool = false,
+            max_length: u32 = 0,
+            trim: bool = false,
+            destructive: bool = false,
         };
 
         fn mobileEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
@@ -1094,6 +1143,8 @@ fn Backend(comptime config: Config) type {
             const a = parsed.value;
             if (std.mem.eql(u8, action, "share")) return share(alloc, a.text, a.url, a.title);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
+            // v0.12.2：异步消息对话框（message / confirm / ask；结果经 mobileDialog 事件回传）
+            if (std.mem.eql(u8, action, "dialog")) return presentDialog(alloc, a, window_id);
             if (std.mem.eql(u8, action, "pick")) return pick(alloc, a);
             if (std.mem.eql(u8, action, "save")) return presentSave(alloc, a);
             if (std.mem.eql(u8, action, "pickFolder")) return presentPickFolder(alloc, a);
@@ -1136,6 +1187,79 @@ fn Backend(comptime config: Config) type {
             _ = jni.callStaticVoid(g.env, "haptic", "(Ljava/lang/String;)V", &args);
             alog("[android] haptic ok=true style={s}", .{style});
             return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"style\":{f}}}", .{std.json.fmt(style, .{})});
+        }
+
+        fn presentDialog(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            const action = mobile_dialog.parseAction(a.kind) orelse return error.InvalidDialogArgs;
+            const req = mobile_dialog.Request{
+                .action = action,
+                .text = a.text,
+                .title = a.title,
+                .ok_text = a.ok_text,
+                .cancel_text = a.cancel_text,
+                .default_value = a.default_value,
+                .placeholder = a.placeholder,
+                .required = a.required,
+                .max_length = a.max_length,
+                .trim = a.trim,
+                .destructive = a.destructive,
+            };
+            mobile_dialog.validate(req) catch return error.InvalidDialogArgs;
+            if (inst.dialog_pending) return error.DialogInProgress;
+            var g = jni.acquire() orelse return error.NoDialogHost;
+            defer g.deinit();
+            const rid = jni.newString(g.env, a.request_id) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
+            const act = jni.newString(g.env, action.name()) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, act);
+            const title = jni.newString(g.env, a.title) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, title);
+            const text = jni.newString(g.env, a.text) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, text);
+            const ok_text = jni.newString(g.env, a.ok_text) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, ok_text);
+            const cancel_text = jni.newString(g.env, a.cancel_text) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, cancel_text);
+            const default_value = jni.newString(g.env, a.default_value) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, default_value);
+            const placeholder = jni.newString(g.env, a.placeholder) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, placeholder);
+            var args = [_]jni.jvalue{
+                .{ .i = @intCast(window_id) },
+                .{ .l = rid },
+                .{ .l = act },
+                .{ .l = title },
+                .{ .l = text },
+                .{ .l = ok_text },
+                .{ .l = cancel_text },
+                .{ .l = default_value },
+                .{ .l = placeholder },
+                .{ .z = if (a.required) 1 else 0 },
+                .{ .i = @intCast(a.max_length) },
+                .{ .z = if (a.trim) 1 else 0 },
+                .{ .z = if (a.destructive) 1 else 0 },
+            };
+            const out = jni.callStaticObject(
+                g.env,
+                "presentDialog",
+                "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIZZ)Ljava/lang/String;",
+                &args,
+            ) orelse return error.MobileNotAvailable;
+            defer if (g.env.*.DeleteLocalRef) |del| del(g.env, out);
+            const status = jni.stringToUtf8(g.env, inst.alloc, out) orelse return error.MobileNotAvailable;
+            defer inst.alloc.free(status);
+            if (!std.mem.eql(u8, status, "ok")) {
+                alog("[android] dialog rejected kind={s} id={s} status={s}", .{ action.name(), a.request_id, status });
+                if (std.mem.eql(u8, status, "E:NoDialogHost")) return error.NoDialogHost;
+                return error.MobileNotAvailable;
+            }
+            inst.dialog_pending = true;
+            inst.dialog_win = window_id;
+            alog("[android] dialog presented kind={s} id={s}", .{ action.name(), a.request_id });
+            return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
         }
 
         fn pick(alloc: std.mem.Allocator, a: MobileArgs) ![]u8 {
@@ -2266,6 +2390,30 @@ const probe_js =
     \\    wsOk = wsEvents.some((e) => e.kind === "message" && e.data === "ws-smoke-android")
     \\      && wsEvents.some((e) => e.kind === "close");
     \\  } catch (e) { wsErr = String(e); }
+    \\  // v0.12.2：异步消息对话框（message / confirm / ask；CI 经 intent extra ziltDialogAuto 自动响应）
+    \\  const dialogApiOk = !!(window.zilt.mobile && window.zilt.mobile.dialog
+    \\    && typeof window.zilt.mobile.dialog.message === "function"
+    \\    && typeof window.zilt.mobile.dialog.confirm === "function"
+    \\    && typeof window.zilt.mobile.dialog.ask === "function");
+    \\  let dialogOk = false, dialogErr = null;
+    \\  if (window.__ziltDialogAuto) {
+    \\    try {
+    \\      const m = await window.zilt.mobile.dialog.message("zilt-message", { title: "Zilt Message", okText: "OK" });
+    \\      const c1 = await window.zilt.mobile.dialog.confirm("zilt-confirm-ok", { title: "Zilt Confirm", okText: "Yes", cancelText: "No" });
+    \\      const c2 = await window.zilt.mobile.dialog.confirm("zilt-confirm-cancel", { title: "Zilt Cancel" });
+    \\      const a1 = await window.zilt.mobile.dialog.ask("zilt-ask", { title: "Zilt Ask", required: true, maxLength: 32 });
+    \\      const a2 = await window.zilt.mobile.dialog.ask("zilt-ask-default", { title: "Zilt Default", defaultValue: "default", maxLength: 32 });
+    \\      const a3 = await window.zilt.mobile.dialog.ask("zilt-ask-cancel", { title: "Zilt Ask Cancel", defaultValue: "keep" });
+    \\      const bad = await window.zilt.mobile.dialog.message("", {});
+    \\      dialogOk = !!m && m.ok === true && m.action === "message" && m.confirmed === true && m.cancelled === false && m.error === null
+    \\        && !!c1 && c1.ok === true && c1.action === "confirm" && c1.confirmed === true && c1.cancelled === false
+    \\        && !!c2 && c2.ok === true && c2.action === "confirm" && c2.confirmed === false && c2.cancelled === true
+    \\        && !!a1 && a1.ok === true && a1.action === "ask" && a1.confirmed === true && a1.value === "Zilt-Ask"
+    \\        && !!a2 && a2.ok === true && a2.action === "ask" && a2.confirmed === true && a2.value === "default"
+    \\        && !!a3 && a3.ok === true && a3.action === "ask" && a3.confirmed === false && a3.cancelled === true && a3.value === ""
+    \\        && !!bad && bad.ok === false && bad.error === "InvalidDialogArgs";
+    \\    } catch (e) { dialogErr = String(e); }
+    \\  }
     \\  const sa = window.__ziltSafeArea || {};
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.androidProbe",
@@ -2290,6 +2438,7 @@ const probe_js =
     \\             barcodeApiOk: barcodeApiOk, nfcApiOk: nfcApiOk, pushApiOk: pushApiOk,
     \\             sqlOk: sqlOk, sqlErr: sqlErr,
     \\             wsOk: wsOk, wsErr: wsErr,
+    \\             dialogApiOk: dialogApiOk, dialogOk: dialogOk, dialogErr: dialogErr,
     \\             pluginInvoke: pluginInvoke, pluginErr: pluginErr,
     \\             pluginCatErr: pluginCatErr, pluginCatLen: pluginCatLen}});
     \\})();

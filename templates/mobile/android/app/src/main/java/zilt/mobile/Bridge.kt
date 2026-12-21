@@ -69,6 +69,10 @@ object Bridge {
     @JvmStatic
     external fun nativeOnPickResult(json: String)
 
+    // v0.12.2：异步消息对话框结果（AlertDialog 回调 → Zig → mobileDialog 事件）
+    @JvmStatic
+    external fun nativeOnDialogResult(json: String)
+
     @JvmStatic
     external fun nativeOnPermissionResult(kind: String, granted: Boolean)
 
@@ -220,6 +224,37 @@ object Bridge {
     fun presentPickFolder(requestId: String) {
         activity?.presentPickFolder(requestId)
     }
+
+    // v0.12.2：异步消息对话框（AlertDialog）。返回 "ok" 或 "E:<原因>"：
+    // 无宿主显式返回 E:NoDialogHost，Zig 侧映射 error.NoDialogHost 不挂起 Promise。
+    // 按 windowId 路由到对应 Activity（probe 会先建第二窗口，全局 activity 可能已切换）。
+    @Volatile
+    var dialogAutoScript: String = ""
+
+    @JvmStatic
+    fun presentDialog(
+        windowId: Int,
+        requestId: String,
+        action: String,
+        title: String,
+        text: String,
+        okText: String,
+        cancelText: String,
+        defaultValue: String,
+        placeholder: String,
+        required: Boolean,
+        maxLength: Int,
+        trim: Boolean,
+        destructive: Boolean,
+    ): String {
+        val host = activities[windowId] ?: activity ?: return "E:NoDialogHost"
+        host.presentDialog(requestId, action, title, text, okText, cancelText, defaultValue, placeholder, required, maxLength, trim, destructive)
+        return "ok"
+    }
+
+    /** v0.12.2：CI 自动响应脚本（intent extra ziltDialogAuto；普通启动为空串）。 */
+    @JvmStatic
+    fun dialogAuto(): String = dialogAutoScript
 
     // v0.10.7：单次定位（结果走 nativeOnLocationResult）
     @JvmStatic

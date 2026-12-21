@@ -1305,6 +1305,32 @@ const runtime_js_head =
     \\  let evalId = 1;
     \\  const builtin = (method, args) => window.zilt.invoke(method, args ?? {});
     \\  const winApi = (action, extra) => builtin('__zilt.window', Object.assign({ action }, extra ?? {}));
+    \\  // v0.12.2：移动端异步消息对话框公共请求（结果经 mobileDialog 事件配对；
+    \\  // 参数非法 / 无宿主在 catch 中显式返回 {ok:false,error}，不让 Promise 悬空）。
+    \\  const mobileDialogErrorName = (e) => {
+    \\    const s = String(e);
+    \\    return s.indexOf('Error: ') === 0 ? s.slice(7) : s;
+    \\  };
+    \\  const mobileDialogRequest = (kind, fields) => new Promise((resolve) => {
+    \\    const requestId = 'dlg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+    \\    let done = false;
+    \\    const finish = (v) => {
+    \\      if (done) return;
+    \\      done = true;
+    \\      off();
+    \\      resolve(v);
+    \\    };
+    \\    const off = window.zilt.on('mobileDialog', (p) => {
+    \\      if (!p || p.requestId !== requestId) return;
+    \\      finish(p);
+    \\    });
+    \\    builtin('__zilt.mobile', Object.assign({ action: 'dialog', kind, request_id: requestId }, fields)).catch((e) => {
+    \\      finish({
+    \\        requestId, ok: false, action: kind, confirmed: false, cancelled: false, value: '',
+    \\        error: mobileDialogErrorName(e),
+    \\      });
+    \\    });
+    \\  });
     \\  // ---- v0.6.2 WML：声明式 HTML 绑定（opt-in；规格见 docs/WML.md）----
     \\  // 语义对齐 Wails WML（wml-event / wml-window / wml-target-window / wml-openurl /
     \\  // wml-confirm），属性名统一走框架既有的 data-zilt-* 前缀。与 Wails 的差别是
@@ -1725,6 +1751,47 @@ const runtime_js_head =
     \\            allow_device_credential: !!o.allowDeviceCredential,
     \\          }).catch((e) => finish({ ok: false, requestId: requestId, error: String(e) }));
     \\        }),
+    \\      },
+    \\      // v0.12.2：异步消息对话框（原生 UIAlertController / AlertDialog；不桥接同步 dialog_fn）。
+    \\      //   message(text, {title?, okText?})
+    \\      //   confirm(text, {title?, okText?, cancelText?, destructive?})
+    \\      //   ask(text, {title?, okText?, cancelText?, defaultValue?, placeholder?, required?, maxLength?, trim?, destructive?})
+    \\      // 结果：{requestId, ok, action, confirmed, cancelled, value, error}
+    \\      dialog: {
+    \\        message: (text, opts) => {
+    \\          const o = opts ?? {};
+    \\          return mobileDialogRequest('message', {
+    \\            text: String(text ?? ''),
+    \\            title: o.title == null ? '' : String(o.title),
+    \\            ok_text: o.okText == null ? '' : String(o.okText),
+    \\          });
+    \\        },
+    \\        confirm: (text, opts) => {
+    \\          const o = opts ?? {};
+    \\          return mobileDialogRequest('confirm', {
+    \\            text: String(text ?? ''),
+    \\            title: o.title == null ? '' : String(o.title),
+    \\            ok_text: o.okText == null ? '' : String(o.okText),
+    \\            cancel_text: o.cancelText == null ? '' : String(o.cancelText),
+    \\            destructive: !!o.destructive,
+    \\          });
+    \\        },
+    \\        ask: (text, opts) => {
+    \\          const o = opts ?? {};
+    \\          const maxLen = o.maxLength == null ? 0 : Math.max(0, Math.trunc(Number(o.maxLength) || 0));
+    \\          return mobileDialogRequest('ask', {
+    \\            text: String(text ?? ''),
+    \\            title: o.title == null ? '' : String(o.title),
+    \\            ok_text: o.okText == null ? '' : String(o.okText),
+    \\            cancel_text: o.cancelText == null ? '' : String(o.cancelText),
+    \\            default_value: o.defaultValue == null ? '' : String(o.defaultValue),
+    \\            placeholder: o.placeholder == null ? '' : String(o.placeholder),
+    \\            required: !!o.required,
+    \\            max_length: maxLen,
+    \\            trim: !!o.trim,
+    \\            destructive: !!o.destructive,
+    \\          });
+    \\        },
     \\      },
     \\    // v0.11.0：条码/二维码扫描（相机；两端统一 modal 扫码页 → `mobileBarcode` 事件）
     \\    //   scan({formats}) → {ok,requestId,value,format} / {ok:false,cancelled:true} / {ok:false,error}

@@ -643,6 +643,8 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
     // `mobilePick` 事件（`window.zilt.mobile.pick` 返回 Promise），而 `dialog_fn`
     // 是同步模态契约（返回 DialogResponse）——阻塞 UI 线程等 delegate 会死锁，
     // 因此不桥接、不登记，文件选择用 `window.zilt.mobile.pick`。
+    // v0.12.2 的异步消息对话框（`window.zilt.mobile.dialog.message/confirm/ask`，
+    // `mobileDialog` 事件）同样不登记 `.dialog`：桌面同步语义不反向下沉。
     const must_not_have = [_]Capability{
         .dialog,           .fs_watch,
         .tray,             .menu,              .global_hotkey,

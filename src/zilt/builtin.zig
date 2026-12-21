@@ -215,6 +215,15 @@ pub const Args = struct {
     allow_device_credential: ?bool = null,
     /// v0.11.1：推送前台展示策略（mobile.push.register({foreground})：banner | none）
     foreground: ?[]const u8 = null,
+    /// v0.12.2：移动端异步消息对话框（__zilt.mobile action=dialog）
+    ok_text: ?[]const u8 = null,
+    cancel_text: ?[]const u8 = null,
+    default_value: ?[]const u8 = null,
+    placeholder: ?[]const u8 = null,
+    required: ?bool = null,
+    max_length: ?u32 = null,
+    trim: ?bool = null,
+    destructive: ?bool = null,
     /// v0.11.4：子 webview 浏览器加速键开关（webviews.create({browserAccelerators})）
     browser_accelerators: ?bool = null,
     /// v0.11.4：on_new_window hook 决策（newWindowDecision：deny/external/new_window|allow）
@@ -756,7 +765,9 @@ fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
         ctx.allocator,
         "{{\"action\":{f},\"text\":{f},\"url\":{f},\"title\":{f},\"kind\":{f}," ++
             "\"reason\":{f},\"request_id\":{f},\"multiple\":{s},\"mime_types\":{s}," ++
-            "\"path\":{f},\"suggested_name\":{f},\"mime_type\":{f},\"allow_device_credential\":{s},\"foreground\":{f}}}",
+            "\"path\":{f},\"suggested_name\":{f},\"mime_type\":{f},\"allow_device_credential\":{s},\"foreground\":{f}," ++
+            "\"ok_text\":{f},\"cancel_text\":{f},\"default_value\":{f},\"placeholder\":{f}," ++
+            "\"required\":{s},\"max_length\":{d},\"trim\":{s},\"destructive\":{s}}}",
         .{
             std.json.fmt(a.action, .{}),
             std.json.fmt(a.text orelse "", .{}),
@@ -772,6 +783,14 @@ fn mobileCmd(ctx: ipc.Context, a: Args) ![]u8 {
             std.json.fmt(a.mime_type orelse "", .{}),
             if (a.allow_device_credential orelse false) "true" else "false",
             std.json.fmt(a.foreground orelse "banner", .{}),
+            std.json.fmt(a.ok_text orelse "", .{}),
+            std.json.fmt(a.cancel_text orelse "", .{}),
+            std.json.fmt(a.default_value orelse "", .{}),
+            std.json.fmt(a.placeholder orelse "", .{}),
+            if (a.required orelse false) "true" else "false",
+            a.max_length orelse 0,
+            if (a.trim orelse false) "true" else "false",
+            if (a.destructive orelse false) "true" else "false",
         },
     );
     defer ctx.allocator.free(args);
@@ -1815,6 +1834,63 @@ test "v0.10.9: mobile save/pickFolder/biometric 参数序列化" {
     try testing.expectEqualStrings("b.txt", parsed.value.object.get("suggested_name").?.string);
     try testing.expectEqualStrings("text/plain", parsed.value.object.get("mime_type").?.string);
     try testing.expect(!parsed.value.object.get("allow_device_credential").?.bool);
+}
+
+test "v0.12.2: mobile dialog 参数序列化" {
+    const testing = std.testing;
+    var dummy: u8 = 0;
+    const ctx = ipc.Context{
+        .allocator = testing.allocator,
+        .msg_allocator = testing.allocator,
+        .backend = @ptrCast(&dummy),
+        .emit_fn = struct {
+            fn f(_: *anyopaque, _: u32, _: []const u8) void {}
+        }.f,
+        .quit_fn = struct {
+            fn f(_: *anyopaque, _: u8) void {}
+        }.f,
+        .mobile_fn = captureMobile,
+    };
+    if (captured_mobile_json) |old| {
+        testing.allocator.free(old);
+        captured_mobile_json = null;
+    }
+    const out = try mobileCmd(ctx, .{
+        .action = "dialog",
+        .kind = "ask",
+        .text = "Name?",
+        .title = "Zilt",
+        .request_id = "d1",
+        .ok_text = "OK",
+        .cancel_text = "Cancel",
+        .default_value = "abc",
+        .placeholder = "type",
+        .required = true,
+        .max_length = 32,
+        .trim = true,
+        .destructive = true,
+    });
+    defer testing.allocator.free(out);
+    defer {
+        if (captured_mobile_json) |captured| testing.allocator.free(captured);
+        captured_mobile_json = null;
+    }
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, captured_mobile_json.?, .{});
+    defer parsed.deinit();
+    const o = parsed.value.object;
+    try testing.expectEqualStrings("dialog", o.get("action").?.string);
+    try testing.expectEqualStrings("ask", o.get("kind").?.string);
+    try testing.expectEqualStrings("Name?", o.get("text").?.string);
+    try testing.expectEqualStrings("Zilt", o.get("title").?.string);
+    try testing.expectEqualStrings("d1", o.get("request_id").?.string);
+    try testing.expectEqualStrings("OK", o.get("ok_text").?.string);
+    try testing.expectEqualStrings("Cancel", o.get("cancel_text").?.string);
+    try testing.expectEqualStrings("abc", o.get("default_value").?.string);
+    try testing.expectEqualStrings("type", o.get("placeholder").?.string);
+    try testing.expect(o.get("required").?.bool);
+    try testing.expectEqual(@as(i64, 32), o.get("max_length").?.integer);
+    try testing.expect(o.get("trim").?.bool);
+    try testing.expect(o.get("destructive").?.bool);
 }
 
 test "v0.3.6: SharedBuffer 确定性载荷与字节和（JS 侧同公式）" {

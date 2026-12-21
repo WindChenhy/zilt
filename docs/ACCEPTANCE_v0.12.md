@@ -45,15 +45,16 @@
 ## 0.12.2 移动端消息对话框
 
 **功能**
-- [ ] 新增异步 `window.zilt.mobile.dialog.message / confirm / ask`（返回 Promise；不桥接同步 `dialog_fn`，避免主线程死锁）
-- [ ] iOS：`UIAlertController`（主线程）；Android：`AlertDialog`（主线程）；按钮 / 取消 / 默认值 / 输入校验
-- [ ] `interface.zig` 不登记 `.dialog`（保持桌面同步语义不撒谎）；`docs/ZILT.md` §2.8 写明异步面
-- [ ] 错误码：参数非法 / 无宿主 → 明确错误，不挂起 Promise
+- [x] 新增异步 `window.zilt.mobile.dialog.message / confirm / ask`（返回 Promise；不桥接同步 `dialog_fn`，避免主线程死锁）
+- [x] iOS：`UIAlertController`（主线程）；Android：`AlertDialog`（主线程）；按钮 / 取消 / 默认值 / 输入校验
+- [x] `interface.zig` 不登记 `.dialog`（保持桌面同步语义不撒谎）；`docs/ZILT.md` §2.8 写明异步面
+- [x] 错误码：参数非法（`InvalidDialogArgs`）/ 无宿主（`NoDialogHost`）/ 单飞（`DialogInProgress`）/ 输入校验（`InputRequired` / `InputTooLong`）→ 明确错误，不挂起 Promise
 
 **验证**
-- [ ] 单测：action 分派 / 参数校验 / 结果 JSON 形状
+- [x] 单测：action 分派 / 参数校验 / 结果 JSON 形状（`src/zilt/mobile_dialog.zig` 新增 3 项 + `builtin.zig` 参数序列化 1 项；`zig build test --summary all`：661 通过 / 5 skip / 0 失败）
 - [ ] 模拟器 / emulator CI：message / confirm / ask 结果与取消路径（自动点按或原生回调路径）
-- [ ] 文档：§6.4 / §2.8 同步
+  - 已接入：`ZILT_DIALOG_AUTO`（iOS）/ `ziltDialogAuto`（Android）按序自动响应；CI 断言 `dialog api=true`、`dialog ok=true`、`dialog presented kind=ask`、`dialog auto kind=ask token=ok:Zilt-Ask`、`dialog done kind=confirm ok=true confirmed=false cancelled=true`（iOS）/ `dialog done action=confirm confirmed=false cancelled=true`（Android）——模拟器 / emulator 运行证据待 CI
+- [x] 文档：§6.4 / §2.8 同步（另含 §6.1 / §6.5 / 事件表 / README 边界）
 
 ## 0.12.3 原生插件窗口上下文
 

@@ -11,7 +11,7 @@
 |---|---|---|
 | Tauri | **2.13.1**（2026-12-12 稳定线；2.13.0 于 2026-11-28） | 2.13.1 仅 bugfix；v3 仍为 alpha（CLI 3.0.0-alpha.7，运行时解耦 wry / 可选 CEF、Linux 迁 GTK4），未列入对照 |
 | Wails | **v3.1.0**（2026-11-01 稳定线） | v3.0.0 于 2026-10-26 发布；v3.2.0 目前仅 nightly，不列入对照；移动端官方标注「实验性」，不在稳定承诺内 |
-| Zilt | **main @ 511d2e2（2026-12-21）+ v0.12.x / v0.13.x 规划** | 0.11.6 治理已落地；**0.12.0 移动端 SQL / 0.12.1 移动端 WebSocket 已落地**（iOS/Android 28 项）；1.0 发布暂缓，按 ROADMAP 继续 0.12.2–0.12.5 / 0.13.x，独立外审（R-7）排到 0.13.6；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 28 / 28；测试数与门禁以 README / CI 为准 |
+| Zilt | **main @ 511d2e2（2026-12-21）+ v0.12.x / v0.13.x 规划** | 0.11.6 治理已落地；**0.12.0 移动端 SQL / 0.12.1 移动端 WebSocket 已落地**（iOS/Android 28 项）；**0.12.2 异步消息对话框已实现（模拟器 / emulator CI 待跑）**；1.0 发布暂缓，按 ROADMAP 继续 0.12.3–0.12.5 / 0.13.x，独立外审（R-7）排到 0.13.6；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 28 / 28；测试数与门禁以 README / CI 为准 |
 
 ---
 
@@ -20,7 +20,7 @@
 | 类别 | 判定 |
 |---|---|
 | 桌面核心面（窗口 / IPC / 资产 / ACL / 打包 / 更新） | **基本对齐**；更新器在 Windows / Linux 领先，macOS 补上健康确认（仍仅全量 staging）；SQL 驱动广度小幅落后 |
-| 移动端 | **功能性基本对齐**：条码 / NFC（0.11.0a/b）、真机回路（0.11.2）、远程推送 API（0.11.1，待真机验证）已落地；剩余 SQL / WebSocket / 消息对话框 / 原生插件窗口上下文等局部缺口 |
+| 移动端 | **功能性基本对齐**：条码 / NFC（0.11.0a/b）、真机回路（0.11.2）、远程推送 API（0.11.1，待真机验证）、SQL（0.12.0）、WebSocket（0.12.1）已落地；0.12.2 异步消息对话框已实现（CI 待跑）；剩余原生插件窗口上下文等局部缺口 |
 | 安全 | **模型齐、强制力弱**：Isolation Pattern 已实装（opt-in，仅 invoke 密封）；插件沙箱强制（Windows AppContainer 0.11.3 / Linux bwrap / macOS sandbox-exec；平台无沙箱时 auto 仍降级 cooperative），能力级 IPC 隔离仍弱于 Tauri 的 capability-scoped IPC；Tauri 官方 `persisted-scope` 已覆盖 fs/asset 落盘，Zilt `acl.json` kind 范围更广但不再独有 |
 | 开发体验 | **部分对齐**：运行时命令内省 + 元素检查器（`window.zilt.inspector`）已实装；`zilt shot` CLI 截图已实装（Windows，macOS/Linux 真机验证暂缓）（0.11.5） |
 | 生态与治理 | **治理机制已补（0.11.6）**：API 冻结清单 + 弃用矩阵（≥2 minor）+ CVE/安全策略 + 内部自查报告；语言生态规模、插件市场、社区与独立外审仍为结构性/弹性差距 |
@@ -67,7 +67,7 @@
 | 多窗口 | Android 多 Activity；**iOS UIScene（iPad 可开第二 scene）** | 无移动多窗口 | 无 | **领先** | — |
 | 系统能力 | share / haptics / picker / geolocation / biometrics（含设备密码回退）/ notification / clipboard / deeplink / sysinfo；**barcode（0.11.0a）/ nfc（0.11.0b）/ push（0.11.1）已落地** | 官方插件集另有 upload / stronghold 等；biometric 设备凭据 Zilt v0.10.9 已对齐 | 依赖 Go 包，移动面薄 | **基本对齐**（条码 / NFC / 推送已关闭；stronghold / upload 由加密 `store` 与 `http`（含上传进度）部分覆盖） | 已关闭（0.11.0a/b / 0.11.1） |
 | 数据与实时（SQL / WebSocket） | 移动端 SQL（0.12.0）与 WebSocket（0.12.1：iOS NSURLSessionWebSocketTask / Android OkHttp，回环 echo CI 验证）均已落地；`http` 五端可用 | `sql`（SQLite/MySQL/PostgreSQL）与 `websocket` 插件五端可用 | 实验性，靠 Go 包 | **基本对齐（移动端 SQL / WS 已补；SQL 引擎广度待 0.12.5）** | 0.12.0 / 0.12.1（已落地）/ 0.12.5 |
-| 消息对话框 | `dialog` 不桥接（同步模态与异步 picker 会死锁）；仅 `mobile.pick` / `save` / `pickFolder` 覆盖文件类，无 message / confirm 对话框 | `dialog` 插件五端支持文件 + message / ask / confirm | 实验性 | **落后（小，Zilt 有意边界）** | 0.12.2（异步面） |
+| 消息对话框 | 同步 `dialog` 仍不桥接（同步模态与异步 picker 会死锁）；0.12.2 新增**异步** `window.zilt.mobile.dialog.message / confirm / ask`（Promise + `mobileDialog` 事件；iOS `UIAlertController` / Android `AlertDialog`；不登记 `.dialog`） | `dialog` 插件五端支持文件 + message / ask / confirm | 实验性 | **基本对齐（异步面已补；同步面有意不下沉）** | 0.12.2（已实现，CI 待跑） |
 | 原生插件窗口上下文 | 全局注册表，命令同步返回 JSON；未把调用方 `UIViewController` / `Activity` 传给插件（`platform/ios/native_plugins.zig` C ABI 只有 command/args/request_id） | 2.13 `run_mobile_plugin_with_webview`：按调用 webview 传 controller/activity，支持上下文 UI | — | **落后（小）** | 0.12.3 |
 | 远程推送 | `window.zilt.mobile.push.register({foreground})`：APNs / FCM token + 权限状态 + 前台展示策略（0.11.1；真机待验证） | 需第三方/自接 APNs-FCM（亦无官方推送插件） | 同左 | **领先（可选）**：两家均无官方内置推送 | 已落地（0.11.1） |
 | 真机开发 | `zilt mobile run`（0.11.2）：构建 → 设备发现 → 安装 → 启动 → 日志流；`--dev-url` 热重载，`--dry-run` 可测 | `tauri android dev` 直连真机（含权限申请、日志） | 实验性 | 基本对齐（iOS 真机安装仍需外部签名） | 已关闭（0.11.2） |

@@ -38,6 +38,7 @@ const native_plugins = @import("native_plugins.zig");
 const window_table = @import("../../window_table.zig");
 const sqlite = @import("../../sqlite_ffi.zig");
 const ws_bridge = @import("ws_bridge.zig");
+const mobile_dialog = @import("../../mobile_dialog.zig");
 
 pub const platform_name = "ios";
 
@@ -263,6 +264,30 @@ const probe_js =
     \\    wsOk = wsEvents.some((e) => e.kind === "message" && e.data === "ws-smoke-ios")
     \\      && wsEvents.some((e) => e.kind === "close");
     \\  } catch (e) { wsErr = String(e); }
+    \\  // v0.12.2：异步消息对话框（message / confirm / ask；CI 经 ZILT_DIALOG_AUTO 自动响应）
+    \\  const dialogApiOk = !!(window.zilt.mobile && window.zilt.mobile.dialog
+    \\    && typeof window.zilt.mobile.dialog.message === "function"
+    \\    && typeof window.zilt.mobile.dialog.confirm === "function"
+    \\    && typeof window.zilt.mobile.dialog.ask === "function");
+    \\  let dialogOk = false, dialogErr = null;
+    \\  if (window.__ziltDialogAuto) {
+    \\    try {
+    \\      const m = await window.zilt.mobile.dialog.message("zilt-message", { title: "Zilt Message", okText: "OK" });
+    \\      const c1 = await window.zilt.mobile.dialog.confirm("zilt-confirm-ok", { title: "Zilt Confirm", okText: "Yes", cancelText: "No" });
+    \\      const c2 = await window.zilt.mobile.dialog.confirm("zilt-confirm-cancel", { title: "Zilt Cancel" });
+    \\      const a1 = await window.zilt.mobile.dialog.ask("zilt-ask", { title: "Zilt Ask", required: true, maxLength: 32 });
+    \\      const a2 = await window.zilt.mobile.dialog.ask("zilt-ask-default", { title: "Zilt Default", defaultValue: "default", maxLength: 32 });
+    \\      const a3 = await window.zilt.mobile.dialog.ask("zilt-ask-cancel", { title: "Zilt Ask Cancel", defaultValue: "keep" });
+    \\      const bad = await window.zilt.mobile.dialog.message("", {});
+    \\      dialogOk = !!m && m.ok === true && m.action === "message" && m.confirmed === true && m.cancelled === false && m.error === null
+    \\        && !!c1 && c1.ok === true && c1.action === "confirm" && c1.confirmed === true && c1.cancelled === false
+    \\        && !!c2 && c2.ok === true && c2.action === "confirm" && c2.confirmed === false && c2.cancelled === true
+    \\        && !!a1 && a1.ok === true && a1.action === "ask" && a1.confirmed === true && a1.value === "Zilt-Ask"
+    \\        && !!a2 && a2.ok === true && a2.action === "ask" && a2.confirmed === true && a2.value === "default"
+    \\        && !!a3 && a3.ok === true && a3.action === "ask" && a3.confirmed === false && a3.cancelled === true && a3.value === ""
+    \\        && !!bad && bad.ok === false && bad.error === "InvalidDialogArgs";
+    \\    } catch (e) { dialogErr = String(e); }
+    \\  }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -294,6 +319,7 @@ const probe_js =
     \\             pushApiOk: pushApiOk,
     \\             sqlOk: sqlOk, sqlErr: sqlErr,
     \\             wsOk: wsOk, wsErr: wsErr,
+    \\             dialogApiOk: dialogApiOk, dialogOk: dialogOk, dialogErr: dialogErr,
     \\             pickerApiOk: pickerApiOk}});
     \\})();
 ;
@@ -302,6 +328,7 @@ const probe_js =
 /// os_log 行），所以关键链路线走 NSLog。
 extern "c" fn NSLog(format: Id, ...) void;
 extern "c" fn NSHomeDirectory() Id;
+extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn UIImageJPEGRepresentation(image: Id, quality: f32) ?Id;
 
 pub fn run(comptime config: Config) !void {
@@ -311,6 +338,21 @@ pub fn run(comptime config: Config) !void {
 
 /// v0.10.9：UIDocumentPicker 的三类用途共用一套 delegate。
 const PickMode = enum { import, save, folder };
+
+/// v0.12.2：异步消息对话框单飞状态（UIAlertController 的按钮回调/文本框校验读取）。
+const PendingDialog = struct {
+    request_id: []u8,
+    action: mobile_dialog.Action,
+    window_id: u32,
+    root: Id,
+    alert: Id,
+    ok_action: ?Id = null,
+    required: bool = false,
+    trim: bool = false,
+    max_length: u32 = 0,
+    /// CI 自动响应脚本下标（ZILT_DIALOG_AUTO 逗号分隔队列，按展示顺序取）
+    auto_index: usize = 0,
+};
 
 /// 诊断用：把某类的方法表打进日志（选择器名不确定时不再靠猜）
 fn dumpSceneClsMethods(cls: Id) void {
@@ -352,6 +394,10 @@ fn Backend(comptime config: Config) type {
         pending_pick_win: u32 = 1,
         /// v0.10.9：picker 模式（import / save / folder）——同一个 delegate 复用
         pending_pick_mode: PickMode = .import,
+        /// v0.12.2：异步消息对话框（单飞；主线程 UIAlertController）
+        pending_dialog: ?PendingDialog = null,
+        dialog_target: ?Id = null,
+        dialog_seq: usize = 0,
         /// v0.10.7：定位（CLLocationManager 单次 requestLocation；delegate 回调）
         location_manager: ?Id = null,
         location_delegate: ?Id = null,
@@ -511,6 +557,13 @@ fn Backend(comptime config: Config) type {
             });
             // v0.10.7：LAContext reply 是 block；用 global block（无捕获）
             biometric_block.isa = @ptrCast(&_NSConcreteGlobalBlock);
+            // v0.12.2：UIAlertController 文本框校验 / 自动响应 target-action
+            _ = objc.defineSubclass("ZiltDialogTextTarget", "NSObject", &.{}, &.{
+                .{ .name = "textChanged:", .imp = imp(&onDialogTextChanged), .types = "v@:@" },
+                .{ .name = "autoStep:", .imp = imp(&onDialogAutoStep), .types = "v@:@" },
+            });
+            dialog_ok_block.isa = @ptrCast(&_NSConcreteGlobalBlock);
+            dialog_cancel_block.isa = @ptrCast(&_NSConcreteGlobalBlock);
             native_plugins.setEmitter(&pluginEmit);
         }
 
@@ -1483,10 +1536,16 @@ fn Backend(comptime config: Config) type {
             }
             if (window_id != 1 or inst.probe_started) return;
             inst.probe_started = true;
+            // v0.12.2：探针的对话框段只在原生配置了自动响应脚本（ZILT_DIALOG_AUTO）时执行，
+            // 避免普通启动/本地调试卡在无人点击的模态框上。
+            const auto_flag = if (dialogAutoEnv() != null) "true" else "false";
+            const probe_script = std.fmt.allocPrint(inst.alloc, "window.__ziltDialogAuto = {s};\n{s}", .{ auto_flag, probe_js }) catch null;
+            const probe_src: []const u8 = if (probe_script) |s| s else probe_js;
+            defer if (probe_script) |s| inst.alloc.free(s);
             _ = objc.msgSend(*const fn (Id, Sel, Id, ?Id) callconv(.c) void)(
                 wv,
                 objc.sel("evaluateJavaScript:completionHandler:"),
-                objc.nsString(probe_js.ptr, probe_js.len),
+                objc.nsString(probe_src.ptr, probe_src.len),
                 @as(?Id, null),
             );
         }
@@ -1654,6 +1713,11 @@ fn Backend(comptime config: Config) type {
                         ilog("[ios] ws ok={s} err={s}", .{
                             jsonField(ev.payload_json, "wsOk"),
                             jsonField(ev.payload_json, "wsErr"),
+                        });
+                        ilog("[ios] dialog api={s}", .{jsonField(ev.payload_json, "dialogApiOk")});
+                        ilog("[ios] dialog ok={s} err={s}", .{
+                            jsonField(ev.payload_json, "dialogOk"),
+                            jsonField(ev.payload_json, "dialogErr"),
                         });
                         ilog("[ios] sysinfo {s} {s}", .{
                             jsonField(ev.payload_json, "osName"),
@@ -1858,6 +1922,15 @@ fn Backend(comptime config: Config) type {
             records_json: []const u8 = "[]",
             /// v0.11.1：推送前台展示策略（banner | none）
             foreground: []const u8 = "banner",
+            /// v0.12.2：异步消息对话框（__zilt.mobile action=dialog）
+            ok_text: []const u8 = "",
+            cancel_text: []const u8 = "",
+            default_value: []const u8 = "",
+            placeholder: []const u8 = "",
+            required: bool = false,
+            max_length: u32 = 0,
+            trim: bool = false,
+            destructive: bool = false,
         };
 
         fn mobileEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
@@ -1867,6 +1940,8 @@ fn Backend(comptime config: Config) type {
             const a = parsed.value;
             if (std.mem.eql(u8, action, "share")) return shareSheet(alloc, a.text, a.url, a.title, window_id);
             if (std.mem.eql(u8, action, "haptic")) return haptic(alloc, a.kind);
+            // v0.12.2：异步消息对话框（message / confirm / ask；结果经 mobileDialog 事件回传）
+            if (std.mem.eql(u8, action, "dialog")) return presentDialog(alloc, a, window_id);
             // v0.11.0：条码扫描（结果经 mobileBarcode 事件回传）
             if (std.mem.eql(u8, action, "barcode")) return startBarcode(alloc, a, window_id);
             if (std.mem.eql(u8, action, "nfcRead")) return startNfc(alloc, a, window_id, "read");
@@ -2104,6 +2179,316 @@ fn Backend(comptime config: Config) type {
             defer inst.alloc.free(payload);
             emitEventTo(inst.pending_biometric_win, "mobileBiometric", payload);
             ilog("[ios] biometric ok=false error={s} code={d}", .{ name, code });
+        }
+
+        // ------------------------------------------------------------------
+        // v0.12.2：异步消息对话框（UIAlertController；不桥接同步 dialog_fn）
+        // ------------------------------------------------------------------
+        const DialogActionBlock = extern struct {
+            isa: ?*anyopaque,
+            flags: c_int,
+            reserved: c_int,
+            invoke: *const fn (?*anyopaque, ?Id) callconv(.c) void,
+            descriptor: *const BlockDescriptor,
+        };
+        const dialog_block_descriptor = BlockDescriptor{ .reserved = 0, .size = @sizeOf(DialogActionBlock) };
+        var dialog_ok_block = DialogActionBlock{
+            .isa = null,
+            .flags = 1 << 28,
+            .reserved = 0,
+            .invoke = &onDialogOkBlock,
+            .descriptor = &dialog_block_descriptor,
+        };
+        var dialog_cancel_block = DialogActionBlock{
+            .isa = null,
+            .flags = 1 << 28,
+            .reserved = 0,
+            .invoke = &onDialogCancelBlock,
+            .descriptor = &dialog_block_descriptor,
+        };
+
+        fn onDialogOkBlock(_: ?*anyopaque, _: ?Id) callconv(.c) void {
+            dialogConfirm();
+        }
+
+        fn onDialogCancelBlock(_: ?*anyopaque, _: ?Id) callconv(.c) void {
+            dialogCancel();
+        }
+
+        fn dialogAction(title: []const u8, style: c_long, block: *const DialogActionBlock) Id {
+            return objc.msgSend(*const fn (Id, Sel, Id, c_long, ?*const anyopaque) callconv(.c) Id)(
+                objc.cls("UIAlertAction"),
+                objc.sel("actionWithTitle:style:handler:"),
+                objc.nsString(title.ptr, title.len),
+                style,
+                @ptrCast(block),
+            );
+        }
+
+        fn presentDialog(alloc: std.mem.Allocator, a: MobileArgs, window_id: u32) ![]u8 {
+            if (a.request_id.len == 0) return error.MissingRequestId;
+            const action = mobile_dialog.parseAction(a.kind) orelse return error.InvalidDialogArgs;
+            const req = mobile_dialog.Request{
+                .action = action,
+                .text = a.text,
+                .title = a.title,
+                .ok_text = a.ok_text,
+                .cancel_text = a.cancel_text,
+                .default_value = a.default_value,
+                .placeholder = a.placeholder,
+                .required = a.required,
+                .max_length = a.max_length,
+                .trim = a.trim,
+                .destructive = a.destructive,
+            };
+            mobile_dialog.validate(req) catch return error.InvalidDialogArgs;
+            if (inst.pending_dialog != null) return error.DialogInProgress;
+            const root = inst.vcForWindow(window_id) orelse return error.NoDialogHost;
+            if (msg0(?Id, root, "presentedViewController") != null) return error.DialogInProgress;
+            // 响应串先于状态登记分配：后续任何失败都不会留下悬空 pending。
+            const resp = try std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                std.json.fmt(a.request_id, .{}),
+            });
+
+            const ok_label = if (a.ok_text.len > 0) a.ok_text else "OK";
+            const cancel_label = if (a.cancel_text.len > 0) a.cancel_text else "Cancel";
+            const title_id: ?Id = if (a.title.len > 0) objc.nsString(a.title.ptr, a.title.len) else null;
+            const text_id: ?Id = if (a.text.len > 0) objc.nsString(a.text.ptr, a.text.len) else null;
+            const alert = objc.msgSend(*const fn (Id, Sel, ?Id, ?Id, c_long) callconv(.c) Id)(
+                objc.cls("UIAlertController"),
+                objc.sel("alertControllerWithTitle:message:preferredStyle:"),
+                title_id,
+                text_id,
+                1, // UIAlertControllerStyleAlert
+            );
+            if (@intFromPtr(alert) == 0) return error.NoDialogHost;
+
+            if (action == .ask) {
+                _ = objc.msgSend(*const fn (Id, Sel, ?*anyopaque) callconv(.c) void)(
+                    alert,
+                    objc.sel("addTextFieldWithConfigurationHandler:"),
+                    null,
+                );
+                const fields = msg0(Id, alert, "textFields");
+                const tf = msg1(Id, fields, "objectAtIndex:", @as(c_ulong, 0));
+                if (a.placeholder.len > 0) {
+                    _ = msg1(void, tf, "setPlaceholder:", objc.nsString(a.placeholder.ptr, a.placeholder.len));
+                }
+                if (a.default_value.len > 0) {
+                    _ = msg1(void, tf, "setText:", objc.nsString(a.default_value.ptr, a.default_value.len));
+                }
+                if (inst.dialog_target == null) {
+                    inst.dialog_target = objc.allocInit(objc.cls("ZiltDialogTextTarget"));
+                }
+                _ = objc.msgSend(*const fn (Id, Sel, Id, Sel, c_ulong) callconv(.c) void)(
+                    tf,
+                    objc.sel("addTarget:action:forControlEvents:"),
+                    inst.dialog_target.?,
+                    objc.sel("textChanged:"),
+                    @as(c_ulong, 1 << 17), // UIControlEventEditingChanged
+                );
+            }
+
+            const ok_style: c_long = if (a.destructive and action != .message) 2 else 0;
+            const ok_action = dialogAction(ok_label, ok_style, &dialog_ok_block);
+            if (@intFromPtr(ok_action) == 0) return error.NoDialogHost;
+            _ = msg1(void, alert, "addAction:", ok_action);
+            if (action != .message) {
+                const cancel_action = dialogAction(cancel_label, 1, &dialog_cancel_block);
+                if (@intFromPtr(cancel_action) != 0) _ = msg1(void, alert, "addAction:", cancel_action);
+            }
+            if (action == .ask) {
+                const acceptable = mobile_dialog.isAskAcceptable(a.default_value, .{
+                    .required = a.required,
+                    .max_length = a.max_length,
+                    .trim = a.trim,
+                });
+                _ = msg1(void, ok_action, "setEnabled:", acceptable);
+            }
+
+            const rid = try inst.alloc.dupe(u8, a.request_id);
+            inst.dialog_seq += 1;
+            inst.pending_dialog = .{
+                .request_id = rid,
+                .action = action,
+                .window_id = window_id,
+                .root = root,
+                .alert = alert,
+                .ok_action = ok_action,
+                .required = a.required,
+                .trim = a.trim,
+                .max_length = a.max_length,
+                .auto_index = inst.dialog_seq - 1,
+            };
+            _ = objc.msgSend(*const fn (Id, Sel, Id, bool, ?Id) callconv(.c) void)(
+                root,
+                objc.sel("presentViewController:animated:completion:"),
+                alert,
+                true,
+                @as(?Id, null),
+            );
+            ilog("[ios] dialog presented kind={s} id={s}", .{ action.name(), a.request_id });
+            if (dialogAutoToken(inst.dialog_seq - 1) != null) {
+                if (inst.dialog_target == null) inst.dialog_target = objc.allocInit(objc.cls("ZiltDialogTextTarget"));
+                _ = objc.msgSend(*const fn (Id, Sel, Sel, ?Id, f64) callconv(.c) void)(
+                    inst.dialog_target.?,
+                    objc.sel("performSelector:withObject:afterDelay:"),
+                    objc.sel("autoStep:"),
+                    @as(?Id, null),
+                    @as(f64, 0.35),
+                );
+            }
+            return resp;
+        }
+
+        fn dialogTextField() ?Id {
+            const p = inst.pending_dialog orelse return null;
+            if (p.action != .ask) return null;
+            const fields = msg0(Id, p.alert, "textFields");
+            const n: c_ulong = msg0(c_ulong, fields, "count");
+            if (n == 0) return null;
+            return msg1(Id, fields, "objectAtIndex:", @as(c_ulong, 0));
+        }
+
+        fn dialogTextFieldText() ?[]u8 {
+            const tf = dialogTextField() orelse return null;
+            const ns_text = msg0(?Id, tf, "text") orelse return null;
+            return nsToUtf8(inst.alloc, ns_text) catch null;
+        }
+
+        fn onDialogTextChanged(_: Id, _: Sel, _: Id) callconv(.c) void {
+            const p = inst.pending_dialog orelse return;
+            if (p.action != .ask) return;
+            const tf = dialogTextField() orelse return;
+            const ns_text = msg0(?Id, tf, "text") orelse return;
+            const raw = nsToUtf8(inst.alloc, ns_text) catch return;
+            defer inst.alloc.free(raw);
+            var checked: []const u8 = raw;
+            var truncated: ?[]u8 = null;
+            defer if (truncated) |t| inst.alloc.free(t);
+            if (p.max_length > 0 and mobile_dialog.utf16Len(raw) > p.max_length) {
+                const sub = msg1(Id, ns_text, "substringToIndex:", @as(c_ulong, p.max_length));
+                _ = msg1(void, tf, "setText:", sub);
+                truncated = nsToUtf8(inst.alloc, sub) catch null;
+                if (truncated) |t| checked = t;
+            }
+            const enabled = mobile_dialog.isAskAcceptable(checked, .{
+                .required = p.required,
+                .max_length = p.max_length,
+                .trim = p.trim,
+            });
+            if (p.ok_action) |act| _ = msg1(void, act, "setEnabled:", enabled);
+        }
+
+        fn dialogConfirm() void {
+            const p = inst.pending_dialog orelse return;
+            var owned: ?[]u8 = null;
+            defer if (owned) |t| inst.alloc.free(t);
+            var raw: []const u8 = "";
+            if (p.action == .ask) {
+                if (dialogTextFieldText()) |t| {
+                    owned = t;
+                    raw = t;
+                }
+            }
+            finishDialog(true, false, raw);
+        }
+
+        fn dialogCancel() void {
+            finishDialog(false, true, "");
+        }
+
+        fn finishDialog(confirmed: bool, cancelled: bool, raw_value: []const u8) void {
+            const p = inst.pending_dialog orelse return;
+            inst.pending_dialog = null;
+            defer inst.alloc.free(p.request_id);
+
+            var owned_value: ?[]u8 = null;
+            defer if (owned_value) |v| inst.alloc.free(v);
+            var value: []const u8 = "";
+            var err_name: ?[]const u8 = null;
+            if (p.action == .ask and confirmed) {
+                const opts = mobile_dialog.AskOptions{
+                    .required = p.required,
+                    .max_length = p.max_length,
+                    .trim = p.trim,
+                };
+                if (mobile_dialog.normalizeAskValue(inst.alloc, raw_value, opts)) |v| {
+                    owned_value = v;
+                    value = v;
+                } else |err| {
+                    err_name = switch (err) {
+                        error.InputRequired => "InputRequired",
+                        error.InputTooLong => "InputTooLong",
+                        else => "DialogFailed",
+                    };
+                }
+            }
+            const ok = err_name == null;
+            const eff_confirmed = ok and confirmed;
+            const eff_cancelled = ok and cancelled;
+            const payload = mobile_dialog.resultPayload(
+                inst.alloc,
+                p.request_id,
+                p.action,
+                ok,
+                eff_confirmed,
+                eff_cancelled,
+                value,
+                err_name,
+            ) catch return;
+            defer inst.alloc.free(payload);
+            ilog("[ios] dialog done kind={s} ok={s} confirmed={s} cancelled={s} err={s} value={s}", .{
+                p.action.name(),
+                boolStr(ok),
+                boolStr(eff_confirmed),
+                boolStr(eff_cancelled),
+                err_name orelse "",
+                value,
+            });
+            emitEventTo(p.window_id, "mobileDialog", payload);
+        }
+
+        fn dialogAutoEnv() ?[]const u8 {
+            const raw = getenv("ZILT_DIALOG_AUTO") orelse return null;
+            const s = std.mem.span(raw);
+            if (s.len == 0) return null;
+            return s;
+        }
+
+        fn dialogAutoToken(index: usize) ?[]const u8 {
+            const script = dialogAutoEnv() orelse return null;
+            var it = std.mem.splitScalar(u8, script, ',');
+            var i: usize = 0;
+            while (it.next()) |tok| : (i += 1) {
+                if (i == index) return tok;
+            }
+            return null;
+        }
+
+        fn onDialogAutoStep(_: Id, _: Sel, _: Id) callconv(.c) void {
+            const p = inst.pending_dialog orelse return;
+            const token = dialogAutoToken(p.auto_index) orelse return;
+            ilog("[ios] dialog auto kind={s} token={s}", .{ p.action.name(), token });
+            const is_ok = !std.mem.eql(u8, token, "cancel");
+            if (p.action == .ask and is_ok and std.mem.startsWith(u8, token, "ok:")) {
+                const text = token[3..];
+                if (dialogTextField()) |tf| {
+                    _ = msg1(void, tf, "setText:", objc.nsString(text.ptr, text.len));
+                }
+            }
+            // 自动路径不经过系统按钮自动 dismiss；先无动画关闭再走同一完成回调。
+            _ = objc.msgSend(*const fn (Id, Sel, bool, ?Id) callconv(.c) void)(
+                p.root,
+                objc.sel("dismissViewControllerAnimated:completion:"),
+                false,
+                @as(?Id, null),
+            );
+            if (is_ok) {
+                dialogConfirm();
+            } else {
+                dialogCancel();
+            }
         }
 
         // ------------------------------------------------------------------

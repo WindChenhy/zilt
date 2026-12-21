@@ -166,7 +166,10 @@ jobs:
             sleep 0.5
           done
           if [ "$ready" != "1" ]; then cat ws-echo.log 2>/dev/null || true; exit 1; fi
-          xcrun simctl launch --terminate-running-process "$UDID" "$BID" || true
+          # v0.12.2：对话框自动响应脚本（按展示顺序：message ok / confirm ok / confirm cancel /
+          # ask 输入 Zilt-Ask / ask 默认值 ok / ask cancel）
+          SIMCTL_CHILD_ZILT_DIALOG_AUTO="ok,ok,cancel,ok:Zilt-Ask,ok,cancel" \
+            xcrun simctl launch --terminate-running-process "$UDID" "$BID" || true
           sleep 12
 
           echo "== 进程是否还活着 =="
@@ -245,6 +248,12 @@ jobs:
           grep -qF "[ios] sql ok=true" ios-run.log
           # v0.12.1：移动端 WebSocket（NSURLSessionWebSocketTask + 本地 echo 服务）
           grep -qF "[ios] ws ok=true" ios-run.log
+          # v0.12.2：移动端异步消息对话框（UIAlertController；message / confirm / ask / 取消 / 参数非法）
+          grep -qF "[ios] dialog api=true" ios-run.log
+          grep -qF "[ios] dialog ok=true" ios-run.log
+          grep -qF "[ios] dialog presented kind=ask" ios-run.log
+          grep -qF "[ios] dialog auto kind=ask token=ok:Zilt-Ask" ios-run.log
+          grep -qF "[ios] dialog done kind=confirm ok=true confirmed=false cancelled=true" ios-run.log
           grep -qF "[ios] winListOk=true" ios-run.log
           # v0.10.8：iPhone 单 scene 的"不串"门禁
           #  - list 只有 id=1；state(2) 报 WindowNotAvailable（不返回窗口 1 的状态）

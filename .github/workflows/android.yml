@@ -187,7 +187,9 @@ jobs:
             grep -q "ws echo listening" ws-echo.log || (cat ws-echo.log; exit 1)
             adb reverse tcp:8765 tcp:8765
             adb logcat -c
-            adb shell am start -n app.ziltdemo/zilt.mobile.MainActivity --es ziltHttpProbeUrl "http://localhost:8099/ping.txt"
+            # v0.12.2：对话框自动响应脚本（message ok / confirm ok / confirm cancel /
+            # ask 输入 Zilt-Ask / ask 默认值 ok / ask cancel）
+            adb shell am start -n app.ziltdemo/zilt.mobile.MainActivity --es ziltHttpProbeUrl "http://localhost:8099/ping.txt" --es ziltDialogAuto "ok,ok,cancel,ok:Zilt-Ask,ok,cancel"
             sleep 20
             adb logcat -d -s Zilt:I > android-run.log || true
             adb exec-out screencap -p > android-shot.png || true
@@ -227,6 +229,12 @@ jobs:
             grep -qF "[android] sql ok=true" android-run.log
             # v0.12.1：移动端 WebSocket（OkHttp WebSocket + 本地 echo 服务）
             grep -qF "[android] ws ok=true" android-run.log
+            # v0.12.2：移动端异步消息对话框（AlertDialog；message / confirm / ask / 取消 / 参数非法）
+            grep -qF "[android] dialog api=true" android-run.log
+            grep -qF "[android] dialog ok=true" android-run.log
+            grep -qF "[android] dialog presented kind=ask" android-run.log
+            grep -qF "[android] dialog auto kind=ask token=ok:Zilt-Ask" android-run.log
+            grep -qF "[android] dialog done action=confirm confirmed=false cancelled=true" android-run.log
             grep -qF "[android] winListOk=true" android-run.log
             grep -qF "[android] starting window=2" android-run.log
             grep -qF "[android] win2Ok=true" android-run.log

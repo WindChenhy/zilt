@@ -126,7 +126,8 @@ headless / MCP / server、更新器、打包。
 **移动端（两端对等 28 项）**：窗口 + **多窗口**（Android 多 Activity；iOS UIScene——iPad 可开第二窗口，iPhone 系统只允许单 scene）、资产服务、IPC / 事件、
 capability ACL、受限 fs（仅 app 私有目录）、`store`（Keychain / Keystore）、`http`、`sql`（系统 SQLite）、`websocket`（系统 WebSocket）、通知 / 剪贴板 / 深链 / sysinfo、
 `barcode`（无相机/未授权返回错误）/ `nfc`（NDEF 读 + 写；无硬件返回 `NfcUnavailable`）/  `share` / `haptics` / `safe_area` / `orientation` / `mobile_lifecycle` / `picker` / `mobile_plugins` /
-`geolocation` / `biometrics` / `native_plugins` / `push`（APNs / FCM；未配置或模拟器返回明确错误码）。
+`geolocation` / `biometrics` / `native_plugins` / `push`（APNs / FCM；未配置或模拟器返回明确错误码）；
+另有不登记 `.dialog` 的异步消息对话框 `mobile.dialog.message / confirm / ask`（返回 Promise；iOS `UIAlertController` / Android `AlertDialog`）。
 
 **相对 Tauri 2 / Wails 3 的不同**（完整差距登记见 [`docs/COMPARISON_TAURI2_WAILS3.md`](docs/COMPARISON_TAURI2_WAILS3.md)，
 版本安排见 [`docs/ROADMAP.md`](docs/ROADMAP.md)）：差分更新 + 健康回滚（Windows / Linux）；AppImage 自包含 WebKit；Wayland 全局快捷键双路
@@ -135,8 +136,9 @@ WebView2 四供应模式；插件语言无关（进程外 MCP stdio，任意语�
 
 **边界（如实标注）**：移动端无 headless / MCP / server / 桌面式进程外插件 / 应用内更新；JS 插件宿主可用；
 多窗口 Android 走多 Activity、iOS 走 UIScene（**iPhone 同时只显示一个 scene，`create` 返回 `{id:null}`**；
-iPad 真多 scene，场景激活经模板自带的 Swift 薄封装走公开 API；构建环境缺 `swiftc` 时才回落到私有桥接初始化器）；`dialog` 在移动端不桥接
-（同步模态与异步 picker 会死锁），文件选择/保存/文件夹走 `mobile.pick` / `mobile.save` / `mobile.pickFolder`；`fs` 仅 app 私有目录；App Links / Universal Links
+iPad 真多 scene，场景激活经模板自带的 Swift 薄封装走公开 API；构建环境缺 `swiftc` 时才回落到私有桥接初始化器）；同步 `dialog` 在移动端不桥接
+（同步模态与异步 picker 会死锁），文件选择/保存/文件夹走 `mobile.pick` / `mobile.save` / `mobile.pickFolder`，消息/确认/输入对话框走异步
+`mobile.dialog.message / confirm / ask`（`mobileDialog` 事件，不登记 `.dialog`）；`fs` 仅 app 私有目录；App Links / Universal Links
 需站点文件 + 真机验证；三端 `http` 的 `insecure_tls` 与 `upload_resumable` 一律拒绝，iOS 不支持
 `follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel / 二进制 IPC；
 server TLS 由外层反代承担；插件宿主代理是**协作式边界**
