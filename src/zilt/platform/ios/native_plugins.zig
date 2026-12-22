@@ -19,7 +19,7 @@ pub const max_plugins = 16;
 
 /// v0.12.3：C ABI 调用上下文（`extern` 布局与 ObjC 侧 `zilt_native_invoke_ctx` 一致）。
 ///   offset 0: window_id      调用方窗口 id（1 起；0 表示无窗口）
-///   offset 4: is_main_thread 1 = 回调已在主线程派发（v0.12.3 起恒为 1）
+///   offset 4: is_main_thread 1 = 回调在主线程执行（iOS 由 WebKit 主线程回调，如实标记）
 ///   offset 8: view_controller 调用方 UIViewController*（可为 null；仅 iOS）
 pub const InvokeContext = extern struct {
     window_id: u32,

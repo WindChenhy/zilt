@@ -1014,8 +1014,8 @@ const r = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 })
 - Android：`Bridge.NativePlugin.invokeWithContext(ctx, command, argsJson)`；`ctx` 为
   `Bridge.NativePluginContext(windowId, activity, webView, mainThread)`，`toJson()` 输出
   `{windowId, hasActivity, hasWebView, mainThread, platform:"android"}`。
-- 主线程派发：iOS 在 WebKit 主线程直接调用，非主线程时经 `dispatch_async_f` 封送到主队列
-  （`is_main_thread` 恒为 1）；Android 经 `Handler(Looper.getMainLooper())` 派发（已在主线程直接调用）。
+- 主线程派发：iOS 由 WebKit 在主线程回调并如实标记 `is_main_thread`（不做跨线程封送）；
+  Android 经 `Handler(Looper.getMainLooper())` 派发（已在主线程则直接调用），CI 断言 `mainThread:true`。
 - 路由：两端按 `requestId → window_id`（`src/zilt/mobile_native.zig::RequestWindows`，容量 32）
   把 `nativePluginResult` 只投递到发起 webview，结果回传后释放登记；新建窗口/多窗口并发不串。
 - 兼容 shim：iOS 旧 `zilt_native_plugin_register` / 旧 `InvokeFn` 走内部适配（忽略上下文但仍在

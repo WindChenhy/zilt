@@ -63,7 +63,7 @@
 - [x] iOS C ABI：新增 `zilt_native_plugin_register_ex`，回调携带 `zilt_native_invoke_ctx { window_id, is_main_thread, view_controller }`（调用方 `UIViewController`），按调用 webview 路由
 - [x] Android JNI：`Bridge.NativePlugin.invokeWithContext(ctx, ...)` 携带 `NativePluginContext(windowId, activity, webView, mainThread)` 与窗口 id；Zig 调 `invokeNativePluginWithContext` 传入调用方 `window_id`，宿主按调用 webview 路由
 - [x] 旧 ABI / 旧签名保留兼容 shim：iOS 旧 `zilt_native_plugin_register` / 旧 `InvokeFn` 内部适配；Android `invokeWithContext` 默认实现委托旧 `invoke`，旧 `invokeNativePlugin` 保留并回落当前 Activity/WebView；示例新增 `legacyNative` 走旧签名
-- [x] `nativePlugins.invoke` 从发起窗口取得上下文，主线程派发（iOS 主线程直调 + 非主线程 `dispatch_async_f` 封送；Android `Handler(mainLooper)`）；`nativePluginResult` 按 `requestId → window_id` 路由（`mobile_native.RequestWindows`）
+- [x] `nativePlugins.invoke` 从发起窗口取得上下文，主线程派发（iOS WebKit 主线程回调并如实标记 `is_main_thread`；Android `Handler(mainLooper)`）；`nativePluginResult` 按 `requestId → window_id` 路由（`mobile_native.RequestWindows`）
 
 **验证**
 - [x] 单测：`mobile_native.zig` 2 项（路由表 add/覆盖/remove/reset + 空/超长/满表边界）；`platform/ios/native_plugins.zig` 3 项（`InvokeContext` C 布局、新 ABI 上下文、旧 ABI 兼容回归 + 错误路径）；`zig build test --summary all`：666 通过 / 5 skip / 1 既有 AppContainer(D: ACL) 失败

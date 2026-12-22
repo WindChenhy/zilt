@@ -49,8 +49,6 @@ const entry_path = "/index.html";
 
 extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, delegate: ?Id) c_int;
 extern "c" fn dispatch_queue_create(label: [*:0]const u8, attr: ?*anyopaque) ?*anyopaque;
-extern "c" fn dispatch_get_main_queue() ?*anyopaque;
-extern "c" fn dispatch_async_f(queue: ?*anyopaque, context: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
 extern "c" fn class_copyMethodList(cls: ?*anyopaque, out_count: *c_uint) ?[*]?*anyopaque;
 extern "c" fn method_getName(m: ?*anyopaque) ?*anyopaque;
 extern "c" fn sel_getName(s: ?*anyopaque) [*:0]const u8;
@@ -609,25 +607,8 @@ fn Backend(comptime config: Config) type {
             payload: []const u8 = "null",
         };
 
-        const PluginInvokeWork = struct {
-            window_id: u32,
-            plugin: []u8,
-            command: []u8,
-            payload: []u8,
-            request_id: []u8,
-
-            fn free(self: *PluginInvokeWork) void {
-                const a = std.heap.page_allocator;
-                a.free(self.plugin);
-                a.free(self.command);
-                a.free(self.payload);
-                a.free(self.request_id);
-                a.destroy(self);
-            }
-        };
-
-        /// v0.12.3：在主线程带调用方窗口上下文派发插件回调。
-        /// 上下文 = window_id + 是否主线程（恒为 1）+ 调用方 UIViewController。
+        /// v0.12.3：带调用方窗口上下文派发插件回调。
+        /// 上下文 = window_id + 是否主线程（WebKit 回调本就主线程送达，如实标记）+ 调用方 UIViewController。
         fn invokeNativePluginNow(
             alloc: std.mem.Allocator,
             window_id: u32,
@@ -637,17 +618,18 @@ fn Backend(comptime config: Config) type {
             request_id: []const u8,
         ) ![]u8 {
             const vc: ?*anyopaque = if (inst.vcForWindow(window_id)) |v| @ptrCast(v) else null;
+            const on_main = msg0(bool, objc.cls("NSThread"), "isMainThread");
             const ctx: native_plugins.InvokeContext = .{
                 .window_id = window_id,
-                .is_main_thread = 1,
+                .is_main_thread = if (on_main) 1 else 0,
                 .view_controller = vc,
             };
             if (request_id.len != 0) {
                 _ = inst.plugin_windows.add(request_id, window_id);
                 inst.plugin_fallback_win = window_id;
             }
-            ilog("[ios] nativePlugin invoke plugin={s} cmd={s} id={s} win={d} vc={s} main=1", .{
-                plugin, command, request_id, window_id, boolStr(vc != null),
+            ilog("[ios] nativePlugin invoke plugin={s} cmd={s} id={s} win={d} vc={s} main={s}", .{
+                plugin, command, request_id, window_id, boolStr(vc != null), boolStr(on_main),
             });
             const res = native_plugins.invoke(alloc, plugin, command, payload, request_id, ctx) catch |e| {
                 ilog("[ios] nativePlugin invoke failed: {s}", .{@errorName(e)});
@@ -657,37 +639,6 @@ fn Backend(comptime config: Config) type {
             return res;
         }
 
-        fn pluginInvokeOnMainThread(raw: ?*anyopaque) callconv(.c) void {
-            const w: *PluginInvokeWork = @ptrCast(@alignCast(raw orelse return));
-            defer w.free();
-            const a = std.heap.page_allocator;
-            const res = invokeNativePluginNow(a, w.window_id, w.plugin, w.command, w.payload, w.request_id) catch |e| {
-                ilog("[ios] nativePlugin invoke failed: {s}", .{@errorName(e)});
-                return;
-            };
-            a.free(res);
-        }
-
-        /// 非主线程调用兜底：复制参数后 `dispatch_async_f` 到主队列（结果仍走事件回传）。
-        fn enqueuePluginInvokeOnMain(
-            window_id: u32,
-            plugin: []const u8,
-            command: []const u8,
-            payload: []const u8,
-            request_id: []const u8,
-        ) !void {
-            const a = std.heap.page_allocator;
-            const w = try a.create(PluginInvokeWork);
-            w.* = .{
-                .window_id = window_id,
-                .plugin = try a.dupe(u8, plugin),
-                .command = try a.dupe(u8, command),
-                .payload = try a.dupe(u8, payload),
-                .request_id = try a.dupe(u8, request_id),
-            };
-            dispatch_async_f(dispatch_get_main_queue(), w, &pluginInvokeOnMainThread);
-        }
-
         fn nativePluginEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
             const parsed = std.json.parseFromSlice(NativePluginArgs, alloc, args_json, .{ .ignore_unknown_fields = true }) catch
                 return error.InvalidArgs;
@@ -695,14 +646,7 @@ fn Backend(comptime config: Config) type {
             const a = parsed.value;
             if (std.mem.eql(u8, action, "list")) return native_plugins.list(alloc);
             if (std.mem.eql(u8, action, "invoke")) {
-                const on_main = msg0(bool, objc.cls("NSThread"), "isMainThread");
-                if (on_main) return invokeNativePluginNow(alloc, window_id, a.plugin, a.command, a.payload, a.request_id);
-                // v0.12.3：主线程派发——非主线程先同步校验，再封送到主队列
-                try native_plugins.check(alloc, a.plugin, a.command, a.request_id);
-                try enqueuePluginInvokeOnMain(window_id, a.plugin, a.command, a.payload, a.request_id);
-                return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
-                    std.json.fmt(a.request_id, .{}),
-                });
+                return invokeNativePluginNow(alloc, window_id, a.plugin, a.command, a.payload, a.request_id);
             }
             return error.UnknownNativePluginAction;
         }
