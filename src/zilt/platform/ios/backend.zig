@@ -39,6 +39,7 @@ const window_table = @import("../../window_table.zig");
 const sqlite = @import("../../sqlite_ffi.zig");
 const ws_bridge = @import("ws_bridge.zig");
 const mobile_dialog = @import("../../mobile_dialog.zig");
+const mobile_native = @import("../../mobile_native.zig");
 
 pub const platform_name = "ios";
 
@@ -48,6 +49,8 @@ const entry_path = "/index.html";
 
 extern "c" fn UIApplicationMain(argc: c_int, argv: [*]?[*:0]u8, principal: ?Id, delegate: ?Id) c_int;
 extern "c" fn dispatch_queue_create(label: [*:0]const u8, attr: ?*anyopaque) ?*anyopaque;
+extern "c" fn dispatch_get_main_queue() ?*anyopaque;
+extern "c" fn dispatch_async_f(queue: ?*anyopaque, context: ?*anyopaque, work: *const fn (?*anyopaque) callconv(.c) void) void;
 extern "c" fn class_copyMethodList(cls: ?*anyopaque, out_count: *c_uint) ?[*]?*anyopaque;
 extern "c" fn method_getName(m: ?*anyopaque) ?*anyopaque;
 extern "c" fn sel_getName(s: ?*anyopaque) [*:0]const u8;
@@ -94,8 +97,6 @@ const probe_js =
     \\  try { info = await window.zilt.invoke("__zilt.system", { action: "info", kind: "os" }); }
     \\  catch (e) { info = null; }
     \\  let share = null, haptic = null, notif = null;
-    \\  try { share = await window.zilt.invoke("__zilt.mobile", { action: "share", text: "zilt share", url: "https://zilt.app", title: "Zilt" }); }
-    \\  catch (e) { share = "ERR:" + String(e); }
     \\  try { haptic = await window.zilt.invoke("__zilt.mobile", { action: "haptic", kind: "medium" }); }
     \\  catch (e) { haptic = "ERR:" + String(e); }
     \\  try { notif = await window.zilt.invoke("__zilt.notification", { action: "show", title: "Zilt iOS", body: "hello" }); }
@@ -128,6 +129,17 @@ const probe_js =
     \\    nativeOk = nativeList.length > 0 && r && r.n === 7;
     \\    if (!nativeOk) nativeErr = r && (r.error || JSON.stringify(r));
     \\  } catch (e) { nativeOk = false; nativeErr = String(e); }
+    \\  // v0.12.3：原生插件窗口上下文（新 ABI：windowId / UIViewController / 主线程）
+    \\  // 与旧 ABI 兼容 shim（legacyNative 仍走旧注册签名）
+    \\  let nativeCtxOk = false, legacyOk = false, nativeCtx = null;
+    \\  try {
+    \\    const rc = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 });
+    \\    nativeCtx = rc && rc.ctx || null;
+    \\    nativeCtxOk = !!(nativeCtx && nativeCtx.windowId === 1
+    \\      && nativeCtx.hasViewController === true && nativeCtx.mainThread === true);
+    \\    const lg = await window.zilt.nativePlugins.invoke("legacyNative", "echo", { legacy: 1 });
+    \\    legacyOk = !!(lg && lg.legacy === 1);
+    \\  } catch (e) { nativeCtxOk = false; legacyOk = false; }
     \\  let winListOk = false, winList = null;
     \\  try {
     \\    winList = await window.zilt.window.list();
@@ -288,6 +300,10 @@ const probe_js =
     \\        && !!bad && bad.ok === false && bad.error === "InvalidDialogArgs";
     \\    } catch (e) { dialogErr = String(e); }
     \\  }
+    \\  // v0.12.2 修复：分享面板模态会阻塞后续 UIAlertController（presentedViewController 非空
+    \\  // → DialogInProgress），因此放到对话框断言之后再打开安全分享面板。
+    \\  try { share = await window.zilt.invoke("__zilt.mobile", { action: "share", text: "zilt share", url: "https://zilt.app", title: "Zilt" }); }
+    \\  catch (e) { share = "ERR:" + String(e); }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.iosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
@@ -307,6 +323,7 @@ const probe_js =
     \\             shareOk: share && share.ok === true, hapticOk: haptic && haptic.ok === true,
     \\             notifOk: notif !== null && String(notif) !== "null", geoWired: geoWired,
     \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList, nativeErr: nativeErr,
+    \\             nativeCtxOk: nativeCtxOk, legacyOk: legacyOk, nativeCtx: nativeCtx,
     \\             winListOk: winListOk, winList: winList,
     \\             winMode: winMode, createdId: createdId, win2Ok: win2Ok, state2Ok: state2Ok,
     \\             winSingleOk: winSingleOk, winGhostOk: winGhostOk,
@@ -406,8 +423,9 @@ fn Backend(comptime config: Config) type {
         /// v0.10.7：生物识别（LAContext；reply 用全局 block，无捕获）
         pending_biometric_id: ?[]u8 = null,
         pending_biometric_win: u32 = 1,
-        /// 原生插件结果回传窗口（按最近的 invoke；插件是同步返回，单飞足够）
-        pending_plugin_win: u32 = 1,
+        /// v0.10.7：原生插件结果回传窗口（v0.12.3：按 requestId 路由到发起窗口，支持并发/多窗）
+        plugin_windows: mobile_native.RequestWindows = .{},
+        plugin_fallback_win: u32 = 1,
         /// v0.10.12：真实窗口注册表（固定 8 槽；表满 create 显式 WindowLimitReached，
         /// 释放后 id 按最小空闲复用——策略见 window_table.zig）
         wins: window_table.Registry = .{},
@@ -569,9 +587,18 @@ fn Backend(comptime config: Config) type {
 
         fn pluginEmit(message_json: []const u8) void {
             ilog("[ios] nativePluginResult {s}", .{message_json});
+            // v0.12.3：按 requestId 路由回发起窗口（旧 ABI 插件同样适用）
+            var win: u32 = inst.plugin_fallback_win;
+            const rid = jsonField(message_json, "requestId");
+            if (rid.len != 0) {
+                if (inst.plugin_windows.windowOf(rid)) |w| {
+                    win = w;
+                    inst.plugin_windows.remove(rid);
+                }
+            }
             const ev = ipc.encodeEvent(inst.alloc, "nativePluginResult", message_json) catch return;
             defer inst.alloc.free(ev);
-            inst.deliverTo(inst.pending_plugin_win, ev);
+            inst.deliverTo(win, ev);
         }
 
         const NativePluginArgs = struct {
@@ -582,6 +609,85 @@ fn Backend(comptime config: Config) type {
             payload: []const u8 = "null",
         };
 
+        const PluginInvokeWork = struct {
+            window_id: u32,
+            plugin: []u8,
+            command: []u8,
+            payload: []u8,
+            request_id: []u8,
+
+            fn free(self: *PluginInvokeWork) void {
+                const a = std.heap.page_allocator;
+                a.free(self.plugin);
+                a.free(self.command);
+                a.free(self.payload);
+                a.free(self.request_id);
+                a.destroy(self);
+            }
+        };
+
+        /// v0.12.3：在主线程带调用方窗口上下文派发插件回调。
+        /// 上下文 = window_id + 是否主线程（恒为 1）+ 调用方 UIViewController。
+        fn invokeNativePluginNow(
+            alloc: std.mem.Allocator,
+            window_id: u32,
+            plugin: []const u8,
+            command: []const u8,
+            payload: []const u8,
+            request_id: []const u8,
+        ) ![]u8 {
+            const vc: ?*anyopaque = if (inst.vcForWindow(window_id)) |v| @ptrCast(v) else null;
+            const ctx: native_plugins.InvokeContext = .{
+                .window_id = window_id,
+                .is_main_thread = 1,
+                .view_controller = vc,
+            };
+            if (request_id.len != 0) {
+                _ = inst.plugin_windows.add(request_id, window_id);
+                inst.plugin_fallback_win = window_id;
+            }
+            ilog("[ios] nativePlugin invoke plugin={s} cmd={s} id={s} win={d} vc={s} main=1", .{
+                plugin, command, request_id, window_id, boolStr(vc != null),
+            });
+            const res = native_plugins.invoke(alloc, plugin, command, payload, request_id, ctx) catch |e| {
+                ilog("[ios] nativePlugin invoke failed: {s}", .{@errorName(e)});
+                return e;
+            };
+            ilog("[ios] nativePlugin dispatched id={s} win={d}", .{ request_id, window_id });
+            return res;
+        }
+
+        fn pluginInvokeOnMainThread(raw: ?*anyopaque) callconv(.c) void {
+            const w: *PluginInvokeWork = @ptrCast(@alignCast(raw orelse return));
+            defer w.free();
+            const a = std.heap.page_allocator;
+            const res = invokeNativePluginNow(a, w.window_id, w.plugin, w.command, w.payload, w.request_id) catch |e| {
+                ilog("[ios] nativePlugin invoke failed: {s}", .{@errorName(e)});
+                return;
+            };
+            a.free(res);
+        }
+
+        /// 非主线程调用兜底：复制参数后 `dispatch_async_f` 到主队列（结果仍走事件回传）。
+        fn enqueuePluginInvokeOnMain(
+            window_id: u32,
+            plugin: []const u8,
+            command: []const u8,
+            payload: []const u8,
+            request_id: []const u8,
+        ) !void {
+            const a = std.heap.page_allocator;
+            const w = try a.create(PluginInvokeWork);
+            w.* = .{
+                .window_id = window_id,
+                .plugin = try a.dupe(u8, plugin),
+                .command = try a.dupe(u8, command),
+                .payload = try a.dupe(u8, payload),
+                .request_id = try a.dupe(u8, request_id),
+            };
+            dispatch_async_f(dispatch_get_main_queue(), w, &pluginInvokeOnMainThread);
+        }
+
         fn nativePluginEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
             const parsed = std.json.parseFromSlice(NativePluginArgs, alloc, args_json, .{ .ignore_unknown_fields = true }) catch
                 return error.InvalidArgs;
@@ -589,14 +695,14 @@ fn Backend(comptime config: Config) type {
             const a = parsed.value;
             if (std.mem.eql(u8, action, "list")) return native_plugins.list(alloc);
             if (std.mem.eql(u8, action, "invoke")) {
-                inst.pending_plugin_win = window_id;
-                ilog("[ios] nativePlugin invoke plugin={s} cmd={s} id={s}", .{ a.plugin, a.command, a.request_id });
-                const res = native_plugins.invoke(alloc, a.plugin, a.command, a.payload, a.request_id) catch |e| {
-                    ilog("[ios] nativePlugin invoke failed: {s}", .{@errorName(e)});
-                    return e;
-                };
-                ilog("[ios] nativePlugin dispatched id={s}", .{a.request_id});
-                return res;
+                const on_main = msg0(bool, objc.cls("NSThread"), "isMainThread");
+                if (on_main) return invokeNativePluginNow(alloc, window_id, a.plugin, a.command, a.payload, a.request_id);
+                // v0.12.3：主线程派发——非主线程先同步校验，再封送到主队列
+                try native_plugins.check(alloc, a.plugin, a.command, a.request_id);
+                try enqueuePluginInvokeOnMain(window_id, a.plugin, a.command, a.payload, a.request_id);
+                return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
+                    std.json.fmt(a.request_id, .{}),
+                });
             }
             return error.UnknownNativePluginAction;
         }
@@ -1745,6 +1851,11 @@ fn Backend(comptime config: Config) type {
                         ilog("[ios] nativeOk={s} nativeList={s} nativeErr={s}", .{
                             jsonField(ev.payload_json, "nativeOk"),  jsonField(ev.payload_json, "nativeList"),
                             jsonField(ev.payload_json, "nativeErr"),
+                        });
+                        // v0.12.3：原生插件窗口上下文 + 旧 ABI 兼容
+                        ilog("[ios] nativeCtx ok={s} legacyOk={s} ctx={s}", .{
+                            jsonField(ev.payload_json, "nativeCtxOk"), jsonField(ev.payload_json, "legacyOk"),
+                            jsonField(ev.payload_json, "nativeCtx"),
                         });
                         ilog("[ios] winListOk={s} winList={s}", .{
                             jsonField(ev.payload_json, "winListOk"), jsonField(ev.payload_json, "winList"),

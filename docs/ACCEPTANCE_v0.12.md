@@ -6,7 +6,7 @@
 
 ## 通用门禁（每个切片完成时都要过）
 
-- [x] `zig build test --summary all`：654 通过 / 5 skip / 1 失败（既有 `AppContainer` 用例受本机 D: 盘 ACL 限制，非本次改动；新增 2 项 SQL 单测通过）
+- [x] `zig build test --summary all`：666 通过 / 5 skip / 1 失败（既有 `AppContainer` 用例受本机 D: 盘 ACL 限制，非本次改动；0.12.3 新增 5 项单测通过）
 - [x] `zig build` / `zig build check-docs` / `zig build check-governance` / `zig build check-plugin-api` 通过
 - [x] `node scripts/check-runtime-js.mjs`、`node scripts/test-wml.mjs`、`node scripts/check-templates.mjs` 通过
 - [x] `zig build mobile-ios-lib` 编译通过（3 ABI）；iOS CI 链接 `-lsqlite3` 并模拟器运行通过
@@ -53,21 +53,23 @@
 **验证**
 - [x] 单测：action 分派 / 参数校验 / 结果 JSON 形状（`src/zilt/mobile_dialog.zig` 新增 3 项 + `builtin.zig` 参数序列化 1 项；`zig build test --summary all`：661 通过 / 5 skip / 0 失败）
 - [ ] 模拟器 / emulator CI：message / confirm / ask 结果与取消路径（自动点按或原生回调路径）
-  - 已接入：`ZILT_DIALOG_AUTO`（iOS）/ `ziltDialogAuto`（Android）按序自动响应；CI 断言 `dialog api=true`、`dialog ok=true`、`dialog presented kind=ask`、`dialog auto kind=ask token=ok:Zilt-Ask`、`dialog done kind=confirm ok=true confirmed=false cancelled=true`（iOS）/ `dialog done action=confirm confirmed=false cancelled=true`（Android）——模拟器 / emulator 运行证据待 CI
+  - 已接入：`ZILT_DIALOG_AUTO`（iOS）/ `ziltDialogAuto`（Android）按序自动响应；CI 断言 `dialog api=true`、`dialog ok=true`、`dialog presented kind=ask`、`dialog auto kind=ask token=ok:Zilt-Ask`、`dialog done kind=confirm ok=true confirmed=false cancelled=true`（iOS）/ `dialog done action=confirm confirmed=false cancelled=true`（Android）
+  - Android run 50822157421 通过（`dialog ok=true`）；iOS 首轮 run 50822157159 因 runner 未分配到（cancelled）未执行，重跑暴露探针顺序问题：分享面板（`UIActivityViewController`）先于对话框打开 → `presentedViewController` 非空 → `DialogInProgress`。已在 0.12.3 修复（iOS 探针把 share 移到对话框断言之后），iOS 证据待 0.12.3 CI 复核
 - [x] 文档：§6.4 / §2.8 同步（另含 §6.1 / §6.5 / 事件表 / README 边界）
 
 ## 0.12.3 原生插件窗口上下文
 
 **功能**
-- [ ] iOS C ABI：命令回调携带调用方 `UIViewController` 上下文（window_id / context），按调用 webview 路由
-- [ ] Android JNI：命令回调携带调用方 `Activity` 上下文与 window_id；宿主按调用 webview 路由
-- [ ] 旧 ABI / 旧签名保留兼容 shim（旧插件不破坏）
-- [ ] `nativePlugins.invoke` 从发起窗口取得上下文，主线程派发
+- [x] iOS C ABI：新增 `zilt_native_plugin_register_ex`，回调携带 `zilt_native_invoke_ctx { window_id, is_main_thread, view_controller }`（调用方 `UIViewController`），按调用 webview 路由
+- [x] Android JNI：`Bridge.NativePlugin.invokeWithContext(ctx, ...)` 携带 `NativePluginContext(windowId, activity, webView, mainThread)` 与窗口 id；Zig 调 `invokeNativePluginWithContext` 传入调用方 `window_id`，宿主按调用 webview 路由
+- [x] 旧 ABI / 旧签名保留兼容 shim：iOS 旧 `zilt_native_plugin_register` / 旧 `InvokeFn` 内部适配；Android `invokeWithContext` 默认实现委托旧 `invoke`，旧 `invokeNativePlugin` 保留并回落当前 Activity/WebView；示例新增 `legacyNative` 走旧签名
+- [x] `nativePlugins.invoke` 从发起窗口取得上下文，主线程派发（iOS 主线程直调 + 非主线程 `dispatch_async_f` 封送；Android `Handler(mainLooper)`）；`nativePluginResult` 按 `requestId → window_id` 路由（`mobile_native.RequestWindows`）
 
 **验证**
-- [ ] 单测：上下文结构 / 旧 ABI 兼容回归
-- [ ] 模拟器 / emulator CI：原生插件收到非空上下文且 window_id 匹配、UI 线程标记正确
-- [ ] 文档：§6.4 / §6.9 / ROADMAP 边界同步
+- [x] 单测：`mobile_native.zig` 2 项（路由表 add/覆盖/remove/reset + 空/超长/满表边界）；`platform/ios/native_plugins.zig` 3 项（`InvokeContext` C 布局、新 ABI 上下文、旧 ABI 兼容回归 + 错误路径）；`zig build test --summary all`：666 通过 / 5 skip / 1 既有 AppContainer(D: ACL) 失败
+- [x] `zig build mobile-ios-lib`（3 ABI）、`zig build mobile-android-lib`（arm64-v8a + x86_64）编译通过
+- [ ] 模拟器 / emulator CI：断言 `[ios] nativeCtx ok=true legacyOk=true`、`[android] nativeCtx ok=true legacyOk=true`（上下文非空 / `windowId` 匹配 / UI 线程标记 / 旧签回显）——CI 运行证据待出
+- [x] 文档：§2.8 / §6.4 / §6.9 / ROADMAP 同步；`check-docs` 绿
 
 ## 0.12.4 可复用库 I：Zig 包 + 插件 SDK
 

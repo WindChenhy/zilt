@@ -82,6 +82,8 @@ pub const mobile_ios_native_plugins = @import("platform/ios/native_plugins.zig")
 pub const mobile_ios_ws_bridge = if (builtin.os.tag == .ios) @import("platform/ios/ws_bridge.zig") else struct {};
 /// v0.12.1：移动端 WebSocket 共享纯逻辑（事件载荷 / id→窗口映射）
 pub const mobile_ws = @import("mobile_ws.zig");
+/// v0.12.3：移动端原生插件共享纯逻辑（requestId→发起窗口路由表）
+pub const mobile_native = @import("mobile_native.zig");
 
 /// 运行应用（入口）。config 为编译期值（commands 等类型字段要求）。
 /// 平台选择与契约校验在 `platform/mod.zig`，本函数只做转发。
@@ -92,6 +94,8 @@ pub fn run(comptime config: Config) !void {
 test {
     _ = @import("window_table.zig");
     _ = @import("mobile_ws.zig");
+    _ = @import("mobile_native.zig");
+    _ = @import("platform/ios/native_plugins.zig");
     _ = @import("mobile_dialog.zig");
     _ = @import("version.zig");
     _ = @import("protocol.zig");

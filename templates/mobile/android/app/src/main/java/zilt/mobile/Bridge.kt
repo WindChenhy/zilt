@@ -262,11 +262,30 @@ object Bridge {
         activity?.requestLocation(requestId)
     }
 
+    // v0.12.3：原生插件调用上下文（调用方 Activity / WebView + window_id + 主线程标记）
+    class NativePluginContext(
+        val windowId: Int,
+        val activity: Activity?,
+        val webView: WebView?,
+        val mainThread: Boolean,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("windowId", windowId)
+            .put("hasActivity", activity != null)
+            .put("hasWebView", webView != null)
+            .put("mainThread", mainThread)
+            .put("platform", "android")
+    }
+
     // v0.10.7：原生插件注册表（应用在启动时注册；同一进程，无沙箱）
     interface NativePlugin {
         val name: String
         val commands: List<String>
         fun invoke(command: String, argsJson: String): String
+
+        /** v0.12.3：携带窗口上下文的回调；旧插件只实现 invoke 时由默认实现兜底（兼容 shim）。 */
+        fun invokeWithContext(ctx: NativePluginContext, command: String, argsJson: String): String =
+            invoke(command, argsJson)
     }
 
     private val nativePlugins = LinkedHashMap<String, NativePlugin>()
@@ -289,22 +308,49 @@ object Bridge {
         return arr.toString()
     }
 
+    private fun isMainThread(): Boolean = Looper.myLooper() == Looper.getMainLooper()
+
+    /** v0.10.7 旧签名兼容 shim：无 window_id 时回落到当前 Activity/WebView。 */
     @JvmStatic
     fun invokeNativePlugin(plugin: String, command: String, argsJson: String, requestId: String) {
-        val p = nativePlugins[plugin]
-        if (p == null) {
-            nativeOnNativePluginResult(requestId, false, "UnknownPlugin")
-            return
+        invokeNativePluginWithContext(plugin, command, argsJson, requestId, 0)
+    }
+
+    /** v0.12.3：按调用 webview 的 window_id 取上下文并在主线程派发。 */
+    @JvmStatic
+    fun invokeNativePluginWithContext(
+        plugin: String,
+        command: String,
+        argsJson: String,
+        requestId: String,
+        windowId: Int,
+    ) {
+        val work = Runnable {
+            val onMain = isMainThread()
+            val act = activities[windowId] ?: if (windowId <= 0) activity else null
+            val wv = windows[windowId] ?: if (windowId <= 0) webView else null
+            val resolvedId = if (windowId > 0) {
+                windowId
+            } else {
+                activities.entries.firstOrNull { it.value === act }?.key ?: 0
+            }
+            val ctx = NativePluginContext(resolvedId, act, wv, onMain)
+            val p = nativePlugins[plugin]
+            if (p == null) {
+                nativeOnNativePluginResult(requestId, false, "UnknownPlugin")
+                return@Runnable
+            }
+            if (!p.commands.contains(command)) {
+                nativeOnNativePluginResult(requestId, false, "UnknownCommand")
+                return@Runnable
+            }
+            try {
+                nativeOnNativePluginResult(requestId, true, p.invokeWithContext(ctx, command, argsJson))
+            } catch (e: Exception) {
+                nativeOnNativePluginResult(requestId, false, e.message ?: e.javaClass.simpleName)
+            }
         }
-        if (!p.commands.contains(command)) {
-            nativeOnNativePluginResult(requestId, false, "UnknownCommand")
-            return
-        }
-        try {
-            nativeOnNativePluginResult(requestId, true, p.invoke(command, argsJson))
-        } catch (e: Exception) {
-            nativeOnNativePluginResult(requestId, false, e.message ?: e.javaClass.simpleName)
-        }
+        if (isMainThread()) work.run() else main.post(work)
     }
 
     // v0.10.7：生物识别（结果走 nativeOnBiometricResult）

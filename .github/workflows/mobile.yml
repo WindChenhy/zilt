@@ -15,6 +15,7 @@ on:
       - "src/zilt/platform/ios/**"
       - "src/mobile_ios_main.zig"
       - "src/zilt/mobile_store.zig"
+      - "src/zilt/mobile_native.zig"
       - "src/tools/mobile_cli.zig"
       - "src/zilt/platform/mod.zig"
       - "src/zilt/platform/interface.zig"
@@ -238,6 +239,8 @@ jobs:
           grep -qF "[ios] geoWired=true" ios-run.log
           grep -qF "[ios] bioWired=true" ios-run.log
           grep -qF "[ios] nativeOk=true" ios-run.log
+          # v0.12.3：原生插件窗口上下文（UIViewController / windowId / 主线程）+ 旧 ABI 兼容
+          grep -qF "[ios] nativeCtx ok=true legacyOk=true" ios-run.log
           # v0.11.0：条码 API 注入（真开相机在模拟器上会一直等取消，不在 CI 里跑）
           grep -qF "[ios] barcode api=true" ios-run.log
           # v0.11.0：NFC API 注入（真机手测读/写；CI 不打开系统 NFC 界面）

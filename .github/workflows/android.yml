@@ -13,6 +13,7 @@ on:
       - "src/zilt/platform/android/**"
       - "src/mobile_android_main.zig"
       - "src/zilt/mobile_store.zig"
+      - "src/zilt/mobile_native.zig"
       - "src/tools/mobile_cli.zig"
       - "src/zilt/platform/mod.zig"
       - "src/zilt/platform/interface.zig"
@@ -31,6 +32,7 @@ on:
       - "src/zilt/platform/android/**"
       - "src/mobile_android_main.zig"
       - "src/zilt/mobile_store.zig"
+      - "src/zilt/mobile_native.zig"
       - "templates/mobile/android/**"
       - "build.zig"
       - ".github/workflows/android.yml"
@@ -221,6 +223,8 @@ jobs:
             grep -qF "[android] geoWired=true" android-run.log
             grep -qF "[android] bioWired=true" android-run.log
             grep -qF "[android] nativeOk=true" android-run.log
+            # v0.12.3：原生插件窗口上下文（Activity / windowId / 主线程）+ 旧签名兼容
+            grep -qF "[android] nativeCtx ok=true legacyOk=true" android-run.log
             # v0.11.0：条码 API 已注入（真开相机会挡住后续断言，故只验 API）
             grep -qF "[android] barcode api=true nfc api=true" android-run.log
             # v0.11.1：远程推送 API 已注入（未配置 google-services 时 register 返回 PushUnconfigured）

@@ -18,7 +18,7 @@ const app = @import("app_config");
 const meta = @import("app_meta");
 const native_plugins = zilt.mobile_ios_native_plugins;
 
-/// v0.10.7：原生插件注册（ObjC/Swift 在启动前调用）。
+/// v0.10.7：原生插件注册（ObjC/Swift 在启动前调用；旧 ABI，兼容保留）。
 /// commands_json 形如 `["echo","status"]`；invoke 回调必须在完成后调用
 /// `zilt_native_plugin_resolve(request_id, ok, result_json)`。
 pub export fn zilt_native_plugin_register(
@@ -29,6 +29,18 @@ pub export fn zilt_native_plugin_register(
 ) callconv(.c) void {
     const f = invoke orelse return;
     native_plugins.register(std.mem.span(name), std.mem.span(commands_json), f, ctx);
+}
+
+/// v0.12.3：新 ABI 注册——回调携带调用方窗口上下文（window_id / 主线程 / UIViewController）。
+/// 旧 `zilt_native_plugin_register` 保留为兼容 shim，旧插件无需改动。
+pub export fn zilt_native_plugin_register_ex(
+    name: [*:0]const u8,
+    commands_json: [*:0]const u8,
+    invoke: ?native_plugins.InvokeExFn,
+    ctx: ?*anyopaque,
+) callconv(.c) void {
+    const f = invoke orelse return;
+    native_plugins.registerEx(std.mem.span(name), std.mem.span(commands_json), f, ctx);
 }
 
 /// v0.10.7：插件完成请求（result_json 是 JSON 文本；ok=false 时按错误字符串处理）。

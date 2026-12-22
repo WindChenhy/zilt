@@ -23,6 +23,7 @@ const system_api = @import("../../system_api.zig");
 const sql_shared = @import("../../sql.zig");
 const mobile_ws = @import("../../mobile_ws.zig");
 const mobile_dialog = @import("../../mobile_dialog.zig");
+const mobile_native = @import("../../mobile_native.zig");
 const mobile_store = @import("../../mobile_store.zig");
 const store_mod = @import("../../store.zig");
 const security = @import("../../security.zig");
@@ -270,6 +271,9 @@ fn Backend(comptime config: Config) type {
         /// v0.12.1：WebSocket 连接 id → 发起窗口 + id 序列
         ws_links: mobile_ws.Links = .{},
         next_ws_id_seq: i64 = 1,
+        /// v0.12.3：原生插件 requestId → 发起窗口（结果只回发起 webview）
+        plugin_windows: mobile_native.RequestWindows = .{},
+        plugin_fallback_win: u32 = 1,
 
         fn install() void {
             inst = .{ .alloc = std.heap.page_allocator };
@@ -908,6 +912,11 @@ fn Backend(comptime config: Config) type {
             alog("[android] nativeOk={s} nativeList={s}", .{
                 jsonField(payload, "nativeOk"), jsonField(payload, "nativeList"),
             });
+            // v0.12.3：原生插件窗口上下文 + 旧签名兼容
+            alog("[android] nativeCtx ok={s} legacyOk={s} ctx={s}", .{
+                jsonField(payload, "nativeCtxOk"), jsonField(payload, "legacyOk"),
+                jsonField(payload, "nativeCtx"),
+            });
             alog("[android] winListOk={s} winList={s}", .{
                 jsonField(payload, "winListOk"), jsonField(payload, "winList"),
             });
@@ -1025,7 +1034,7 @@ fn Backend(comptime config: Config) type {
             payload: []const u8 = "null",
         };
 
-        fn nativePluginEntry(_: *anyopaque, _: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
+        fn nativePluginEntry(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, action: []const u8, args_json: []const u8) anyerror![]u8 {
             if (std.mem.eql(u8, action, "list")) {
                 var g = jni.acquire() orelse return error.MobileNotAvailable;
                 defer g.deinit();
@@ -1040,6 +1049,10 @@ fn Backend(comptime config: Config) type {
                 defer parsed.deinit();
                 const a = parsed.value;
                 if (a.request_id.len == 0) return error.MissingRequestId;
+                // v0.12.3：记录发起窗口，结果按 requestId 路由；上下文（Activity / window_id /
+                // 主线程标记）由 Kotlin 侧在主线程组装后传给插件回调
+                _ = inst.plugin_windows.add(a.request_id, window_id);
+                inst.plugin_fallback_win = window_id;
                 var g = jni.acquire() orelse return error.MobileNotAvailable;
                 defer g.deinit();
                 const plugin = jni.newString(g.env, a.plugin) orelse return error.JniStringFailed;
@@ -1051,9 +1064,10 @@ fn Backend(comptime config: Config) type {
                 const rid = jni.newString(g.env, a.request_id) orelse return error.JniStringFailed;
                 defer if (g.env.*.DeleteLocalRef) |del| del(g.env, rid);
                 var args = [_]jni.jvalue{
-                    .{ .l = plugin }, .{ .l = command }, .{ .l = payload }, .{ .l = rid },
+                    .{ .l = plugin }, .{ .l = command }, .{ .l = payload }, .{ .l = rid }, .{ .i = @intCast(window_id) },
                 };
-                _ = jni.callStaticVoid(g.env, "invokeNativePlugin", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &args);
+                _ = jni.callStaticVoid(g.env, "invokeNativePluginWithContext", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V", &args);
+                alog("[android] nativePlugin invoke plugin={s} cmd={s} id={s} win={d}", .{ a.plugin, a.command, a.request_id, window_id });
                 return std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
                     std.json.fmt(a.request_id, .{}),
                 });
@@ -1071,7 +1085,13 @@ fn Backend(comptime config: Config) type {
                     std.json.fmt(request_id, .{}), std.json.fmt(json, .{}),
                 }) catch return;
             defer inst.alloc.free(payload);
-            emitEvent("nativePluginResult", payload);
+            // v0.12.3：结果只回发起窗口；映射缺失时回落广播（旧路径）
+            if (inst.plugin_windows.windowOf(request_id)) |win| {
+                inst.plugin_windows.remove(request_id);
+                emitEventTo(win, "nativePluginResult", payload);
+            } else {
+                emitEvent("nativePluginResult", payload);
+            }
         }
 
         fn biometricResultImpl(json: []const u8) void {
@@ -2326,6 +2346,16 @@ const probe_js =
     \\    const r = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 });
     \\    nativeOk = nativeList.length > 0 && r && r.n === 7;
     \\  } catch (e) { nativeOk = false; }
+    \\  // v0.12.3：原生插件窗口上下文（Activity / windowId / 主线程）与旧签名兼容
+    \\  let nativeCtxOk = false, legacyOk = false, nativeCtx = null;
+    \\  try {
+    \\    const rc = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 });
+    \\    nativeCtx = rc && rc.ctx || null;
+    \\    nativeCtxOk = !!(nativeCtx && nativeCtx.windowId === 1
+    \\      && nativeCtx.hasActivity === true && nativeCtx.hasWebView === true && nativeCtx.mainThread === true);
+    \\    const lg = await window.zilt.nativePlugins.invoke("legacyNative", "echo", { legacy: 1 });
+    \\    legacyOk = !!(lg && lg.legacy === 1);
+    \\  } catch (e) { nativeCtxOk = false; legacyOk = false; }
     \\  let winListOk = false, winList = null;
     \\  try {
     \\    winList = await window.zilt.window.list();
@@ -2430,6 +2460,7 @@ const probe_js =
     \\             orientation: (window.screen && screen.orientation && screen.orientation.type) || null,
     \\             dark: !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches), geoWired: geoWired,
     \\             bioWired: bioWired, bioAvail: bioAvail, nativeOk: nativeOk, nativeList: nativeList,
+    \\             nativeCtxOk: nativeCtxOk, legacyOk: legacyOk, nativeCtx: nativeCtx,
     \\             clipHtmlOk: clipHtmlOk, bioStatusFields: bioStatusFields, pickerApiOk: pickerApiOk,
     \\             winListOk: winListOk, winList: winList, win2Ok: win2Ok, win2List: win2List,
     \\             safeTop: sa.top, safeBottom: sa.bottom,

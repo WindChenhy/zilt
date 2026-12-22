@@ -243,7 +243,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.nfc`（移动端） | iOS 需 `com.apple.developer.nfc.readersession.formats` entitlement（模板已写，App ID 需在后台勾选 NFC Tag Reading 并重签描述文件）+ `NFCReaderUsageDescription`；模拟器 `readingAvailable=false` → `NfcUnavailable`。Android 依赖 `NfcAdapter`（无 NFC 设备同码），reader mode 仅前台有效 | 真机验证读 / 写 |
 | `.geolocation`（移动端） | 仅**前台单次**（`requestLocation`）；无后台/持续定位；权限拒绝返回 `PermissionDenied`，超时 15s；并发第二个返回 `LocationInProgress` | Android `requestPermission('location')`；iOS 首次调用弹系统授权 |
 | `.biometrics`（移动端） | v0.10.9：默认仅**生物特征**（iOS `deviceOwnerAuthenticationWithBiometrics`；Android `BIOMETRIC_WEAK`）；`authenticate(reason, {allowDeviceCredential:true})` 可回退到设备密码/图案；`available()` 同步返回 `{available,type,deviceCredential}`，`authenticate()` 异步；错误码透传（iOS LAError / Android BiometricPrompt code） | — |
-| `.native_plugins`（移动端） | 原生插件与应用同进程、同权限，**无沙箱**；插件必须在原生侧注册，命令同步返回 JSON；与 JS 插件宿主（`mobile_plugins`）是两套注册表 | iOS C ABI `zilt_native_plugin_register/resolve`；Android `Bridge.registerNativePlugin` |
+| `.native_plugins`（移动端） | 原生插件与应用同进程、同权限，**无沙箱**；插件必须在原生侧注册，命令结果经 `resolve` / `nativePluginResult` 异步回传；与 JS 插件宿主（`mobile_plugins`）是两套注册表。v0.12.3 起回调携带调用方窗口上下文（iOS `UIViewController` / Android `Activity`，含 `window_id` 与主线程标记），结果按 `requestId` 只回发起 webview；旧 ABI / 旧签名保留兼容 shim（见 §6.4） | iOS C ABI `zilt_native_plugin_register_ex`（新）/ `zilt_native_plugin_register`（旧）+ `resolve`；Android `Bridge.registerNativePlugin` + `NativePlugin.invokeWithContext`（默认委托旧 `invoke`） |
 | `.dialog`（移动端） | **不登记**：同步 `window.zilt.dialog.*` 仍不桥接（`DialogNotAvailable`；`dialog_fn` 是同步模态契约，阻塞 UI 线程会死锁）。v0.12.2 新增**异步消息对话框** `window.zilt.mobile.dialog.message / confirm / ask`（返回 Promise；iOS `UIAlertController` / Android `AlertDialog` 主线程派发；不改变桌面同步语义，见 §6.4） | `mobile.dialog.*`、`mobile.pick` / `mobile.save` / `mobile.pickFolder`（见 §6.4 / §6.5） |
 | `.sql`（移动端） | v0.12.0：iOS 系统 SQLite（`-lsqlite3` 静态链接）/ Android `SQLiteDatabase`（JNI）；`query` → 行集 JSON、`execute` → `{changes,last_id}`、`migrate` 事务化并写 `PRAGMA user_version`，与桌面同一契约；数据库路径由前端传入，仅应用沙盒可写路径可用（越界由 OS 拒绝 → `SqliteFailed`）；与桌面一致不额外做 SQL 能力级 ACL | — |
 | `.websocket`（移动端） | v0.12.1：iOS `NSURLSessionWebSocketTask`（模板 Swift `ZiltWebSocketHub`）/ Android OkHttp WebSocket（JNI）；`window.zilt.ws.connect/send/close` + `wsEvent`（`id/kind/data/binary/code/err`）：文本 UTF-8、二进制 base64+binary:true、close/error 收尾释放映射；ACL 复用 `http` scope；`insecure_tls` 不支持；明文 `ws://` 在 Android 走 `NetworkSecurityPolicy` 预检（不支持明文 → `CleartextNotAllowed`），iOS 由 ATS（`NSAllowsLocalNetworking`）管理；系统信任链 | — |
@@ -999,6 +999,33 @@ const a = await window.zilt.mobile.dialog.ask("名称", {
   CI 用 `ZILT_DIALOG_AUTO`（iOS）/ `ziltDialogAuto`（Android）按序自动响应，断言 message / confirm（含取消）/
   ask（默认值、输入、取消）/ 参数非法错误。
 
+**原生插件窗口上下文（v0.12.3）**：
+
+```js
+const r = await window.zilt.nativePlugins.invoke("demoNative", "echo", { n: 7 });
+// 结果经 nativePluginResult 事件回传，只投递到发起调用的 webview；
+// r.ctx（由示例插件附带）= { windowId, mainThread, hasViewController|hasActivity, platform }
+```
+
+- iOS C ABI：`zilt_native_plugin_register_ex(name, commands_json, invoke_ex, ctx)`；回调
+  `invoke_ex(ctx, window, command, args_json, request_id)` 的 `window` 为
+  `zilt_native_invoke_ctx { uint32 window_id; int is_main_thread; void *view_controller; }`
+  （16 字节 C 布局，`view_controller` 即调用方 `UIViewController*`）。
+- Android：`Bridge.NativePlugin.invokeWithContext(ctx, command, argsJson)`；`ctx` 为
+  `Bridge.NativePluginContext(windowId, activity, webView, mainThread)`，`toJson()` 输出
+  `{windowId, hasActivity, hasWebView, mainThread, platform:"android"}`。
+- 主线程派发：iOS 在 WebKit 主线程直接调用，非主线程时经 `dispatch_async_f` 封送到主队列
+  （`is_main_thread` 恒为 1）；Android 经 `Handler(Looper.getMainLooper())` 派发（已在主线程直接调用）。
+- 路由：两端按 `requestId → window_id`（`src/zilt/mobile_native.zig::RequestWindows`，容量 32）
+  把 `nativePluginResult` 只投递到发起 webview，结果回传后释放登记；新建窗口/多窗口并发不串。
+- 兼容 shim：iOS 旧 `zilt_native_plugin_register` / 旧 `InvokeFn` 走内部适配（忽略上下文但仍在
+  主线程派发）；Android 旧 `NativePlugin.invoke` 仍为抽象方法，新 `invokeWithContext` 默认实现
+  委托给它；旧 `Bridge.invokeNativePlugin` 保留并回落到当前 Activity/WebView。
+- 错误：`MissingRequestId` / `UnknownPlugin` / `UnknownCommand`（同步校验，与旧行为一致）。
+- 单测：`src/zilt/mobile_native.zig`（路由表 add / 覆盖 / remove / 满表 / 边界）+
+  `src/zilt/platform/ios/native_plugins.zig`（C 布局 / 新 ABI 上下文 / 旧 ABI 兼容 / 错误路径）；
+  CI 断言 iOS `[ios] nativeCtx ok=true legacyOk=true`、Android `[android] nativeCtx ok=true legacyOk=true`。
+
 **事件（两端同名同载荷）**：
 
 | 事件 | 载荷 | 触发 |
@@ -1232,6 +1259,9 @@ host 字面量，判定按 host 走），于是 `http://zilt-probe-denied.invali
 - 插件能力 = `window.zilt.*` 面（fs/http/store/mobile 等），**没有**桌面插件那种反向 RPC 宿主代理。
 - 不支持运行时安装、不支持多文件模块、不支持流式加载。
 - 清单是**能力声明**，真正强制在宿主侧 ACL；前端拿到的 `list()` 只是描述符。
+- 与原生静态插件（方案 B，`.native_plugins`）的分工：v0.12.3 起原生插件回调拿到调用方窗口
+  上下文（iOS `UIViewController` / Android `Activity`，按调用 webview 路由、主线程派发），可在
+  正确上下文弹原生 UI / 取材；它仍是随 app 编译的原生代码，不提供统一跨端插件契约（见 §6.4）。
 
 #### 6.9.6 实跑验证（Android 模拟器）
 

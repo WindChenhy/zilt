@@ -205,8 +205,24 @@ open class MainActivity : FragmentActivity() {
         // v0.12.2：主窗口 intent 携带的 CI 自动响应脚本（子窗口 intent 不带该 extra，不覆盖）
         intent.getStringExtra("ziltDialogAuto")?.let { if (it.isNotEmpty()) Bridge.dialogAutoScript = it }
         // v0.10.7：原生插件示例（echo 原样回显 args）
+        // v0.12.3：demoNative 走新上下文回调（附带 ctx 供 CI 断言 windowId/Activity/主线程）；
+        // legacyNative 只实现旧 invoke 签名，验证接口默认兼容 shim。
         Bridge.registerNativePlugin(object : Bridge.NativePlugin {
             override val name = "demoNative"
+            override val commands = listOf("echo")
+            override fun invoke(command: String, argsJson: String): String = argsJson
+            override fun invokeWithContext(ctx: Bridge.NativePluginContext, command: String, argsJson: String): String {
+                val obj = try {
+                    JSONObject(argsJson)
+                } catch (e: Exception) {
+                    JSONObject().put("args", argsJson)
+                }
+                obj.put("ctx", ctx.toJson())
+                return obj.toString()
+            }
+        })
+        Bridge.registerNativePlugin(object : Bridge.NativePlugin {
+            override val name = "legacyNative"
             override val commands = listOf("echo")
             override fun invoke(command: String, argsJson: String): String = argsJson
         })
