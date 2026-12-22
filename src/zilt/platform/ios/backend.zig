@@ -281,13 +281,21 @@ const probe_js =
     \\    && typeof window.zilt.mobile.dialog.ask === "function");
     \\  let dialogOk = false, dialogErr = null;
     \\  if (window.__ziltDialogAuto) {
+    \\    // iOS dismiss 动画释放 presentedViewController 需一次 runloop；连续对话框之间留 450ms 间隔
+    \\    const dlgPause = function () { return new Promise(function (r) { setTimeout(r, 450); }); };
     \\    try {
     \\      const m = await window.zilt.mobile.dialog.message("zilt-message", { title: "Zilt Message", okText: "OK" });
+    \\      await dlgPause();
     \\      const c1 = await window.zilt.mobile.dialog.confirm("zilt-confirm-ok", { title: "Zilt Confirm", okText: "Yes", cancelText: "No" });
+    \\      await dlgPause();
     \\      const c2 = await window.zilt.mobile.dialog.confirm("zilt-confirm-cancel", { title: "Zilt Cancel" });
+    \\      await dlgPause();
     \\      const a1 = await window.zilt.mobile.dialog.ask("zilt-ask", { title: "Zilt Ask", required: true, maxLength: 32 });
+    \\      await dlgPause();
     \\      const a2 = await window.zilt.mobile.dialog.ask("zilt-ask-default", { title: "Zilt Default", defaultValue: "default", maxLength: 32 });
+    \\      await dlgPause();
     \\      const a3 = await window.zilt.mobile.dialog.ask("zilt-ask-cancel", { title: "Zilt Ask Cancel", defaultValue: "keep" });
+    \\      await dlgPause();
     \\      const bad = await window.zilt.mobile.dialog.message("", {});
     \\      dialogOk = !!m && m.ok === true && m.action === "message" && m.confirmed === true && m.cancelled === false && m.error === null
     \\        && !!c1 && c1.ok === true && c1.action === "confirm" && c1.confirmed === true && c1.cancelled === false

@@ -39,8 +39,8 @@ static void demo_native_invoke_ex(void *ctx, const zilt_native_invoke_ctx *windo
     }
     obj[@"ctx"] = @{
         @"windowId": @(window->window_id),
-        @"mainThread": @(window->is_main_thread != 0),
-        @"hasViewController": @(window->view_controller != NULL),
+        @"mainThread": (window->is_main_thread != 0) ? @YES : @NO,
+        @"hasViewController": (window->view_controller != NULL) ? @YES : @NO,
         @"platform": @"ios",
     };
     NSData *out_data = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];

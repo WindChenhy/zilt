@@ -54,7 +54,7 @@
 - [x] 单测：action 分派 / 参数校验 / 结果 JSON 形状（`src/zilt/mobile_dialog.zig` 新增 3 项 + `builtin.zig` 参数序列化 1 项；`zig build test --summary all`：661 通过 / 5 skip / 0 失败）
 - [ ] 模拟器 / emulator CI：message / confirm / ask 结果与取消路径（自动点按或原生回调路径）
   - 已接入：`ZILT_DIALOG_AUTO`（iOS）/ `ziltDialogAuto`（Android）按序自动响应；CI 断言 `dialog api=true`、`dialog ok=true`、`dialog presented kind=ask`、`dialog auto kind=ask token=ok:Zilt-Ask`、`dialog done kind=confirm ok=true confirmed=false cancelled=true`（iOS）/ `dialog done action=confirm confirmed=false cancelled=true`（Android）
-  - Android run 50822157421 通过（`dialog ok=true`）；iOS 首轮 run 50822157159 因 runner 未分配到（cancelled）未执行，重跑暴露探针顺序问题：分享面板（`UIActivityViewController`）先于对话框打开 → `presentedViewController` 非空 → `DialogInProgress`。已在 0.12.3 修复（iOS 探针把 share 移到对话框断言之后），iOS 证据待 0.12.3 CI 复核
+  - Android run 50822157421 通过（`dialog ok=true`）；iOS 首轮 run 50822157159 因 runner 未分配到（cancelled）未执行，重跑暴露两处 iOS 探针问题：① 分享面板（`UIActivityViewController`）先于对话框打开 → `presentedViewController` 非空 → `DialogInProgress`；② `dismissViewController` 释放 `presentedViewController` 需下一次 runloop，连续对话框之间 0ms 间隔再次 `DialogInProgress`。已在 0.12.3 修复（iOS 探针 share 移至对话框断言之后；自动响应模式下连续对话框间隔 450ms），iOS 证据待 0.12.3 CI 复核
 - [x] 文档：§6.4 / §2.8 同步（另含 §6.1 / §6.5 / 事件表 / README 边界）
 
 ## 0.12.3 原生插件窗口上下文
