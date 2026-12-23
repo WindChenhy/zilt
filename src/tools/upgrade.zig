@@ -195,29 +195,47 @@ fn mkDirAll(path: []const u8) void {
     Io.Dir.cwd().createDirPath(io, buf[0..path.len]) catch {};
 }
 
-/// 纯文本转换：为旧 `build.zig.zon` 补齐四个独立包依赖与 `"packages"` 打包路径。
-/// 已含 `zilt_plugin_kit` 或缺少锚点 → 返回 null（不改写）。
+const ZonPkgDep = struct { key: []const u8, line: []const u8 };
+const six_pkg_deps = [_]ZonPkgDep{
+    .{ .key = "zilt_http_shared", .line = "\n        .zilt_http_shared = .{ .path = \"packages/http-shared\" }," },
+    .{ .key = "zilt_ws_std", .line = "\n        .zilt_ws_std = .{ .path = \"packages/ws-std\" }," },
+    .{ .key = "zilt_sqlite_ffi", .line = "\n        .zilt_sqlite_ffi = .{ .path = \"packages/sqlite-ffi\" }," },
+    .{ .key = "zilt_plugin_kit", .line = "\n        .zilt_plugin_kit = .{ .path = \"packages/plugin-kit\" }," },
+    .{ .key = "zilt_mysql_driver", .line = "\n        .zilt_mysql_driver = .{ .path = \"packages/mysql-driver\" }," },
+    .{ .key = "zilt_postgres_driver", .line = "\n        .zilt_postgres_driver = .{ .path = \"packages/postgres-driver\" }," },
+};
+
+/// 纯文本转换：为旧 `build.zig.zon` 逐个补齐缺失的六个独立包依赖与 `"packages"` 打包路径。
+/// 全部已存在（或缺少必要锚点无法补齐）→ 返回 null（不改写）。支持从 0.12.4（4 个包）部分升级。
 pub fn wireZonText(a: std.mem.Allocator, content: []const u8) !?[]u8 {
-    if (std.mem.indexOf(u8, content, "zilt_plugin_kit") != null) return null;
     const dep_anchor = ".dependencies = .{";
-    const deps_pos = std.mem.indexOf(u8, content, dep_anchor) orelse return null;
-    const deps_insert = deps_pos + dep_anchor.len;
+    const deps_pos = std.mem.indexOf(u8, content, dep_anchor);
+
+    var missing_count: usize = 0;
+    for (six_pkg_deps) |d| {
+        if (std.mem.indexOf(u8, content, d.key) == null) missing_count += 1;
+    }
+    const paths_anchor = ".paths = .{";
+    const need_paths = std.mem.indexOf(u8, content, "\"packages\"") == null and
+        std.mem.indexOf(u8, content, paths_anchor) != null;
+    if (missing_count == 0 and !need_paths) return null;
+    if (missing_count > 0 and deps_pos == null) return null; // 缺依赖但无锚点 → 保守不改写
 
     var with_deps = std.ArrayListUnmanaged(u8).empty;
     errdefer with_deps.deinit(a);
-    try with_deps.appendSlice(a, content[0..deps_insert]);
-    try with_deps.appendSlice(a,
-        "\n        .zilt_http_shared = .{ .path = \"packages/http-shared\" }," ++
-        "\n        .zilt_ws_std = .{ .path = \"packages/ws-std\" }," ++
-        "\n        .zilt_sqlite_ffi = .{ .path = \"packages/sqlite-ffi\" }," ++
-        "\n        .zilt_plugin_kit = .{ .path = \"packages/plugin-kit\" },");
-    try with_deps.appendSlice(a, content[deps_insert..]);
+    if (deps_pos) |p| {
+        const deps_insert = p + dep_anchor.len;
+        try with_deps.appendSlice(a, content[0..deps_insert]);
+        for (six_pkg_deps) |d| {
+            if (std.mem.indexOf(u8, content, d.key) == null) try with_deps.appendSlice(a, d.line);
+        }
+        try with_deps.appendSlice(a, content[deps_insert..]);
+    } else {
+        try with_deps.appendSlice(a, content);
+    }
 
-    if (std.mem.indexOf(u8, with_deps.items, "\"packages\"") == null) {
-        const paths_anchor = ".paths = .{";
-        const paths_pos = std.mem.indexOf(u8, with_deps.items, paths_anchor) orelse {
-            return try with_deps.toOwnedSlice(a);
-        };
+    if (need_paths) {
+        const paths_pos = std.mem.indexOf(u8, with_deps.items, paths_anchor).?;
         const insert_at = paths_pos + paths_anchor.len;
         var out = std.ArrayListUnmanaged(u8).empty;
         errdefer out.deinit(a);
@@ -304,16 +322,26 @@ test "vendored set covers the scaffold boundary and stays path-safe" {
     }
 }
 
-test "wireZonText 补齐四个包依赖与 packages path，且幂等" {
+test "wireZonText 逐个补齐六个包依赖与 packages path，支持 0.12.4 部分升级且幂等" {
     const a = testing.allocator;
     const orig = ".{\n    .name = .demo,\n    .dependencies = .{\n        .other = .{ .path = \"../other\" },\n    },\n    .paths = .{\n        \"src\",\n    },\n}\n";
     const wired = (try wireZonText(a, orig)).?;
     defer a.free(wired);
-    try testing.expect(std.mem.indexOf(u8, wired, ".zilt_plugin_kit = .{ .path = \"packages/plugin-kit\" }") != null);
+    for (six_pkg_deps) |d| try testing.expect(std.mem.indexOf(u8, wired, d.key) != null);
     try testing.expect(std.mem.indexOf(u8, wired, ".other = .{ .path = \"../other\" }") != null);
     try testing.expect(std.mem.indexOf(u8, wired, "\"packages\",") != null);
     try testing.expect(try wireZonText(a, wired) == null); // 幂等
     try testing.expect(try wireZonText(a, ".{}") == null); // 无锚点不改写
+
+    // 0.12.4 状态：已有前 4 个包与 "packages"，只补 mysql / postgres 两个
+    const partial_0124 = ".{\n    .dependencies = .{\n        .zilt_http_shared = .{ .path = \"packages/http-shared\" },\n        .zilt_ws_std = .{ .path = \"packages/ws-std\" },\n        .zilt_sqlite_ffi = .{ .path = \"packages/sqlite-ffi\" },\n        .zilt_plugin_kit = .{ .path = \"packages/plugin-kit\" },\n    },\n    .paths = .{ \"packages\", \"src\" },\n}\n";
+    const wired2 = (try wireZonText(a, partial_0124)).?;
+    defer a.free(wired2);
+    try testing.expect(std.mem.indexOf(u8, wired2, "zilt_mysql_driver") != null);
+    try testing.expect(std.mem.indexOf(u8, wired2, "zilt_postgres_driver") != null);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, wired2, "zilt_plugin_kit"));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, wired2, "\"packages\""));
+    try testing.expect(try wireZonText(a, wired2) == null);
 }
 
 test "wireBuildText 在 zilt_mod 语句后插入 package_imports，且幂等" {

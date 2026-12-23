@@ -2346,14 +2346,17 @@ const runtime_js_head =
     \\      list: () => builtin('__zilt.process', { action: 'list' }),
     \\      on: (id, cb) => window.zilt.on('processEvent', (p) => { if (p && p.id === id) cb(p); }),
     \\    },
-    \\    // v0.1.17: SQL（SQLite）。params 直接传原生值：number→int/real、string→text、
+    \\    // v0.1.17: SQL（默认 SQLite）。params 直接传原生值：number→int/real、string→text、
     \\    // null→nul；也可显式传 {text}/{int}/{real}/'nul' 标记形态。
+    \\    // v0.12.5: 可选第 4 参 engine（'sqlite'|'mysql'|'postgresql'|'postgres' 或 {engine:'...'}）；
+    \\    // 非 sqlite 时 db 参数填连接 DSN（如 'mysql://user:pass@host:3306/db'）。engine 缺省为 undefined，
+    \\    // JSON.stringify 自动省略该键，旧调用完全兼容。
     \\    sql: {
-    \\      query: (db, sql, params) => builtin('__zilt.sql', { action: 'query', db, sql: String(sql), params: (params ?? []).map(ziltSqlParam) }),
-    \\      execute: (db, sql, params) => builtin('__zilt.sql', { action: 'execute', db, sql: String(sql), params: (params ?? []).map(ziltSqlParam) }),
-    \\      // v0.1.22：事务化迁移（成功后 PRAGMA user_version = version；失败整体回滚）
-    \\      migrate: (db, version, statements) => builtin('__zilt.sql', {
-    \\        action: 'migrate', path: db, version, statements: statements ?? [],
+    \\      query: (db, sql, params, engine) => builtin('__zilt.sql', { action: 'query', db, sql: String(sql), params: (params ?? []).map(ziltSqlParam), engine: (engine && typeof engine === 'object') ? engine.engine : engine }),
+    \\      execute: (db, sql, params, engine) => builtin('__zilt.sql', { action: 'execute', db, sql: String(sql), params: (params ?? []).map(ziltSqlParam), engine: (engine && typeof engine === 'object') ? engine.engine : engine }),
+    \\      // v0.1.22：事务化迁移（sqlite 成功后 PRAGMA user_version = version；mysql/pg 记录 zilt_schema_migrations）
+    \\      migrate: (db, version, statements, engine) => builtin('__zilt.sql', {
+    \\        action: 'migrate', path: db, version, statements: statements ?? [], engine: (engine && typeof engine === 'object') ? engine.engine : engine,
     \\      }),
     \\    },
     \\    // v0.3.6：SharedBuffer 二进制通道（Zig→JS）。request(size) → Promise<Uint8Array>

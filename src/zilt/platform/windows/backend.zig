@@ -4043,6 +4043,11 @@ fn Backend(comptime config: Config) type {
         /// sqlite3.dll 动态加载，缺失返回 SqliteNotFound → 前端收到明确错误。
         fn runSqlOp(self: *Self, op: shared_system.SqlOp, alloc: std.mem.Allocator) !shared_system.Result {
             _ = self;
+            // v0.12.5：非 SQLite 引擎走共享线协议驱动，错误原样上抛不静默回退 SQLite
+            {
+                const sql_drivers = @import("../../sql_drivers.zig");
+                if (sql_drivers.engineOf(op) != .sqlite) return sql_drivers.runSqlNetworkOp(op, alloc);
+            }
             if (op == .migrate) {
                 const m = op.migrate;
                 win_sqlite.migrate(alloc, m.db, m.statements, m.version) catch |e| {

@@ -356,12 +356,16 @@ pub const SqlMigrate = struct {
     db: []const u8,
     version: i32,
     statements: []const []const u8 = &.{},
+    /// v0.12.5：默认 sqlite（行为不变）；mysql / postgresql 时 `db` 填连接 DSN。
+    engine: shared_sql.Engine = .sqlite,
 };
 pub const SqlQuery = struct {
-    /// 数据库文件路径（不存在时按 SQLite 惯例创建）
+    /// engine=.sqlite 时为数据库文件路径（不存在时创建）；engine=.mysql/.postgresql 时为连接 DSN。
     db: []const u8,
     sql: []const u8,
     params: []const shared_sql.SqlValue = &.{},
+    /// v0.12.5：目标数据库引擎（默认 .sqlite，不指定时保持原 SQLite 行为）。
+    engine: shared_sql.Engine = .sqlite,
 };
 
 pub const Result = union(enum) {

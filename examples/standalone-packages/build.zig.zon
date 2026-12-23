@@ -3,12 +3,14 @@
     .version = "0.12.4",
     .fingerprint = 0xa06846990124abcd,
     .minimum_zig_version = "0.17.1",
-    // 仅依赖 packages/ 下四个独立 Zig 包，不依赖框架桌面壳模块（zilt）。
+    // 仅依赖 packages/ 下六个独立 Zig 包，不依赖框架桌面壳模块（zilt）。
     .dependencies = .{
         .zilt_http_shared = .{ .path = "../../packages/http-shared" },
         .zilt_ws_std = .{ .path = "../../packages/ws-std" },
         .zilt_sqlite_ffi = .{ .path = "../../packages/sqlite-ffi" },
         .zilt_plugin_kit = .{ .path = "../../packages/plugin-kit" },
+        .zilt_mysql_driver = .{ .path = "../../packages/mysql-driver" },
+        .zilt_postgres_driver = .{ .path = "../../packages/postgres-driver" },
     },
     .paths = .{
         "build.zig",

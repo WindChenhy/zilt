@@ -19,7 +19,7 @@
 
 | 类别 | 判定 |
 |---|---|
-| 桌面核心面（窗口 / IPC / 资产 / ACL / 打包 / 更新） | **基本对齐**；更新器在 Windows / Linux 领先，macOS 补上健康确认（仍仅全量 staging）；SQL 驱动广度小幅落后 |
+| 桌面核心面（窗口 / IPC / 资产 / ACL / 打包 / 更新） | **基本对齐**；更新器在 Windows / Linux 领先，macOS 补上健康确认（仍仅全量 staging）；SQL 驱动广度在 0.12.5 本地补齐（网络驱动明文 TCP 边界已文档化） |
 | 移动端 | **功能性基本对齐**：条码 / NFC（0.11.0a/b）、真机回路（0.11.2）、远程推送 API（0.11.1，待真机验证）、SQL（0.12.0）、WebSocket（0.12.1）已落地；0.12.2 异步消息对话框已实现（CI 待跑）；剩余原生插件窗口上下文等局部缺口 |
 | 安全 | **模型齐、强制力弱**：Isolation Pattern 已实装（opt-in，仅 invoke 密封）；插件沙箱强制（Windows AppContainer 0.11.3 / Linux bwrap / macOS sandbox-exec；平台无沙箱时 auto 仍降级 cooperative），能力级 IPC 隔离仍弱于 Tauri 的 capability-scoped IPC；Tauri 官方 `persisted-scope` 已覆盖 fs/asset 落盘，Zilt `acl.json` kind 范围更广但不再独有 |
 | 开发体验 | **部分对齐**：运行时命令内省 + 元素检查器（`window.zilt.inspector`）已实装；`zilt shot` CLI 截图已实装（Windows，macOS/Linux 真机验证暂缓）（0.11.5） |
@@ -43,7 +43,7 @@
 | 更新器 | ed25519 + **差分补丁 + 健康确认/回滚（Windows / Linux）**；**macOS 全量下载 + staging + 健康确认清理（0.11.5）**（仍无差分、无 `auto_restart`） | 官方全量包 + minisign；delta 靠社区插件（pre-release） | 可插拔 provider + 加密验证 + 原子替换 | **领先（Windows / Linux）；macOS 差分/auto_restart 待补** | 暂缓（需 macOS 真机验证） |
 | 无头 / 服务器 | headless（3 桌面）+ server 会话；TLS 交反代 | 无官方 server 形态 | **server build 为正式特性** | 持平（TLS 策略不同） | — |
 | 命令内省 | 编译期 TS codegen + WML；**运行时 `window.zilt.commands.metadata()` + `window.zilt.inspector` + `zilt shot`（Windows）已实装（0.11.5）** | 2.13 增 `command_metadata!` 运行时内省 | 静态分析生成 bindings | **已对齐（Windows 验证；shot 其他平台暂缓）** | 已关闭（0.11.5） |
-| SQL / 数据库 | SQLite（桌面三端动态加载 sqlite3；**移动端已落地（0.12.0：iOS 系统 SQLite / Android SQLiteDatabase）**；引擎广度待 0.12.5） | `sql` 插件：sqlx 支持 SQLite / MySQL / PostgreSQL，五端 | Go 任意 `database/sql` 驱动直接编入 | **小幅落后（仅剩引擎广度）** | 0.12.0（已落地）/ 0.12.5 |
+| SQL / 数据库 | SQLite（桌面三端动态加载 sqlite3；**移动端已落地（0.12.0：iOS 系统 SQLite / Android SQLiteDatabase）**；引擎广度已在 0.12.5 本地补齐） | `sql` 插件：sqlx 支持 SQLite / MySQL / PostgreSQL，五端 | Go 任意 `database/sql` 驱动直接编入 | **基本对齐（0.12.5 本地补齐纯 Zig MySQL/PG 线协议驱动与可选 `engine` 参数；网络驱动 v1 明文 TCP 边界已文档化，CI 待回填）** | 0.12.0 / 0.12.5 |
 
 ---
 
@@ -66,7 +66,7 @@
 | 平台就绪度 | iOS 15+ / Android 8+，**26 项两端对等**；返回键按历史动态启停（`OnBackPressedCallback` 仅 `canGoBack` 时启用；manifest `enableOnBackInvokedCallback=true`，首屏交系统动画） | 移动端稳定线，2.13 按历史状态启用返回回调，首屏交系统播放 Android 16 预测性返回动画 | **实验性**（不在稳定承诺） | 介于两者之间；**预测性返回已对齐（0.11.5）** | 已关闭（0.11.5） |
 | 多窗口 | Android 多 Activity；**iOS UIScene（iPad 可开第二 scene）** | 无移动多窗口 | 无 | **领先** | — |
 | 系统能力 | share / haptics / picker / geolocation / biometrics（含设备密码回退）/ notification / clipboard / deeplink / sysinfo；**barcode（0.11.0a）/ nfc（0.11.0b）/ push（0.11.1）已落地** | 官方插件集另有 upload / stronghold 等；biometric 设备凭据 Zilt v0.10.9 已对齐 | 依赖 Go 包，移动面薄 | **基本对齐**（条码 / NFC / 推送已关闭；stronghold / upload 由加密 `store` 与 `http`（含上传进度）部分覆盖） | 已关闭（0.11.0a/b / 0.11.1） |
-| 数据与实时（SQL / WebSocket） | 移动端 SQL（0.12.0）与 WebSocket（0.12.1：iOS NSURLSessionWebSocketTask / Android OkHttp，回环 echo CI 验证）均已落地；`http` 五端可用 | `sql`（SQLite/MySQL/PostgreSQL）与 `websocket` 插件五端可用 | 实验性，靠 Go 包 | **基本对齐（移动端 SQL / WS 已补；SQL 引擎广度待 0.12.5）** | 0.12.0 / 0.12.1（已落地）/ 0.12.5 |
+| 数据与实时（SQL / WebSocket） | 移动端 SQL（0.12.0）与 WebSocket（0.12.1：iOS NSURLSessionWebSocketTask / Android OkHttp，回环 echo CI 验证）均已落地；`http` 五端可用 | `sql`（SQLite/MySQL/PostgreSQL）与 `websocket` 插件五端可用 | 实验性，靠 Go 包 | **基本对齐（移动端 SQL / WS 已落地；0.12.5 本地补 MySQL/PG 纯协议驱动，CI 待回填）** | 0.12.0 / 0.12.1 / 0.12.5 |
 | 消息对话框 | 同步 `dialog` 仍不桥接（同步模态与异步 picker 会死锁）；0.12.2 新增**异步** `window.zilt.mobile.dialog.message / confirm / ask`（Promise + `mobileDialog` 事件；iOS `UIAlertController` / Android `AlertDialog`；不登记 `.dialog`） | `dialog` 插件五端支持文件 + message / ask / confirm | 实验性 | **基本对齐（异步面已补；同步面有意不下沉）** | 0.12.2（已实现，CI 待跑） |
 | 原生插件窗口上下文 | 全局注册表，命令同步返回 JSON；未把调用方 `UIViewController` / `Activity` 传给插件（`platform/ios/native_plugins.zig` C ABI 只有 command/args/request_id） | 2.13 `run_mobile_plugin_with_webview`：按调用 webview 传 controller/activity，支持上下文 UI | — | **落后（小）** | 0.12.3 |
 | 远程推送 | `window.zilt.mobile.push.register({foreground})`：APNs / FCM token + 权限状态 + 前台展示策略（0.11.1；真机待验证） | 需第三方/自接 APNs-FCM（亦无官方推送插件） | 同左 | **领先（可选）**：两家均无官方内置推送 | 已落地（0.11.1） |
@@ -98,7 +98,7 @@
 |---|---|---|---|---|
 | 插件生态 | 4 个官方 MCP 插件 + 2 参考实现 | 30+ 官方插件 + 社区 | Go 包直接编入二进制 | 数量级差距；规划 0.13.0 / 0.13.1（只做技术基座，不排社区运营） |
 | 插件分发 | 自建 registry v2 | crates.io + npm | Go modules | 无公共市场；规划 0.13.0（多源 registry，无社区市场运营） |
-| 可复用库 | 需自写 C/Zig 绑定或走进程外插件（0.12.4 已提供 4 个独立 Zig 包 `http_shared`/`ws_std`/`sqlite_ffi`/`plugin-kit` 与官方 TS/Zig 插件 SDK） | 任意 crate | 任意 Go 包 | **语言选择的固有代价**（Zig 包 + 插件 SDK 已落地，SQL 驱动抽象排期 0.12.5；不消除生态规模差） |
+| 可复用库 | 需自写 C/Zig 绑定或走进程外插件（已提供 6 个独立 Zig 包 `http_shared`/`ws_std`/`sqlite_ffi`/`plugin-kit`/`mysql_driver`/`postgres_driver` 与官方 TS/Zig 插件 SDK） | 任意 crate | 任意 Go 包 | **语言选择的固有代价**（Zig 包 + 插件 SDK + SQL 驱动抽象已本地落地；不消除生态规模差） |
 | 社区 / 文档 | 中文单语，solo 维护 | 多语言文档 + 大量教程 + 商业支持 | 中等社区 + 双周 minor / nightly 构建 | 采用门槛差距；不排期（按要求忽略社区搭建） |
 | 版本治理 | **0.11.6**：API 冻结清单（`docs/API_FREEZE.md` + `check-governance` 双向校验）、弃用矩阵（≥2 minor，`docs/DEPRECATIONS.md`）、CVE/安全策略、内部自查归档；独立外审未执行（R-7） | 1.x → 2.x 迁移路径 + 3.0 alpha 迁移指南 + 安全公告 | v2 → v3 迁移指南；v2 已进入维护期 | **治理机制已落地（外审/生态/社区仍落后）** | 0.11.6 已关闭治理机制；独立外审 0.13.6（收尾） |
 

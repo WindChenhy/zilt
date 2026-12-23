@@ -195,6 +195,8 @@ pub const Args = struct {
     db: ?[]const u8 = null,
     sql: ?[]const u8 = null,
     params: ?[]const shared_sql.SqlValue = null,
+    /// v0.12.5：SQL 引擎（`sqlite` 默认 / `mysql` / `postgresql`（别名 `postgres`））
+    engine: ?[]const u8 = null,
     /// 子 webview 数据分区名（__zilt.webviews.create）
     partition: ?[]const u8 = null,
     /// 子 webview eval 的请求 id（__zilt.webviews.eval，用于事件匹配）
@@ -1225,15 +1227,18 @@ pub fn systemRequestFromArgs(method: []const u8, a: Args) !system_api.Request {
     }
 
     if (eql(u8, name, "sql")) {
+        const eng: shared_sql.Engine = if (a.engine) |raw_eng| try shared_sql.Engine.parse(raw_eng) else .sqlite;
         if (eql(u8, a.action, "migrate")) return .{ .sql = .{ .migrate = .{
             .db = a.path orelse a.db orelse return error.MissingPath,
             .version = a.version orelse return error.MissingVersion,
             .statements = a.statements orelse &.{},
+            .engine = eng,
         } } };
         const q = system_api.SqlQuery{
             .db = a.db orelse return error.MissingDb,
             .sql = a.sql orelse return error.MissingSql,
             .params = a.params orelse &.{},
+            .engine = eng,
         };
         if (eql(u8, a.action, "query")) return .{ .sql = .{ .query = q } };
         if (eql(u8, a.action, "execute")) return .{ .sql = .{ .execute = q } };

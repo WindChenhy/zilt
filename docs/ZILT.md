@@ -160,13 +160,22 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | `capability_acl` 能力 ACL | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `fs_scopes` 受限文件访问 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `fs_watch` 文件监听 | ✅ | ✅ | ✅ | — | — |
-| `sql` SQLite | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `sql`（默认 SQLite，可选 `engine`） | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `store` KV 存储 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `http` HTTP | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `websocket` WebSocket | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 `store` 的加密形态：Windows DPAPI（`dpapi:` 前缀）/ Linux libsecret（`secret:`）/ macOS Keychain /
 iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同语义）。
+
+`sql` 引擎边界（v0.12.5）：默认 `engine` 为 `sqlite`（桌面系统/动态加载 SQLite、iOS 系统 `libsqlite3`、Android `SQLiteDatabase`），
+与 v0.1.x–v0.12.4 完全兼容；可选 `engine` 为 `mysql` 或 `postgresql`（别名 `postgres`）时，五端统一走纯 Zig 线协议驱动包
+（`packages/mysql-driver`、`packages/postgres-driver`，纯 TCP 无外部 C 库），此时 `db` 参数填连接 DSN（如
+`'mysql://user:pass@host:3306/db'`、`'postgres://user:pass@host:5432/db'` 或 `host=... port=... user=...` 键值）。行集返回对象数组、
+`execute` 返回 `{changes,last_id}`（PG `last_id` 恒为 0，需取回主键请在 SQL 写 `RETURNING` 并用 `query`）。连接/认证/查询失败明确返回
+具体错误（`DriverConnectFailed` / `DriverAuthFailed` / `UnsupportedAuthMethod` / `UnsupportedTlsMode` / `DriverQueryFailed` 等），
+绝不静默回退 SQLite。网络驱动 v1 为明文 TCP：生产公网请勿直连暴露端口；PG 非 `disable` 的 `sslmode` 与 MySQL
+`caching_sha2_password` 非 TLS 全量认证会明确报错拒绝，详见 §4.11。移动端使用网络驱动时受系统网络权限与沙盒可达性约束（iOS ATS 原始 TCP 限制 / Android INTERNET 权限）。
 
 ### 2.5 系统集成（17）
 
@@ -649,21 +658,37 @@ zilt plugin test my-plugin       # 跑 zilt-plugin.test.json；失败 exit 1
 自定义 LLM base URL 需同步改 manifest 的 http 权限。
 `scripts/test-official-plugins.mjs` 用 mock host 做命令面与鉴权头断言。
 
-### 4.11 独立 Zig 包与官方插件 SDK（v0.12.4）
+### 4.11 独立 Zig 包与官方插件 SDK（v0.12.4 起；v0.12.5 扩至六个包）
 
-原宿主内部共享层已抽为 `packages/` 下四个独立 Zig 包（各自带 `build.zig.zon` + `fingerprint`，
+原宿主内部共享层与纯协议数据库驱动已抽为 `packages/` 下六个独立 Zig 包（各自带 `build.zig.zon` + `fingerprint`，
 不依赖桌面壳模块 `zilt`），框架内 `src/zilt/{http_shared,net,ws_std,ws,sqlite_ffi,sql}.zig` 保留薄转发层：
 
 | 包（`build.zig.zon` 依赖名） | 导出模块 | 内容 | 目录 |
 |---|---|---|---|
 | `zilt_http_shared` | `http_shared` / `net` | HTTP 头/URL 解析、`multipart`/body 构造、进度与分片载荷、底层 socket | `packages/http-shared/` |
 | `zilt_ws_std` | `ws_std` / `ws` | WebSocket 连接与收发状态机、帧协议（依赖 `zilt_http_shared`） | `packages/ws-std/` |
-| `zilt_sqlite_ffi` | `sqlite_ffi` / `sql` | SQLite `dlopen` 绑定（iOS 走静态链接触发 `loadStatic`）、SQL 类型与运行辅助 | `packages/sqlite-ffi/` |
+| `zilt_sqlite_ffi` | `sqlite_ffi` / `sql` | SQLite `dlopen` 绑定（iOS 走静态链接触发 `loadStatic`）、SQL 类型/结果序列化/驱动 VTable/参数绑定 | `packages/sqlite-ffi/` |
 | `zilt_plugin_kit` | `plugin_kit` | `protocol`（MCP stdio 单行 JSON-RPC 编解码/分类）+ `proxy`（`zilt/fs`/`zilt/http`/`zilt/settings` 反向 RPC 参数与结果解码）+ `server`（MCP stdio 服务器框架与宿主事件框架） | `packages/plugin-kit/` |
+| `zilt_mysql_driver` | `mysql_driver` | 纯 Zig MySQL 线协议驱动（`dsn`/`auth`/`protocol`/`client`，依赖 `sql` 模块） | `packages/mysql-driver/` |
+| `zilt_postgres_driver` | `postgres_driver` | 纯 Zig PostgreSQL 线协议驱动（`dsn`/`auth`/`protocol`/`client`，依赖 `sql` 模块） | `packages/postgres-driver/` |
 
 外部 Zig 工程在 `build.zig.zon` 里 `.path` 指向包目录，并在 `build.zig` 里用模块 import 接入
-（模块名即 `http_shared` / `ws_std` / `sqlite_ffi` / `plugin_kit` 等；调用 `sqlite_ffi.candidateNames()` 等 C 接口符号时需给模块 `.link_libc = true`）。
-完整消费示例见 `examples/standalone-packages/`（只依赖上述四个包，编译与 4 项单测均不启动桌面壳、不访问网络）。
+（模块名即 `http_shared` / `ws_std` / `sqlite_ffi` / `plugin_kit` / `mysql_driver` / `postgres_driver` 等；调用 `sqlite_ffi.candidateNames()` 等 C 接口符号时需给模块 `.link_libc = true`，包自身 `build.zig` 已设好）。
+完整消费示例见 `examples/standalone-packages/`（只依赖上述六个包，编译与 6 项单测均不启动桌面壳、不访问网络）。
+
+**SQL 驱动抽象（v0.12.5）**：
+- `sql` 模块导出 `Engine`（`.sqlite`/`.mysql`/`.postgresql`）、`DriverVTable`、`DriverSession` 与 `bindSqlLiterals`（方言字面量安全绑定：
+  `?` 顺序占位，`postgresql` 方言还支持 `$1..$n` 乱序/复用；跳过引号、标识符、`--` 与嵌套 `/* */` 注释内占位符）。
+- 驱动包也可脱离 Zilt 宿主直接用于服务端/工具脚本：`openDriver(alloc, dsn) !sql.DriverSession` → `session.query/execute/begin/commit/rollback/migrate` → `session.close(alloc)`。
+- 认证支持：MySQL `mysql_native_password`、`caching_sha2_password` fast auth（AuthSwitchRequest 亦支持）；PG Cleartext、MD5、SCRAM-SHA-256
+  （PBKDF2-HMAC-SHA256 4096+ 轮次由服务端 `i=` 指定，校验服务端 `v=` 签名）。其余机制（GSSAPI/SSPI、MySQL sha256_password 等）明确返回 `UnsupportedAuthMethod`。
+- 结果映射契约：行集 JSON 为对象数组 `[{"col":v,...}]`，`SqlValue.kind` 为 `text/int/real/nul`。MySQL INT 族映射 int、FLOAT/DOUBLE 映射 real（非有限值回落 text）；
+  PG int2/int4/int8/oid 映射 int、`bool`（`t`/`f`）映射 int `1`/`0`、float4/float8 映射 real，`numeric` 与 `bytea` 等保持 text 以免精度/编码损失。
+- 迁移（`migrate`）：在单事务（`BEGIN`…`COMMIT`，异常 `ROLLBACK`）内执行全部 `statements` 并记录版本——MySQL 建 `zilt_schema_migrations` 表并
+  `REPLACE INTO`（version 为非负整数），PG 同表名 `INSERT … ON CONFLICT (id) DO UPDATE`；SQLite 仍走各端既有 `PRAGMA user_version` 路径。
+- 已知边界（刻意不静默降级）：驱动 v1 不封装 TLS/SSLRequest，只建明文 TCP（MySQL 遇到非 TLS 的 `caching_sha2_password` 全量认证返回
+  `UnsupportedAuthMethod`；PG `sslmode` 非 `disable` 返回 `UnsupportedTlsMode`）。`window.zilt.sql` 每次操作打开独立连接并在结束后关闭
+  （无连接池；需要复用会话的场景可直接在 Zig 侧持有 `DriverSession`）。
 
 **Zig 插件 SDK（`plugin_kit`）**：
 - `server.Server.init(.{ .name, .version, .tools, .on_host_event })` + `serveStdio(arena.allocator())` 即可实现 MCP stdio 插件；
@@ -695,9 +720,9 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 - 端到端门禁：`node scripts/test-plugin-sdks.mjs`（包测试、独立示例工程、TS SDK 单测、真实 `npm pack` 解包 import 与离线安装、`--ts`/`--zig` 的 check/test/mock-host 反向 RPC/宿主事件回环与 `tsc`；已接入 Linux CI）。脚本会剥离 `NODE_OPTIONS`/`ELECTRON_RUN_AS_NODE` 并通过 `ZILT_NODE` 指定真实 node（规避桌面包装环境变量导致孙子 node 启动崩溃）。
 
 **vendored 工程边界（`zilt init` / `zilt upgrade`）**：
-- `zilt init` 会把 `packages/` 一并复制到新工程（跳过 `.zig-cache`/`zig-out`），模板 `build.zig.zon` 自带四个 `.path` 依赖，`build.zig` 通过 `src/tools/package_imports.zig` 的 `addTo` 接线。
+- `zilt init` 会把 `packages/` 一并复制到新工程（跳过 `.zig-cache`/`zig-out`），模板 `build.zig.zon` 自带六个 `.path` 依赖，`build.zig` 通过 `src/tools/package_imports.zig` 的 `addTo` 接线。
 - `zilt upgrade` 的 vendored 目录扩为 `src/zilt` / `src/tools` / `packages`（升级前备份，旧工程尚无 `packages/` 时跳过备份缺失目录）。
-  `upgrade` 对应用自有 `build.zig` / `build.zig.zon` **默认不动**；唯一例外是旧工程缺少独立包接线（`zilt_plugin_kit` 依赖或 `package_imports` 调用）时，会先备份原文件到 `.zilt-upgrade-backup/`，再最小幂等插入 4 个 `.path` 依赖、`"packages"` 打包路径与 `zilt_mod` 上的 `package_imports.addTo(...)` 调用（找不到 `const zilt_mod = b.addModule("zilt"` 锚点时不改写，需按模板手动合并），保证从旧版本升级后 `zig build` 可直接编译。移动端 `mobile_build.zig` 内部同样为 `zm` 模块调用了 `package_imports.addTo`。
+  `upgrade` 对应用自有 `build.zig` / `build.zig.zon` **默认不动**；唯一例外是旧工程缺少独立包接线（`zilt_plugin_kit` 依赖或 `package_imports` 调用）时，会先备份原文件到 `.zilt-upgrade-backup/`，再最小幂等按 6 个依赖 key 逐个补缺 `.path` 依赖、`"packages"` 打包路径与 `zilt_mod` 上的 `package_imports.addTo(...)` 调用（0.12.4 工程升级到 0.12.5 会自动只补 MySQL/PG 两个依赖）（找不到 `const zilt_mod = b.addModule("zilt"` 锚点时不改写，需按模板手动合并），保证从旧版本升级后 `zig build` 可直接编译。移动端 `mobile_build.zig` 内部同样为 `zm` 模块调用了 `package_imports.addTo`。
 
 ---
 
@@ -999,6 +1024,7 @@ await window.zilt.sql.migrate(db, 1, ["ALTER TABLE notes ADD COLUMN pinned INTEG
 ```
 
 - 两端与桌面共用 `window.zilt.sql` 契约（`src/zilt/sql.zig` + 平台驱动）；`params` 支持原生值或 `{kind}` 标记形态。
+- v0.12.5：`query`/`execute`/`migrate` 均可传可选第 4 参 `engine`（`'mysql'` / `'postgresql'`，或 `'sqlite'` 默认）；非 SQLite 时首参 `db` 传 DSN 字符串（如 `postgres://user:pass@host:5432/db`），与桌面走同一 `sql_drivers.zig` 纯 Zig 驱动与返回契约。
 - iOS 走系统 SQLite（模板 `-lsqlite3`）；Android 走 `android.database.sqlite.SQLiteDatabase`（参数按类型绑定；错误统一映射 `SqliteFailed`）。
 - 路径由调用方传入；仅应用沙盒可写路径可用（越界由 OS 拒绝）。
 
@@ -1442,7 +1468,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 
 ### 7.4 测试与基准
 
-- `zig build test`：框架 + 工具链全量单测 + `packages/*` 独立包测试产物（`zig build test-packages` 可单独只跑 4 个独立包）；
+- `zig build test`：框架 + 工具链全量单测 + `packages/*` 独立包测试产物（`zig build test-packages` 可单独只跑六个独立包（9 个测试模块））；
   本机 D: 盘无 ACL 特权的受限环境下 Windows AppContainer 目录写入测试会因 ACL 未生效失败（CI 正常用户目录下通过）。
 - CI 矩阵：Windows / Linux GTK4 / Linux GTK3 legacy / Linux arm64 / macOS / iOS / Android 分 workflow。
 - 性能基准：`scripts/bench_headless.py`（启动时间 / `POST /zilt/ipc` 吞吐 / 峰值 RSS）+

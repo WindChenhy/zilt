@@ -8933,6 +8933,11 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
 
         fn runSqlOp(self: *Self, op: system_api.SqlOp, alloc: std.mem.Allocator) !system_api.Result {
+            // v0.12.5：非 SQLite 引擎走共享线协议驱动（不触发 sqlite3 动态库加载）
+            {
+                const sql_drivers = @import("../../sql_drivers.zig");
+                if (sql_drivers.engineOf(op) != .sqlite) return sql_drivers.runSqlNetworkOp(op, alloc);
+            }
             if (self.sqlite_lib == null) {
                 const lib_ptr = self.allocator.create(linux_sqlite.Lib) catch return error.OutOfMemory;
                 lib_ptr.* = linux_sqlite.load() catch {

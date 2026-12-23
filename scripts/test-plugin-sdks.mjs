@@ -2,8 +2,8 @@
 // v0.12.4：独立 Zig 包 + TS/Zig 插件 SDK + 脚手架模板端到端门禁。
 //
 // 覆盖（对应 docs/ACCEPTANCE_v0.12.md 0.12.4 验证项）：
-//   1. `zig build test-packages`（四个独立包测试产物）
-//   2. `examples/standalone-packages`：仅依赖四个 Zig 包编译 + `zig build test`
+//   1. `zig build test-packages`（六个独立包的 9 个测试模块产物）
+//   2. `examples/standalone-packages`：仅依赖六个 Zig 包编译 + `zig build test`
 //   3. `@zilt/plugin-sdk`（TS SDK）`node --test` 单测
 //   4. 真实 `npm pack` → tarball 清单校验 + 解包动态 import + 解包内 bin 运行
 //   5. `zilt plugin new` 默认模板回归（仍为 5 文件）+ `--ts` / `--zig` 模板：
@@ -139,7 +139,7 @@ async function main() {
   step('构建 zilt CLI（如缺失）');
   if (!existsSync(ziltBin)) run(zig, ['build', '-j1']);
 
-  step('四个独立 Zig 包测试（zig build test-packages）');
+  step('六个独立 Zig 包测试（zig build test-packages）');
   run(zig, ['build', 'test-packages', '-j1', '--summary', 'all']);
 
   step('独立消费示例工程（examples/standalone-packages，无桌面壳依赖）');

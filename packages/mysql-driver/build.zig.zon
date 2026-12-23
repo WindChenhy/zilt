@@ -1,0 +1,10 @@
+.{
+    .name = .zilt_mysql_driver,
+    .version = "0.12.5",
+    .fingerprint = 0x9af6489e0125abcd,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zilt_sqlite_ffi = .{ .path = "../sqlite-ffi" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

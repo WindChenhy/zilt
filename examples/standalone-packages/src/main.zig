@@ -1,9 +1,11 @@
-//! v0.12.4 独立示例工程：只依赖 packages/ 下四个 Zig 包（不 import 桌面壳模块 zilt）。
+//! 独立示例工程：只依赖 packages/ 下六个 Zig 包（不 import 桌面壳模块 zilt）。
 const std = @import("std");
 const http_shared = @import("http_shared");
 const ws_std = @import("ws_std");
 const sqlite_ffi = @import("sqlite_ffi");
 const plugin_kit = @import("plugin_kit");
+const mysql_driver = @import("mysql_driver");
+const postgres_driver = @import("postgres_driver");
 
 pub fn main() !void {
     const alloc = std.heap.page_allocator;
@@ -59,4 +61,26 @@ test "plugin_kit package: protocol codec + reverse proxy params" {
     const err_json = try std.json.parseFromSlice(std.json.Value, alloc, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32010,\"message\":\"ScopeDenied\"}}", .{});
     defer err_json.deinit();
     try std.testing.expectEqualStrings("ScopeDenied", plugin_kit.protocol.errorMessageOf(err_json.value.object));
+}
+
+test "mysql_driver package: 独立 DSN 解析与 native_password 向量" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const t = try mysql_driver.parseTarget(arena.allocator(), "mysql://u:p%40ss@127.0.0.1:3307/db");
+    try std.testing.expectEqual(@as(u16, 3307), t.port);
+    try std.testing.expectEqualStrings("p@ss", t.password);
+    try std.testing.expectError(error.InvalidDriverTarget, mysql_driver.parseTarget(arena.allocator(), "postgres://u@h/db"));
+}
+
+test "postgres_driver package: 独立 DSN 解析与 SCRAM client-first-bare" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const t = try postgres_driver.parseTarget(arena.allocator(), "postgres://u:p%40ss@localhost:5433/mydb");
+    try std.testing.expectEqual(@as(u16, 5433), t.port);
+    try std.testing.expectEqualStrings("mydb", t.database);
+    try std.testing.expectEqualStrings("p@ss", t.password);
+    const bare = try postgres_driver.auth.scramFirstBare(arena.allocator(), "alice", "nonce123");
+    try std.testing.expectEqualStrings("n=alice,r=nonce123", bare);
 }

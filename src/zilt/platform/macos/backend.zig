@@ -857,6 +857,10 @@ fn Backend(comptime config: Config) type {
         // 语义与 Linux / Windows 一致：query → 行集 JSON、execute → {changes,last_id}、
         // migrate → 事务化到目标版本；库缺失时返回 SqliteFailed（不静默降级）。
         fn runSqlOp(_: *Self, op: system_api.SqlOp, alloc: std.mem.Allocator) !system_api.Result {
+            {
+                const sql_drivers = @import("../../sql_drivers.zig");
+                if (sql_drivers.engineOf(op) != .sqlite) return sql_drivers.runSqlNetworkOp(op, alloc);
+            }
             if (op == .migrate) {
                 const m = op.migrate;
                 mac_sqlite.migrate(alloc, m.db, m.statements, m.version) catch |e| {

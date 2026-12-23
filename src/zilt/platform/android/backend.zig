@@ -1770,6 +1770,11 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
 
         fn runSqlOp(op: system_api.SqlOp, alloc: std.mem.Allocator) !system_api.Result {
+            // v0.12.5：非 SQLite 引擎走纯 Zig TCP 驱动（不经 Android SQLiteDatabase JNI）
+            {
+                const sql_drivers = @import("../../sql_drivers.zig");
+                if (sql_drivers.engineOf(op) != .sqlite) return sql_drivers.runSqlNetworkOp(op, alloc);
+            }
             var g = jni.acquire() orelse return error.MobileNotAvailable;
             defer g.deinit();
 

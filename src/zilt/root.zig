@@ -92,6 +92,7 @@ pub fn run(comptime config: Config) !void {
 }
 
 test {
+    _ = @import("sql_drivers.zig");
     _ = @import("window_table.zig");
     _ = @import("mobile_ws.zig");
     _ = @import("mobile_native.zig");

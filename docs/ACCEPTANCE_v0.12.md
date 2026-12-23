@@ -91,19 +91,33 @@
   - `--zig` 工程：`zig build` / `zig build test` / `zilt plugin check` / `zilt plugin test` / 解包内 `zilt-plugin-test`（2/2）/ mockHost 反向 `zilt/settings` RPC（4/4）/ `echoEvent` 事件回环全部通过
   - 默认模板回归仍为原 5 文件且 `zilt plugin check` 通过；vendored `zilt init` vanilla 工程 `zig build` 通过；模拟缺 `packages/` 的 `0.0.1` 旧工程 `zilt upgrade` 后自动补齐接线并 `zig build` 通过；`zig build mobile-ios-lib` 通过
 - [x] 模板一致性检查（`scripts/check-templates.mjs`）通过；文档 §4.7 / §4.11 / §7.2 / §7.4、README、ROADMAP、对比文档同步；CI 已接入 `ci.yml` Linux job（`Standalone packages & plugin SDK E2E (v0.12.4)`，`ZILT_REQUIRE_TSC=1`；CI run ID 待推送后回填）
+  - CI 回填（0.12.4 进行中补充）：首跑 `5785c1d` 的 Linux Unit tests 暴露 `sqlite_ffi` 独立测试缺 `link_libc = true`（Linux 严格检查，Windows 隐式链接未暴露）；修复提交 `5b12275` 后 CI run `51341479842` 的 Linux GTK4（含新增 `Standalone packages & plugin SDK E2E` 步骤）与 GTK3 均已 success；Android run `51336664460` success、macOS run `51336664486` success；iOS run `51336664473` 因 `macos-15` runner 长期未分配仍在排队（已配纯队列超时自动重试守护）。
 
 ## 0.12.5 可复用库 II：SQL 驱动抽象
 
 **功能**
-- [ ] `sql.zig` 定义驱动接口（连接 / 参数绑定 / 事务 / 结果集）；SQLite 内置驱动
-- [ ] `sql` 参数新增可选 `engine`（缺省 `sqlite`，向后兼容）
-- [ ] 新增可复用 MySQL / PostgreSQL 驱动包（动态加载或纯协议；驱动缺失 / 连接失败 → 明确错误，不静默降级）
-- [ ] 桌面三端 + 移动两端共享同一契约；`interface.zig` / §2.4 / README 边界同步
+- [x] `sql.zig` 定义驱动接口（连接 / 参数绑定 / 事务 / 结果集）；SQLite 内置驱动
+  - `sql.Engine`（`sqlite` / `mysql` / `postgresql`，`postgres` 别名、大小写不敏感，未知返回 `UnsupportedSqlEngine`）、`DriverVTable`（`close`/`query`/`execute`/`begin`/`commit`/`rollback`/`migrate`）与 `DriverSession`；SQLite 原有各端实现原封不动保留。
+  - 纯函数参数绑定 `bindSqlLiterals`（方言 `.sqlite`/`.mysql`/`.postgresql`）：状态机跳过单引号、双引号、`--` 行注释与嵌套 `/* */` 块注释内的占位符；支持顺序 `?` 与 PG `$n`（可复用/乱序）；单引号双写转义、MySQL 反斜杠/`\0`/`\Z` 转义、PG 文本含 NUL 明确拒绝 `NulByteInTextParam`、非有限浮点拒绝 `InvalidFloatParam`、参数不足/多余分别报 `MissingBindParam`/`BindParamCountMismatch`。
+- [x] `sql` 参数新增可选 `engine`（缺省 `sqlite`，向后兼容）
+  - `system_api.SqlQuery`/`SqlMigrate` 增加 `engine: shared_sql.Engine = .sqlite`（既有结构体初始化全部向后兼容）；`builtin.zig` `Args` 增加可选 `engine` 并在 `__zilt.sql` 解析 `Engine.parse`。
+  - JS 桥 `window.zilt.sql.query/execute/migrate` 支持可选第 4 参（字符串 `'mysql'`/`'postgresql'` 或 `{engine:...}`）；`engine` 为 `undefined` 时 `JSON.stringify` 省略该键，旧调用报文完全不变。非 SQLite 时 `db` 参数承载连接 DSN（`mysql://...`、`postgres://`/`postgresql://...` 或 libpq 风格 `host=... port=...` 键值，支持 IPv6 `[::1]:port` 与 percent 解码）。
+- [x] 新增可复用 MySQL / PostgreSQL 驱动包（动态加载或纯协议；驱动缺失 / 连接失败 → 明确错误，不静默降级）
+  - `packages/mysql-driver/`（`zilt_mysql_driver`，纯 Zig TCP Protocol::Text 无外部 C 库）：包分帧（3B LE + seq）、HandshakeV10 / HandshakeResponse41、AuthSwitchRequest、`mysql_native_password`（SHA1 挑战响应）与 `caching_sha2_password` 快速认证（`SHA256(pw) XOR SHA256(h2 ++ nonce)`）；`caching_sha2_password` 全量认证（`0x04`）在非 TLS 下明确返回 `UnsupportedAuthMethod` 绝不发明文；OK/ERR/EOF/ColumnDefinition41/lenenc 解码，INT 族→int、FLOAT/DOUBLE→real（含非有限值防御）→ 行集 JSON 对象数组与 `{"changes":N,"last_id":M}`；迁移事务 `BEGIN`→语句→`zilt_schema_migrations` upsert→`COMMIT`（失败 `ROLLBACK`）。
+  - `packages/postgres-driver/`（`zilt_postgres_driver`，纯 Zig TCP Protocol 3.0 Simple Query）：StartupMessage、Cleartext（`R=3`）、MD5（`R=5`）、SCRAM-SHA-256（`R=10/11/12`，PBKDF2-HMAC-SHA256 + 服务端 nonce 扩展校验 + `m=` 强制扩展拒绝 + `v=` 服务端签名常量时间校验）；`Q` 查询的 RowDescription/DataRow/CommandComplete/ErrorResponse 解码（type OID int2/4/8/oid→int、bool→int 1/0、float4/8→real、numeric 等保留文本防精度丢失，`NULL`→null）；`$n` 与 `?` 字面量绑定、事务与迁移版本表（`ON CONFLICT DO UPDATE`）。明确边界：驱动 v1 为明文 TCP（PG 非 `disable` 的 `sslmode` 明确报 `UnsupportedTlsMode`，SSLRequest/TLS 留作后续增量）。
+  - 五端 `runSqlOp` 在 `engine != .sqlite` 时统一转发到共享 `src/zilt/sql_drivers.zig`（每次操作独立会话、用完关闭），连接/认证/协议/SQL 错误一律原样上抛（如 `DriverConnectFailed`、`DriverAuthFailed`、`DriverQueryFailed`），绝不静默回退 SQLite；`.sqlite` 时各端原 SQLite 路径完全不变（Linux 不预加载 sqlite3、Android 不取 JNI）。
+- [x] 桌面三端 + 移动两端共享同一契约；`interface.zig` / §2.4 / README 边界同步
+  - `.sql` 能力枚举未新增（能力总数仍 77，平台清单仍 Win 63 / Linux 54 / macOS 41 / iOS 28 / Android 28）；`interface.zig` 契约不变，桌面/移动共享 `window.zilt.sql` 与 `sql` 包契约。`package_imports.addTo` 统一接线 9 个模块 import，`standaloneModules` 扩为 9 个独立测试模块；根与模板 `build.zig.zon` 含 6 个包依赖；`upgrade` `wireZonText` 改为按 6 个依赖 key 逐个补缺（支持从 0.12.4 部分升级且幂等、原文件先备份）。
 
 **验证**
-- [ ] SQLite 全量单测 + 移动 CI 回归
-- [ ] MySQL / PostgreSQL 协议 / 连接失败路径单测；可选环境 e2e（不阻塞 CI）
-- [ ] 文档同步；`check-docs` / `check-governance` 绿
+- [x] SQLite 全量单测 + 移动 CI 回归
+  - 本地 `zig build` 通过；`zig build test-packages`（9 个模块测试产物）全绿；`zig build test` 641 pass / 2 skip / 仅 1 个既有 AppContainer D: ACL 失败（与 0.12.4 基线一致，无新增失败或 crash；工具链 83 pass）；`zig build mobile-ios-lib`（3 ABI）与 `zig build mobile-android-lib`（2 ABI）交叉编译全通过。移动 CI 远端回归待 0.12.5 推送后回填（CI/Android/iOS run ID 待回填）。
+- [x] MySQL / PostgreSQL 协议 / 连接失败路径单测；可选环境 e2e（不阻塞 CI）
+  - `mysql-driver` 6/6 单测通过（DSN 5 类形态、认证 token 独立 Python hashlib 向量对齐、包帧/握手/OK/ERR/列定义/行类型映射、127.0.0.1:1 真实 `ConnectionRefused`→`DriverConnectFailed`、跨引擎 URL 拒绝）。
+  - `postgres-driver` 7/7 单测通过（DSN 含引号键值与 `sslmode` 边界、MD5 与 SCRAM-SHA-256 独立 Python hashlib/hmac 向量对齐、服务端签名篡改/nonce 重放/`m=` 拒绝、消息帧/Startup/RowDescription/DataRow/ErrorResponse 解析、127.0.0.1:1 `DriverConnectFailed` 与 `UnsupportedTlsMode`）。排障中确认并规避了 Zig 0.17 切片界 `salt[8 .. 8 + usable]` 字面量 `8` 触发 `u4` 窄化加法的代码生成陷阱（改为显式 `usize` 端点）。`sql_drivers.zig` 2 项框架集成单测（`builtin` engine 解析 + 三类错误如实上抛）通过。
+  - 环境边界：本机未运行真实 MySQL/PG 服务器，真实服务端 e2e 不作 CI 阻塞项（符合验收项「可选环境 e2e（不阻塞 CI）」约定）；协议编解码与认证密码学均以独立 Python `hashlib`/`hmac`/`pbkdf2` 向量与构造报文往返校验。
+- [x] 文档同步；`check-docs` / `check-governance` 绿
+  - `check-docs`、`check-governance`、`check-plugin-api`、`scripts/check-templates.mjs`、`scripts/check-runtime-js.mjs` 全部通过；`ZILT_REQUIRE_TSC=1 node scripts/test-plugin-sdks.mjs` 全部通过（`examples/standalone-packages` 已扩为 6 包消费、6/6 单测通过）；`zilt new` 新工程含 6 包依赖与源码 `zig build` 通过；模拟 0.12.4 工程（仅前 4 包依赖）经 `zilt upgrade` 自动补齐 mysql/pg 依赖（已存在 key 不重复）后 `zig build` 通过。文档 `ZILT.md` §2.4 / §4.11 / §6.4 / §7.4、`README.md`、`ROADMAP.md`、对比文档同步。
 
 ## 不在本清单（按约定忽略）
 

@@ -3652,6 +3652,10 @@ fn Backend(comptime config: Config) type {
         // ------------------------------------------------------------------
 
         fn runSqlOp(op: system_api.SqlOp, alloc: std.mem.Allocator) !system_api.Result {
+            {
+                const sql_drivers = @import("../../sql_drivers.zig");
+                if (sql_drivers.engineOf(op) != .sqlite) return sql_drivers.runSqlNetworkOp(op, alloc);
+            }
             if (op == .migrate) {
                 const m = op.migrate;
                 sqlite.migrate(alloc, m.db, m.statements, m.version) catch |e| {

@@ -8,12 +8,16 @@ pub fn build(b: *std.Build) void {
     const ws_dep = b.dependency("zilt_ws_std", .{ .target = target, .optimize = optimize });
     const sql_dep = b.dependency("zilt_sqlite_ffi", .{ .target = target, .optimize = optimize });
     const kit_dep = b.dependency("zilt_plugin_kit", .{ .target = target, .optimize = optimize });
+    const mysql_dep = b.dependency("zilt_mysql_driver", .{ .target = target, .optimize = optimize });
+    const pg_dep = b.dependency("zilt_postgres_driver", .{ .target = target, .optimize = optimize });
 
     const imports: []const std.Build.Module.Import = &.{
         .{ .name = "http_shared", .module = http_dep.module("http_shared") },
         .{ .name = "ws_std", .module = ws_dep.module("ws_std") },
         .{ .name = "sqlite_ffi", .module = sql_dep.module("sqlite_ffi") },
         .{ .name = "plugin_kit", .module = kit_dep.module("plugin_kit") },
+        .{ .name = "mysql_driver", .module = mysql_dep.module("mysql_driver") },
+        .{ .name = "postgres_driver", .module = pg_dep.module("postgres_driver") },
     };
 
     const exe_mod = b.createModule(.{
