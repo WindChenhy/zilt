@@ -248,15 +248,32 @@ pub fn render(alloc: std.mem.Allocator, io: std.Io) ![]u8 {
         \\`min_zilt` 是硬门槛：`supportsZilt(current, minimum)` 不满足时 `plugin add/update`
         \\直接拒绝。相对 `repo` 以 registry 位置为基准解析（本地目录 / URL 路径）。
         \\
-        \\离线发布：
+        \\离线发布（v0.13.0 扩展）：
         \\
         \\```text
-        \\zilt plugin publish <dir> [--out <file>] [--registry <path>]
+        \\zilt plugin publish <dir> [--out <file>] [--registry <path>] [--sign-key <seed|file>] [--sequence <n>]
+        \\zilt plugin registry verify <loc> [--pubkey <keys>] [--sig <file>] [--prev <old-loc>] [--require-signature] [--json]
+        \\zilt plugin registry sign <file> [--key <seed[,seed2]>] [--out <sig-file>]
         \\```
         \\
         \\checksum = `lock_mod.treeHashPath`；`repo` 依次取既有 registry 条目、`git origin`；
-        \\`rev` 取 `git rev-parse HEAD`；`--registry` 要求版本严格递增。不联网、不推送、
+        \\`rev` 取 `git rev-parse HEAD`；`--registry` 要求版本严格递增（高于既有最高版本），
+        \\并保证已发布版本不删除、`checksum`/`rev` 不改写（`verifyTransition`）。clone/checkout 统一
+        \\`-c core.autocrlf=false`（v0.13.0 修复二次 checkout 漏带导致非 HEAD 版本 CRLF 哈希漂移）。
+        \\`--sign-key`（或 `ZILT_REGISTRY_SIGN_KEY` / `ZILT_SIGN_KEY`）自动写 `<registry>.sig`；未签名但
+        \\存在旧 `.sig` 时输出过期警告。可选 `sequence` 单调递增（非零时 publish 自动 +1）。不联网、不推送、
         \\不修改插件目录。
+        \\
+        \\多源与验签（v0.13.0 纯追加，向后兼容 v0.7.7 单源）：
+        \\- `ZILT_PLUGIN_REGISTRIES`：`;` 或换行分隔多源（`loc|pubkey` 可钉源公钥），按顺序定优先级；
+        \\  同名插件首个声明源胜出、search 按名去重；拉取失败回退下一源，验签/解析失败硬拒绝不回退；
+        \\  未设置时回退 `ZILT_PLUGIN_REGISTRY`。
+        \\- `ZILT_PLUGIN_REGISTRY_PUBKEY`：支持逗号/分号/空白分隔多把公钥（轮换重叠窗口）；
+        \\  `.sig` 兼容裸 hex/base64 签名与多签信封 `{"version":1,"alg":"ed25519","signatures":[...]}`。
+        \\- 版本约束：`name@^1.2.0` / `~` / `>=`/`<` 交集 / `||` 并集 / 通配 / 连字符区间（`plugin_semver`），
+        \\  并与 `min_zilt` 硬门槛叠加选最高兼容版本；`plugin update` 默认遵循 lock 的 `constraint` 且禁止非显式降级。
+        \\- `plugins.lock.json` 可选字段（非空才写）：`version`、`registry`、`registry_sha256`、
+        \\  `registry_key`（命中公钥 sha256 前 8 字节 hex 指纹）、`constraint`；原字段与树哈希语义不变。
         \\
         \\
         \\## 9. 官方插件索引

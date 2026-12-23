@@ -1,0 +1,50 @@
+# v0.13.x 验收清单（2026-12-23 起）
+
+> 对应 [`ROADMAP.md`](ROADMAP.md) 的 v0.13.x 表。
+> 纪律：只勾选有**命令输出 / CI 断言 / 单测**证据的项；模拟器 / emulator CI 可验证的移动端项正常验收，
+> 需 macOS / Linux / iOS **真机**验证与社区运营类项不纳入本清单。
+
+## 通用门禁（每个切片完成时都要过）
+
+- [x] `zig build` 通过；`zig build check-docs` / `check-governance` / `check-plugin-api` 全绿
+- [x] `zig build test` 工具测试（`src/tools/tests.zig`）全部通过；主测试套件无新增失败（本机仅剩 0.12.4 起既有 `platform.windows.appcontainer` D: 盘 ACL 失败，非本次改动引入）
+- [x] 移动端交叉编译 `zig build mobile-ios-lib`（3 ABI）通过（本切片触及 `src/zilt/platform/ios/backend.zig` 的 0.12.2 dismiss 竞态修复）
+- [x] 冻结面未破坏：`frozen_cli_commands` 仍为 14（只在既有 `plugin` 子命令下扩展子参数与 `registry` 子命令），`interface.zig` 能力枚举未变
+
+## 0.13.0 插件生态 I：多源 registry 与发布链
+
+**功能**
+- [x] 多索引 `ZILT_PLUGIN_REGISTRIES`：优先级 / 去重 / 回退
+  - `src/tools/plugin_registry.zig`：`registries_env` 常量、`parseSources`（`;` 或换行分隔；`loc|pubkey` 按源钉公钥；按 `loc` 去重保留首个优先级；未配置或全空回退 `ZILT_PLUGIN_REGISTRY` 再回退默认地址）、`mergedFind`（首个声明源胜出）、`mergedSearch`（跨源合并并按名去重）、`LoadedSource`（含 `index_sha256` 索引字节摘要与 `key_fingerprint`）。
+  - `src/tools/plugin_cli.zig`：`loadMultiSources` + `loadOneRegistry` —— `RegistryNotFound` / `RegistryFetchFailed` 拉取失败回退下一源；`SignatureInvalid` / `SignatureMissing` / `PubkeyInvalid` / JSON 或 v2 字段校验失败**立即整体拒绝、不回退绕过**。`search` / `info` / `add` / `update` 全部走多源。
+- [x] 版本约束解析（semver 范围 + `min_zilt` 硬门槛）
+  - 新模块 `src/tools/plugin_semver.zig`（纯逻辑零分配）：支持精确 `=`、`^`（含 `0.x` 规则）、`~`、比较子 `>=`/`<=`/`>`/`<` 空格或逗号交集、`||`/`|` 并集、部分版本 `1`/`1.2` 与 `x`/`*` 通配、闭区间连字符 `A - B`；复杂度上限保护。
+  - `Plugin.pickConstraint(range, current_zilt)` 同时过滤范围与 `supportsZilt` `min_zilt` 硬门槛并取最高兼容版；`pick(want)` 保持精确优先，仅在精确未命中且为合法范围时回退范围匹配（向后兼容）。
+  - `add` 区分 `min_zilt` 拒绝（保留 `需要 Zilt >= ...` 文案）与范围未命中、非法约束；`update` 默认在 lock `constraint` 内选最高兼容版且非显式 `--rev` 时拒绝降级（`RollbackVersion`）。
+- [x] 索引验签链（ed25519，公钥轮换）
+  - `verifyKeyring` / `parsePubkeys` / `parseSignatures`：`ZILT_PLUGIN_REGISTRY_PUBKEY` 支持多把公钥（逗号/分号/空白分隔）构成轮换重叠窗口，任一受信公钥验证通过即接受并返回命中公钥 sha256 前 8 字节 hex 指纹（`VerifyOutcome`）。
+  - `.sig` 兼容裸 hex/base64 单签名，新增多签信封 `{"version":1,"alg":"ed25519","signatures":[...]}`；`signRegistryHex` / `signRegistryMulti` 支持 32 字节种子单签与多签（与 `zilt-keygen` 种子编码一致，签名可被 Node `crypto.verify` 标准验证）。
+- [x] `plugin publish` 产出索引条目 + CI 自动生成 / 验签 / 防回滚
+  - `publish` 新增 `--sign-key <seed|file>`（或环境 `ZILT_REGISTRY_SIGN_KEY` / `ZILT_SIGN_KEY`）原子写 `<registry>.sig`；未签名但存在旧 `.sig` 时打印过期警告。`--sequence <n>` 显式单调序号（必须 > 既有非零值），既有 `sequence` 非零时自动 `+1`；`render` 在 `sequence > 0` 时输出 `"sequence"`，为 0 时省略以保持旧输出不变。
+  - `verifyTransition(prev, next)` 纯函数：拦截 `RollbackSequence`（序号回退）、`PluginRemoved`（插件删除）、`VersionRemoved`（旧版本删除）、`VersionTampered`（已发布版本 `checksum`/`rev` 或 `repo` 被改写）。`publish` 写前自检 + `plugin registry verify --prev` 供 registry CI 独立门禁。
+  - 新增 `zilt plugin registry verify`（`--pubkey` / `--sig` / `--prev` / `--require-signature` / `--json`）与 `zilt plugin registry sign`（`--key` / `--out`），均返回明确退出码 0/1/2。
+- [x] `plugins.lock.json` 记录来源与摘要
+  - `lock.Plugin` 新增可选字段 `version`、`registry`、`registry_sha256`（索引原始字节 sha256 hex）、`registry_key`（验签命中公钥指纹 hex）、`constraint`；`render` 仅在非空时按固定顺序追加（未使用新特性的旧 lock 渲染逐字节不变），`parse` 缺省补 `""`。
+  - `writeLockEntry` 在 `addFromRegistry` 与 `updateOne` 写入来源摘要与约束；`plugin verify` 保持离线并增加 `version_mismatch` 比对。
+- [x] 附带修复（同源真实 bug）：
+  1. `plugin add` / `update` / `publish` 树哈希一致性：`git checkout`（非 HEAD rev 或 detached）此前未带 `-c core.autocrlf=false`，在全局 `core.autocrlf=true` 机器上二次 checkout 会把变更文本转 CRLF，造成 publish 权威 LF 树哈希与 add clone 后哈希不一致。三处 `checkout` 全部统一带 `-c core.autocrlf=false`。
+  2. 0.12.2 iOS 消息对话框 dismiss 竞态：`finishDialog` 先清 `pending_dialog` 再异步 dismiss `UIAlertController`，`presentedViewController` 尚未释放时紧邻下一对话框报 `DialogInProgress`（iOS run `51345814793` 实测 `a3` 触发、汇总 `dialog ok=false`）。修复：`presentDialog` 在 `pending_dialog == null` 且有残余 `presentedViewController` 时做有界主线程 `NSRunLoop` 排空（30×0.05s，最多 1.5s，释放即退出），超时仍返回 `DialogInProgress`。
+
+**验证**
+- [x] 多源 / 验签 / 回滚 / 版本约束单测
+  - `plugin_semver.zig` 3/3 通过（精确/通配/部分、caret/tilde 边界、比较子/并集/连字符区间）。
+  - `plugin_registry.zig` 新增 4 项测试通过（连同原有共 23 项全过，含 import 联动）：`pickConstraint` 范围+`min_zilt` 与 `pick` 向后兼容；keyring 重叠轮换 + 多签信封仅持新/旧单钥均通过 + 内容篡改/缺签名拒绝；`sequence` 渲染解析 + `verifyTransition` 四类拒绝；`parseSources` 去重/优先级/回退/内联公钥 + `mergedFind`/`mergedSearch` 去重。
+  - `plugin_lock.zig` 新增 1 项通过（共 5 项全过）：来源字段往返 + 旧 lock 格式逐字节不变。
+  - `plugin_cli.zig` 新增 `parsePublishArgs` `--sign-key`/`--sequence` 解析与拒绝非法值单测通过；`zig build test` 工具测试二进制全绿。
+- [x] 临时 registry 端到端 add / update / search / verify
+  - 新脚本 `scripts/plugin-registry-e2e.mjs`（跨平台、只用 Node 内建模块 + 本地 git，不联网）本地运行 **ALL PASS**（40+ 断言），并已接入 `.github/workflows/ci.yml`（Windows job 与 Linux GTK4 job 的 `Multi-source registry & publish chain E2E (v0.13.0)` 步骤）。
+  - 覆盖：publish 1.0.0→1.1.0→2.0.0 严格递增与 `sequence` 1→2→3 自动递增、`--sequence 2` 回退拒绝、自动 `.sig` 被 Node `crypto.verify` 标准验证；缺失首源拉取回退 + A/B 优先级切换下同名 `alpha` search 去重且 `registry` 来源正确；多签信封下仅配新公钥 `pk2` 的 `search` 验证通过；`add alpha@^1.0.0` 安装 1.1.0 且 lock 五个来源字段值精确匹配（含 `registry_sha256` 与 pk1 指纹）；`plugin verify` 通过；约束内 `update` 从 1.1.0 升 1.2.0（不跳 2.0.0）且 verify 通过；`min_zilt=99.0.0` 的 1.3.0 被自动跳过改选 1.2.0、显式 `alpha@1.3.0` 被拒并含 `需要 Zilt`；`^99.0.0` 与 `^^1` 被拒。
+- [x] 篡改索引或条目被拒
+  - E2E 实测：① 已签名 `registry.json` 改动一个插件名但 `.sig` 不变 → 即使把干净的源 B 放在第二源，`search` 与 `add` 仍**硬拒绝**（`SignatureInvalid`）且不静默回退源 B，`registry verify` 同样拒绝；② 用**合法私钥**重签但被改写的 1.1.0 `checksum` 索引 → 单独验签通过（证明确实重签有效），`registry verify --prev` 报 `VersionTampered` 拒绝；③ 合法签名但 `sequence` 改回 1 → `verify --prev` 报 `RollbackSequence`；④ 删除 1.1.0 版本并重签 → `verify --prev` 报 `VersionRemoved`；⑤ `1.2.0` 条目填 1.1.0 的 `checksum` → `add` 报 `checksum 不匹配` 且不落盘；⑥ Node 独立复算工作树树哈希与 publish `checksum` 一致。
+- [ ] 远端 CI 取证（推送后回填 run ID 与结论）
+  - 预期：主 CI（含 Windows / Linux GTK4 新增的 `Multi-source registry & publish chain E2E (v0.13.0)` 步骤）绿；新 iOS run 同时验证 0.12.2 修复后的 `dialog ok=true` 与 0.12.3 `nativeCtx ok=true legacyOk=true`。当前未回填前不虚勾。

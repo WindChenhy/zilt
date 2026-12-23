@@ -610,6 +610,29 @@ zilt plugin test my-plugin       # 跑 zilt-plugin.test.json；失败 exit 1
 - `min_zilt` 是**硬门槛**；registry 里的权限**不自动信任**（非空需 `--yes`）；`checksum` 落位前校验。
 - 相对 `repo` 以 registry 位置为基准解析。
 
+**多源与版本约束（v0.13.0，向后兼容单源）**
+
+- `ZILT_PLUGIN_REGISTRIES`：多源列表，`;` 或换行分隔（不拆 `,`/`:` 以免破坏 URL 与 Windows 盘符），支持 `loc|pubkey` 给单个源钉公钥。按列表顺序定优先级：同名插件由首个声明它的源提供（`search` 按插件名去重不重复输出）；**拉取/可达性失败**回退下一源，**验签失败或索引格式非法立即整体拒绝**（不静默换源绕过验签）。未设置时回退 `ZILT_PLUGIN_REGISTRY`（再回退内置占位默认地址）。
+- 版本约束：`plugin add name@<range>` / `info name@<range>` 支持 semver 范围：`^1.2.3`（含 `0.x` 规则）、`~1.2.3`、`=1.2.3`、比较子交集 `>=1.0.0 <2.0.0`、并集 `||`、部分版本 `1.2`/`1.x`、通配 `*` 与闭区间连字符 `1.0.0 - 2.0.0`。`pickConstraint` 与 **`min_zilt` 硬门槛叠加**选最高兼容版本；无版本满足 `min_zilt` 时明确拒绝并提示 `需要 Zilt >= ...`。`plugin update` 默认在 lock 的 `constraint` 内升级（未显式 `--rev` 时拒绝低于已装版本的降级回滚）。
+
+**索引验签链与公钥轮换（v0.13.0）**
+
+- `ZILT_PLUGIN_REGISTRY_PUBKEY`：除单把 hex/base64 公钥外，支持以逗号/分号/空白分隔**多把受信公钥**（keyring）。验签在任一受信公钥 + 任一随附签名匹配时通过（轮换重叠窗口：新旧公钥并存期互不阻断），命中公钥 sha256 前 8 字节的 hex 指纹记入 lock 并供审计。
+- `.sig` 双格式：兼容原 64 字节签名的 hex/base64 文本，也接受多签信封 `{"version":1,"alg":"ed25519","signatures":["<hex/base64>", ...]}`（轮换期一份索引同时携带新旧两把签名）。
+
+**publish 签名、防回滚与 lock 来源摘要（v0.13.0）**
+
+```text
+zilt plugin publish <dir> [--out f] [--registry r] [--sign-key <seed|file>] [--sequence <n>]
+zilt plugin registry verify <loc> [--pubkey keys] [--sig f] [--prev old-loc] [--require-signature] [--json]
+zilt plugin registry sign <file> [--key seed[,seed2]] [--out sig-file]
+```
+
+- `plugin publish` 仍是离线生成 v2 索引、要求版本严格高于既有最高版本；`--sign-key`（或 `ZILT_REGISTRY_SIGN_KEY` / `ZILT_SIGN_KEY`）用 32 字节种子（hex/base64，与 `zilt-keygen` 的 `SECRET_KEY_HEX` 一致）对索引原始字节签名并原子写 `<registry>.sig`，多种子（逗号分隔）写多签信封。未提供密钥但目标已有旧 `.sig` 时输出过期警告。
+- 防回滚双保险：可选顶层 `sequence`（正整数单调递增，`publish` 在非零时自动 `+1`，`--sequence` 显式值必须更大）；`plugin publish` 写前与 `plugin registry verify --prev` 运行 `verifyTransition`：拒绝旧插件删除（`PluginRemoved`）、已发布版本消失（`VersionRemoved`）、已发布版本 `checksum`/`rev` 或 `repo` 被改写（`VersionTampered`）、`sequence` 回退（`RollbackSequence`）。适用于 registry 仓库 CI 门禁（配合 `--pubkey` / `--require-signature`）。
+- `plugins.lock.json` 新增可选字段（非空才写，旧 lock 渲染逐字节不变）：`version`（安装版本号）、`registry`（来源索引位置）、`registry_sha256`（安装时索引原始字节 sha256 hex）、`registry_key`（验签命中公钥指纹 hex，未验签为空）、`constraint`（安装的版本约束）。`plugin verify` 保持离线，并比对 `version` 与 manifest 一致（不一致报 `version_mismatch`）。
+- 树哈希跨平台一致性修复：clone 与所有二次 `git checkout` 均显式 `-c core.autocrlf=false`（修复非 HEAD rev 在 `autocrlf=true` 机器上二次 checkout 转 CRLF 导致 checksum 漂移）。
+
 ### 4.9 沙箱与运行时权限
 
 **沙箱三档**（`Config.plugin_sandbox`，默认 `auto`）：

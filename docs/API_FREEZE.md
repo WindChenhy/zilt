@@ -68,6 +68,8 @@
 - **菜单路由**：宿主菜单项内部 id `plugin:<name>:<id>`；点击只解析到 `provides.commands`。
 - **registry v2 + lock**：registry v2 校验语义（`checksum` / `min_zilt` / `sandbox` / publish
   离线且版本严格递增）与 `plugins.lock.json` 树哈希校验语义冻结。
+  - 兼容性补充（v0.13.0，仅追加不改冻结语义）：`pick` 精确匹配与 v2 字段校验规则不变；范围匹配仅在精确未命中时追加支持；
+    lock 新增字段全部可选且非空才输出、树哈希规范不变；`ZILT_PLUGIN_REGISTRY` 与单公钥 `.sig` 格式原样保留。
 - **生成参考**：`docs/PLUGIN_API.md` 是生成物，`zig build check-plugin-api` 门禁保证与源码一致。
 
 ## 7. 错误与事件契约

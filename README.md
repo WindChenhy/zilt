@@ -163,6 +163,7 @@ const g = await window.zilt.invoke('greet', { name: 'Zilt' });   // 或使用生
 - 官方插件（`plugins/official/`，无外部依赖的 Node MCP 插件）：`github`、`llm`、`rss`、`backup`
 - 插件 SDK（v0.12.4）：TS/Node SDK `@zilt/plugin-sdk`（`packages/plugin-sdk-ts/`，反向 RPC 客户端 + manifest 工具 + `zilt-plugin.test.json` mock-host 运行器）与 Zig `plugin-kit`（`packages/plugin-kit/`）；脚手架 `zilt plugin new --ts|--zig`（默认模板保留）
 - 独立 Zig 包（v0.12.4 / v0.12.5，`packages/` 下 `http_shared` / `ws_std` / `sqlite_ffi` / `plugin_kit` / `mysql_driver` / `postgres_driver` 六个包）：外部工程可只依赖包而不依赖桌面壳，消费示例见 `examples/standalone-packages/`；门禁脚本 `node scripts/test-plugin-sdks.mjs`
+- 插件 registry 生态（v0.13.0）：`ZILT_PLUGIN_REGISTRIES` 多源优先级/去重/拉取回退（验签失败硬拒绝）、semver 范围约束 + `min_zilt` 硬门槛、ed25519 keyring 多公钥与多签信封公钥轮换、`plugin publish` 自动签名与 `sequence`、`plugin registry verify/sign` 与 `--prev` 防回滚校验、`plugins.lock.json` 记录来源索引摘要与约束；端到端门禁 `node scripts/plugin-registry-e2e.mjs`
 - SQL 驱动抽象（v0.12.5）：`window.zilt.sql.query/execute/migrate` 可选第 4 参 `engine`（缺省 `sqlite` 完全不变；`mysql` / `postgresql` 时 `db` 填 DSN），五端共享纯 Zig 线协议 MySQL / PostgreSQL 驱动（连接 / 认证 / 查询失败明确报错，绝不静默回退 SQLite；驱动 v1 为明文 TCP，安全边界见 `docs/ZILT.md` §2.4 / §4.11）
 - 参考实现：`plugins/demo`（Zig）、`plugins/pilot-store`（Node，自持状态）
 - 应用模板：`templates/` 下 12 套前端模板 + `templates/mobile/` 移动壳工程
@@ -207,6 +208,6 @@ Copyright (c) 2026 WindChenhy
 **独立外部审计未执行，R-7 弹性项**）。
 
 **下一步规划（[`docs/ROADMAP.md`](docs/ROADMAP.md) v0.12.x ~ v0.13.x，1.0 发布暂缓）**：
-- `0.12.x`：移动端 SQL / WebSocket / 异步消息对话框 / 原生插件窗口上下文（模拟器 / emulator CI 验证）；可复用库（独立 Zig 包 + TS/Zig 插件 SDK 已落地；SQL 驱动抽象与 MySQL / PostgreSQL 纯协议驱动包已本地落地）
+- `0.12.x`：移动端 SQL / WebSocket / 异步消息对话框 / 原生插件窗口上下文（模拟器 / emulator CI 验证）；可复用库（独立 Zig 包 + TS/Zig 插件 SDK 已落地；SQL 驱动抽象与 MySQL / PostgreSQL 纯协议驱动包已落地）；`0.13.x` 已落地 0.13.0 多源 registry 与发布链
 - `0.13.x`：插件生态（多源 registry 与发布链、官方插件精选集）、Agent 驱动（项目生命周期 MCP 工具面 + 虚拟输入闭环）、体验收口（热重载状态保留、菜单 / 托盘图标集）、外审准备；**独立外部安全审计（0.13.6）留到最后**，收尾后再做 1.0 发布准备
 - 不排期：需 macOS / Linux / iOS 真机验证的能力、社区 / 多语言文档运营

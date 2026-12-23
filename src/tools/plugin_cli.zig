@@ -24,6 +24,7 @@ const Io = std.Io;
 const plugin_manifest = @import("zilt").plugin_manifest;
 const lock_mod = @import("plugin_lock.zig");
 const registry_mod = @import("plugin_registry.zig");
+const semver_mod = @import("plugin_semver.zig");
 const plugin_dev = @import("plugin_dev.zig");
 const sdk_templates = @import("plugin_sdk_templates.zig");
 
@@ -52,6 +53,7 @@ pub fn mainCmd(args: []const []u8) !u8 {
     if (eqlStr(u8, sub, "add")) return cmdAdd(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "check")) return cmdCheck(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "publish")) return cmdPublish(g_alloc, args[1..]);
+    if (eqlStr(u8, sub, "registry")) return cmdRegistry(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "list")) return cmdList(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "update")) return cmdUpdate(g_alloc, args[1..]);
     if (eqlStr(u8, sub, "remove")) return cmdRemove(g_alloc, args[1..]);
@@ -82,7 +84,10 @@ fn printPluginHelp() void {
         \\  plugin add <src|name[@ver]>   安装：registry 短名 / owner/repo / 本地路径 / git URL
         \\                                （写 plugins.lock.json；--dir / --rev / --yes）
         \\  plugin check <dir>            校验 manifest + entry 存在性 + 面打印（exit 0/1）
-        \\  plugin publish <dir>          离线生成 registry v2（--out <file> / --registry <path>）
+        \\  plugin publish <dir>          离线生成 registry v2（--out <file> / --registry <path>；
+        \\                                可选 --sign-key <seed|file>、--sequence <n>）
+        \\  plugin registry verify <loc>  验签 + v2 校验 + 防回滚（--pubkey / --prev / --require-signature）
+        \\  plugin registry sign <file>   生成 .sig（--key <seed[,seed2]>，多种子输出多签信封）
         \\  plugin list [--json]          列出已装插件（含 lock 状态）
         \\  plugin update <name|--all>    按来源重新解析 rev → 权限 diff → 落位 → 更新 lock
         \\  plugin remove <name>          删除插件目录 + lock 条目（--force 跳过引用检查）
@@ -94,8 +99,10 @@ fn printPluginHelp() void {
         \\  plugin dev <dir> [--call n=json]  独立 MCP 宿主：握手/tools-list/调用 + 文件变更重握手
         \\  plugin test <dir>             跑 zilt-plugin.test.json（calls + expect；失败 exit 1）
         \\
-        \\registry 来源: ZILT_PLUGIN_REGISTRY（URL 或本地路径）；验签公钥:
-        \\  ZILT_PLUGIN_REGISTRY_PUBKEY（hex/base64，配置后强制 registry.json.sig）
+        \\registry 来源: ZILT_PLUGIN_REGISTRIES（多源，; 或换行分隔，支持 loc|pubkey 钉公钥；高优先级在前）
+        \\  回退 ZILT_PLUGIN_REGISTRY（单源）；验签公钥:
+        \\  ZILT_PLUGIN_REGISTRY_PUBKEY（hex/base64，可用逗号/分号/空格配多把做轮换；配置后强制 .sig）
+        \\  版本约束: name@^1.2.0 / name@>=1.0.0 <2.0.0 等 semver 范围（受 min_zilt 硬门槛约束）
         \\
     , .{});
 }
@@ -396,8 +403,15 @@ fn cmdAdd(alloc: std.mem.Allocator, args: []const []u8) !u8 {
         (std.fmt.allocPrint(alloc, "https://github.com/{s}.git", .{o.src}) catch return 1)
     else
         o.src;
-    return addFromGit(alloc, o, git_url, o.rev, null);
+    return addFromGit(alloc, o, git_url, o.rev, null, .{});
 }
+
+const ProvInfo = struct {
+    registry: []const u8 = "",
+    registry_sha256: []const u8 = "",
+    registry_key: []const u8 = "",
+    constraint: []const u8 = "",
+};
 
 const InstallResult = struct {
     dir: []const u8,
@@ -407,6 +421,7 @@ const InstallResult = struct {
     tree_sha256: []const u8,
     manifest_sha256: []const u8,
     permissions: lock_mod.Perms,
+    prov: ProvInfo = .{},
 };
 
 fn addFromGit(
@@ -415,6 +430,7 @@ fn addFromGit(
     git_url: []const u8,
     rev: ?[]const u8,
     expect_checksum: ?[]const u8,
+    prov: ProvInfo,
 ) !u8 {
     const io = toolIo();
     Io.Dir.cwd().createDirPath(io, o.dest_root) catch |err| {
@@ -444,7 +460,7 @@ fn addFromGit(
 
     spawnOrDie(clone_argv.items) catch return 1;
     if (rev) |r| {
-        if (r.len >= 40) spawnOrDie(&.{ "git", "-C", tmp, "checkout", r }) catch return 1;
+        if (r.len >= 40) spawnOrDie(&.{ "git", "-c", "core.autocrlf=false", "-C", tmp, "checkout", r }) catch return 1;
     }
 
     // clone 后立刻取 HEAD（删 .git 之前），lock 里记录可复现 rev
@@ -491,6 +507,7 @@ fn addFromGit(
         .tree_sha256 = tree,
         .manifest_sha256 = lock_mod.manifestHashPath(io, alloc, dest) catch "",
         .permissions = .{ .fs = m.fs_scopes, .http = m.http_scopes },
+        .prov = prov,
     };
     writeLockEntry(alloc, result, git_url) catch |e| {
         print("zilt add: 写 plugins.lock.json 失败：{s}（插件已落位，可重新 verify 修复）\n", .{@errorName(e)});
@@ -501,38 +518,50 @@ fn addFromGit(
 
 fn addFromRegistry(alloc: std.mem.Allocator, o: AddOpts) !u8 {
     const q = registry_mod.parseQuery(o.src);
-    const reg = loadRegistry(alloc) catch |e| {
-        print("zilt add: registry 不可用：{s}（设置 ZILT_PLUGIN_REGISTRY 为 URL 或本地路径）\n", .{@errorName(e)});
+    const current_zilt = @import("zilt").version;
+    const sources = loadMultiSources(alloc, true) catch |e| {
+        print("zilt add: registry 不可用：{s}（设置 ZILT_PLUGIN_REGISTRIES 或 ZILT_PLUGIN_REGISTRY 为 URL 或本地路径）\n", .{@errorName(e)});
         return 1;
     };
-    const p = reg.find(q.name) orelse {
+    const hit = registry_mod.mergedFind(sources, q.name) orelse {
         print("zilt add: registry 里没有插件 '{s}'（用 plugin search 查）\n", .{q.name});
         return 1;
     };
+    const src = sources[hit.source_index];
+    const p = hit.plugin;
     const want_ver: ?[]const u8 = q.version orelse o.rev;
-    const v = p.pick(want_ver) orelse {
-        print("zilt add: '{s}' 没有版本 '{s}'\n", .{ q.name, q.version orelse o.rev orelse "latest" });
+    const v_opt = p.pickConstraint(want_ver, current_zilt) catch {
+        print("zilt add: 版本约束 '{s}' 非法\n", .{want_ver.?});
         return 1;
     };
-    const repo = registry_mod.resolveRepo(alloc, reg, p.repo) catch |e| {
+    const v = v_opt orelse {
+        // 区分 min_zilt 硬门槛拒绝与纯版本约束未命中（保留既有「需要 Zilt」提示）
+        const any_v = p.pickConstraint(want_ver, "") catch null;
+        if (any_v) |av| {
+            if (av.min_zilt.len > 0) {
+                print("zilt add: '{s}' v{s} 需要 Zilt >= {s}（当前 {s}）——拒绝安装\n", .{
+                    p.name, av.version, av.min_zilt, current_zilt,
+                });
+                return 1;
+            }
+        }
+        print("zilt add: '{s}' 没有满足版本约束 '{s}' 的版本\n", .{ q.name, want_ver orelse "latest" });
+        return 1;
+    };
+    const repo = registry_mod.resolveRepo(alloc, src.reg, p.repo) catch |e| {
         print("zilt add: 解析 repo '{s}' 失败：{s}\n", .{ p.repo, @errorName(e) });
         return 1;
     };
-    if (!registry_mod.supportsZilt(@import("zilt").version, v.min_zilt)) {
-        print("zilt add: '{s}' v{s} 需要 Zilt >= {s}（当前 {s}）——拒绝安装\n", .{
-            p.name, v.version, v.min_zilt, @import("zilt").version,
-        });
-        return 1;
-    }
-    if (reg.version >= 2 and v.checksum.len == 0) {
+    if (src.reg.version >= 2 and v.checksum.len == 0) {
         print("zilt add: registry v2 条目缺 checksum——拒绝安装\n", .{});
         return 1;
     }
+    print("来源 registry: {s}\n", .{src.loc});
     print("registry: {s} v{s}（repo {s}，rev {s}）\n", .{ p.name, v.version, repo, if (v.rev.len > 0) v.rev else "-" });
     print("权限: fs={d} http={d}\n", .{ v.permissions.fs.len, v.permissions.http.len });
     for (v.permissions.fs) |s| print("  fs   {s}\n", .{s});
     for (v.permissions.http) |s| print("  http {s}\n", .{s});
-    if (v.min_zilt.len > 0) print("min_zilt: {s}（当前 {s}）\n", .{ v.min_zilt, @import("zilt").version });
+    if (v.min_zilt.len > 0) print("min_zilt: {s}（当前 {s}）\n", .{ v.min_zilt, current_zilt });
     if (v.sandbox.len > 0) print("sandbox: {s}\n", .{v.sandbox});
     if (!o.yes) {
         // 无交互式确认通道（CLI 可能跑在 CI）：权限非空且未 --yes → 要求显式确认
@@ -541,7 +570,12 @@ fn addFromRegistry(alloc: std.mem.Allocator, o: AddOpts) !u8 {
             if (!allowPermissionsByEnv()) return 1;
         }
     }
-    return addFromGit(alloc, o, repo, if (v.rev.len > 0) v.rev else null, if (v.checksum.len > 0) v.checksum else null);
+    return addFromGit(alloc, o, repo, if (v.rev.len > 0) v.rev else null, if (v.checksum.len > 0) v.checksum else null, .{
+        .registry = src.loc,
+        .registry_sha256 = src.index_sha256,
+        .registry_key = src.key_fingerprint,
+        .constraint = want_ver orelse "",
+    });
 }
 
 fn allowPermissionsByEnv() bool {
@@ -587,6 +621,11 @@ fn writeLockEntry(alloc: std.mem.Allocator, r: InstallResult, source: []const u8
         .tree_sha256 = r.tree_sha256,
         .permissions = r.permissions,
         .installed_at = now,
+        .version = r.version,
+        .registry = r.prov.registry,
+        .registry_sha256 = r.prov.registry_sha256,
+        .registry_key = r.prov.registry_key,
+        .constraint = r.prov.constraint,
     });
     try lock_mod.writeAtomic(io, alloc, lock_mod.default_path, updated);
 }
@@ -735,6 +774,8 @@ const PublishOpts = struct {
     dir: []const u8 = "",
     out: ?[]const u8 = null,
     registry: ?[]const u8 = null,
+    sign_key: ?[]const u8 = null,
+    sequence: ?u64 = null,
 };
 
 fn writeTextAtomic(io: Io, alloc: std.mem.Allocator, path: []const u8, text: []const u8) !void {
@@ -763,6 +804,18 @@ fn parsePublishArgs(args: []const []const u8) ?PublishOpts {
             i += 1;
             if (i >= args.len) return null;
             o.registry = args[i];
+        } else if (std.mem.startsWith(u8, a, "--sign-key=")) {
+            o.sign_key = a["--sign-key=".len..];
+        } else if (eqlStr(u8, a, "--sign-key")) {
+            i += 1;
+            if (i >= args.len) return null;
+            o.sign_key = args[i];
+        } else if (std.mem.startsWith(u8, a, "--sequence=")) {
+            o.sequence = std.fmt.parseInt(u64, a["--sequence=".len..], 10) catch return null;
+        } else if (eqlStr(u8, a, "--sequence")) {
+            i += 1;
+            if (i >= args.len) return null;
+            o.sequence = std.fmt.parseInt(u64, args[i], 10) catch return null;
         } else if (a.len > 0 and a[0] == '-') {
             return null;
         } else if (o.dir.len == 0) {
@@ -790,7 +843,7 @@ fn canonicalTreeHash(alloc: std.mem.Allocator, io: Io, dir: []const u8, tag: []c
             defer Io.Dir.cwd().deleteTree(io, tmp) catch {};
             Io.Dir.cwd().deleteTree(io, tmp) catch {};
             spawnOrDie(&.{ "git", "-c", "core.autocrlf=false", "clone", "--no-hardlinks", dir, tmp }) catch return error.GitFailed;
-            spawnOrDie(&.{ "git", "-C", tmp, "checkout", "--detach", head }) catch return error.GitFailed;
+            spawnOrDie(&.{ "git", "-c", "core.autocrlf=false", "-C", tmp, "checkout", "--detach", head }) catch return error.GitFailed;
             const git_dir = try std.fmt.allocPrint(alloc, "{s}/.git", .{tmp});
             Io.Dir.cwd().deleteTree(io, git_dir) catch {};
             return lock_mod.treeHashPath(io, alloc, tmp) catch return error.GitFailed;
@@ -799,20 +852,55 @@ fn canonicalTreeHash(alloc: std.mem.Allocator, io: Io, dir: []const u8, tag: []c
     return lock_mod.treeHashPath(io, alloc, dir) catch return error.GitFailed;
 }
 
+/// 解析签名种子文本：支持直接给 64 hex（或 base64），也支持给存有种子文本的文件路径。
+fn resolveSignKeyText(alloc: std.mem.Allocator, raw_in: []const u8) ?[]const u8 {
+    const raw = std.mem.trim(u8, raw_in, " \t\r\n");
+    if (raw.len == 0) return null;
+    if (raw.len != 64 and std.mem.indexOfAny(u8, raw, "/\\.") != null) {
+        if (Io.Dir.cwd().readFileAlloc(toolIo(), raw, alloc, .limited(65536))) |content| {
+            const t = std.mem.trim(u8, content, " \t\r\n");
+            if (t.len > 0) return t;
+        } else |_| {}
+    }
+    return raw;
+}
+
+fn signRegistryToFile(alloc: std.mem.Allocator, registry_path: []const u8, rendered: []const u8, key_raw: []const u8) !void {
+    const key_text = resolveSignKeyText(alloc, key_raw) orelse return error.PubkeyInvalid;
+    const sig_body = try registry_mod.signRegistryMulti(alloc, rendered, key_text);
+    defer alloc.free(sig_body);
+    const with_nl = try std.fmt.allocPrint(alloc, "{s}\n", .{sig_body});
+    defer alloc.free(with_nl);
+    const sig_path = try std.fmt.allocPrint(alloc, "{s}.sig", .{registry_path});
+    defer alloc.free(sig_path);
+    try writeTextAtomic(toolIo(), alloc, sig_path, with_nl);
+}
+
+fn warnStaleSig(alloc: std.mem.Allocator, registry_path: []const u8) void {
+    const sig_path = std.fmt.allocPrint(alloc, "{s}.sig", .{registry_path}) catch return;
+    defer alloc.free(sig_path);
+    if (Io.Dir.cwd().access(toolIo(), sig_path, .{})) |_| {
+        print("警告：本次未签名，但存在旧签名 {s}（已与新索引字节不匹配）——请用 registry sign 补签或删除\n", .{sig_path});
+    } else |_| {}
+}
+
 fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     if (args.len == 0 or eqlStr(u8, args[0], "--help") or eqlStr(u8, args[0], "-h")) {
         print(
-            \\用法: zilt plugin publish <dir> [--out <file>] [--registry <path>]
+            \\用法: zilt plugin publish <dir> [--out <file>] [--registry <path>] [--sign-key <seed|file>] [--sequence <n>]
             \\  离线生成 registry v2 条目；不修改插件目录、不联网、不推送。
             \\  --out      写单插件 registry 到文件（原子写）
-            \\  --registry 合并进本地 registry（版本必须严格递增）
+            \\  --registry 合并进本地 registry（版本严格递增；旧版本不可删除/篡改；自动递增非零 sequence）
+            \\  --sign-key 写入后同时生成 <registry>.sig（可用 ZILT_REGISTRY_SIGN_KEY / ZILT_SIGN_KEY 替代；
+            \\             逗号分隔多个种子生成多签信封，便于公钥轮换）
+            \\  --sequence 显式指定单调序号（必须 > 既有非零 sequence）
             \\  无输出参数  → 单插件 v2 registry JSON 打印到 stdout
             \\
         , .{});
         return if (args.len == 0) 2 else 0;
     }
     const o = parsePublishArgs(args) orelse {
-        print("zilt plugin publish: 参数非法（publish <dir> [--out f] [--registry p]）\n", .{});
+        print("zilt plugin publish: 参数非法（publish <dir> [--out f] [--registry p] [--sign-key k] [--sequence n]）\n", .{});
         return 2;
     };
     const io = toolIo();
@@ -940,14 +1028,42 @@ fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
         }) catch return 1;
     }
 
+    var seq: u64 = if (existing) |reg| reg.sequence else 0;
+    if (o.sequence) |want_seq| {
+        if (want_seq == 0 or (seq > 0 and want_seq <= seq)) {
+            print("zilt plugin publish: sequence 必须为正且严格大于既有序号（当前 {d}，新 {d}）——拒绝\n", .{ seq, want_seq });
+            return 1;
+        }
+        seq = want_seq;
+    } else if (seq > 0) {
+        seq += 1;
+    }
+
     const doc = registry_mod.Registry{
         .version = 2,
         .updated_at = if (existing) |reg| reg.updated_at else "",
+        .sequence = seq,
         .plugins = plugins.items,
     };
+    if (existing) |prev| {
+        registry_mod.verifyTransition(prev, doc) catch |e| {
+            print("zilt plugin publish: 防回滚/历史不可变校验失败：{s}——拒绝写入\n", .{@errorName(e)});
+            return 1;
+        };
+    }
     const rendered = registry_mod.render(a, doc) catch |e| {
         print("zilt plugin publish: 渲染 registry 失败：{s}\n", .{@errorName(e)});
         return 1;
+    };
+
+    const sign_key_raw: ?[]const u8 = if (o.sign_key) |sk| sk else blk: {
+        if (getEnv(alloc, registry_mod.sign_key_env)) |v| {
+            if (v.len > 0) break :blk v;
+        }
+        if (getEnv(alloc, "ZILT_SIGN_KEY")) |v| {
+            if (v.len > 0) break :blk v;
+        }
+        break :blk null;
     };
 
     if (o.out) |path| {
@@ -957,6 +1073,13 @@ fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             return 1;
         };
         print("registry 已写入: {s}（{s} v{s}）\n", .{ path, m.name, m.version });
+        if (sign_key_raw) |sk| {
+            signRegistryToFile(alloc, path, rendered, sk) catch |e| {
+                print("zilt plugin publish: 签名写入失败：{s}\n", .{@errorName(e)});
+                return 1;
+            };
+            print("签名已写入: {s}.sig\n", .{path});
+        } else warnStaleSig(alloc, path);
         return 0;
     }
     if (o.registry) |path| {
@@ -966,9 +1089,189 @@ fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             return 1;
         };
         print("registry 已更新: {s}（{s} v{s}）\n", .{ path, m.name, m.version });
+        if (sign_key_raw) |sk| {
+            signRegistryToFile(alloc, path, rendered, sk) catch |e| {
+                print("zilt plugin publish: 签名写入失败：{s}\n", .{@errorName(e)});
+                return 1;
+            };
+            print("签名已写入: {s}.sig\n", .{path});
+        } else warnStaleSig(alloc, path);
         return 0;
     }
+    if (sign_key_raw != null) {
+        print("提示：stdout 模式不落盘 .sig；请用 --out 或 --registry 指定索引文件\n", .{});
+    }
     outJson(rendered);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// plugin registry verify / sign（v0.13.0：CI 索引验签与防回滚门禁）
+// ---------------------------------------------------------------------------
+
+fn registryFail(json: bool, code: []const u8, msg: []const u8) u8 {
+    if (json) {
+        const out = std.json.Stringify.valueAlloc(g_alloc, .{ .ok = false, .err = code, .msg = msg }, .{}) catch return 1;
+        outJson(out);
+    } else {
+        print("zilt plugin registry: 失败（{s}）：{s}\n", .{ code, msg });
+    }
+    return 1;
+}
+
+fn cmdRegistry(alloc: std.mem.Allocator, args: []const []u8) !u8 {
+    if (args.len == 0 or eqlStr(u8, args[0], "--help") or eqlStr(u8, args[0], "-h")) {
+        print(
+            \\用法: zilt plugin registry <verify|sign> ...
+            \\  verify <loc> [--pubkey <keys>] [--sig <file>] [--prev <old-loc>] [--require-signature] [--json]
+            \\    验签（支持多公钥 keyring / 多签信封 .sig）+ v1/v2 解析校验 + 相对 --prev 的防回滚检查。
+            \\    --pubkey 缺省取 ZILT_PLUGIN_REGISTRY_PUBKEY；--require-signature 要求必须配置了公钥。
+            \\  sign <file> [--key <seed[,seed2]>] [--out <sig-file>]
+            \\    对索引原始字节做 ed25519 签名写 .sig（--key 或 ZILT_REGISTRY_SIGN_KEY / ZILT_SIGN_KEY）。
+            \\
+        , .{});
+        return if (args.len == 0) 2 else 0;
+    }
+    const sub = args[0];
+    const rest = args[1..];
+    if (eqlStr(u8, sub, "sign")) {
+        var file: ?[]const u8 = null;
+        var key_arg: ?[]const u8 = null;
+        var out: ?[]const u8 = null;
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const a = rest[i];
+            if (std.mem.startsWith(u8, a, "--key=")) {
+                key_arg = a["--key=".len..];
+            } else if (eqlStr(u8, a, "--key")) {
+                i += 1;
+                if (i >= rest.len) return 2;
+                key_arg = rest[i];
+            } else if (std.mem.startsWith(u8, a, "--out=")) {
+                out = a["--out=".len..];
+            } else if (eqlStr(u8, a, "--out")) {
+                i += 1;
+                if (i >= rest.len) return 2;
+                out = rest[i];
+            } else if (std.mem.startsWith(u8, a, "-")) {
+                return 2;
+            } else if (file == null) {
+                file = a;
+            } else return 2;
+        }
+        const target = file orelse return 2;
+        const raw_key = key_arg orelse getEnv(alloc, registry_mod.sign_key_env) orelse getEnv(alloc, "ZILT_SIGN_KEY") orelse {
+            print("zilt plugin registry sign: 缺 --key（或设置 ZILT_REGISTRY_SIGN_KEY）\n", .{});
+            return 2;
+        };
+        const bytes = Io.Dir.cwd().readFileAlloc(toolIo(), target, alloc, .limited(16 << 20)) catch |e| {
+            print("zilt plugin registry sign: 读文件失败：{s}\n", .{@errorName(e)});
+            return 1;
+        };
+        const key_text = resolveSignKeyText(alloc, raw_key) orelse {
+            print("zilt plugin registry sign: 种子格式非法\n", .{});
+            return 1;
+        };
+        const sig_body = registry_mod.signRegistryMulti(alloc, bytes, key_text) catch |e| {
+            print("zilt plugin registry sign: 签名失败：{s}\n", .{@errorName(e)});
+            return 1;
+        };
+        const out_path = if (out) |o_path| o_path else std.fmt.allocPrint(alloc, "{s}.sig", .{target}) catch return 1;
+        const payload = std.fmt.allocPrint(alloc, "{s}\n", .{sig_body}) catch return 1;
+        writeTextAtomic(toolIo(), alloc, out_path, payload) catch |e| {
+            print("zilt plugin registry sign: 写签名失败：{s}\n", .{@errorName(e)});
+            return 1;
+        };
+        print("签名已写入: {s}\n", .{out_path});
+        return 0;
+    }
+    if (!eqlStr(u8, sub, "verify")) {
+        print("zilt plugin registry: 未知子命令 '{s}'\n", .{sub});
+        return 2;
+    }
+
+    var loc: ?[]const u8 = null;
+    var pk_arg: ?[]const u8 = null;
+    var sig_path: ?[]const u8 = null;
+    var prev_loc: ?[]const u8 = null;
+    var require_sig = false;
+    var json = false;
+    var i: usize = 0;
+    while (i < rest.len) : (i += 1) {
+        const a = rest[i];
+        if (std.mem.startsWith(u8, a, "--pubkey=")) {
+            pk_arg = a["--pubkey=".len..];
+        } else if (eqlStr(u8, a, "--pubkey")) {
+            i += 1;
+            if (i >= rest.len) return 2;
+            pk_arg = rest[i];
+        } else if (std.mem.startsWith(u8, a, "--sig=")) {
+            sig_path = a["--sig=".len..];
+        } else if (eqlStr(u8, a, "--sig")) {
+            i += 1;
+            if (i >= rest.len) return 2;
+            sig_path = rest[i];
+        } else if (std.mem.startsWith(u8, a, "--prev=")) {
+            prev_loc = a["--prev=".len..];
+        } else if (eqlStr(u8, a, "--prev")) {
+            i += 1;
+            if (i >= rest.len) return 2;
+            prev_loc = rest[i];
+        } else if (eqlStr(u8, a, "--require-signature")) {
+            require_sig = true;
+        } else if (eqlStr(u8, a, "--json")) {
+            json = true;
+        } else if (std.mem.startsWith(u8, a, "-")) {
+            return 2;
+        } else if (loc == null) {
+            loc = a;
+        } else {
+            return 2;
+        }
+    }
+    const target = loc orelse return 2;
+
+    var pk: ?[]const u8 = pk_arg orelse getEnv(alloc, registry_mod.pubkey_env);
+    if (pk != null and pk.?.len == 0) pk = null;
+    if (pk == null and require_sig) return registryFail(json, "NoPubkey", "未配置公钥（--pubkey 或 ZILT_PLUGIN_REGISTRY_PUBKEY）");
+
+    const bytes = fetchBytes(alloc, target) catch |e| return registryFail(json, @errorName(e), target);
+    var sig: ?[]const u8 = null;
+    if (sig_path) |sp| {
+        sig = Io.Dir.cwd().readFileAlloc(toolIo(), sp, alloc, .limited(1 << 20)) catch |e| return registryFail(json, @errorName(e), sp);
+    } else if (pk != null) {
+        const sig_loc = try std.fmt.allocPrint(alloc, "{s}.sig", .{target});
+        sig = fetchBytes(alloc, sig_loc) catch null;
+    }
+
+    const outcome = registry_mod.verifyKeyring(alloc, bytes, sig, pk) catch |e| {
+        print("registry 验签失败：{s}（{s}）\n", .{ @errorName(e), target });
+        return registryFail(json, @errorName(e), target);
+    };
+    const reg = registry_mod.parse(alloc, bytes) catch |e| return registryFail(json, @errorName(e), "registry JSON 解析/校验失败");
+
+    if (prev_loc) |prev_target| {
+        const prev_bytes = fetchBytes(alloc, prev_target) catch |e| return registryFail(json, @errorName(e), prev_target);
+        const prev_reg = registry_mod.parse(alloc, prev_bytes) catch |e| return registryFail(json, @errorName(e), "prev registry 解析失败");
+        registry_mod.verifyTransition(prev_reg, reg) catch |e| {
+            return registryFail(json, @errorName(e), "防回滚/历史不可变校验失败（旧版本被删、改写或 sequence 回退）");
+        };
+    }
+
+    const fp: []const u8 = if (outcome.has_fingerprint) (&outcome.key_fingerprint)[0..] else "";
+    if (json) {
+        const out = std.json.Stringify.valueAlloc(alloc, .{
+            .ok = true,
+            .loc = target,
+            .sequence = reg.sequence,
+            .plugins = reg.plugins.len,
+            .verify = @tagName(outcome.result),
+            .key_fingerprint = fp,
+        }, .{}) catch return 1;
+        outJson(out);
+    } else {
+        print("registry 校验通过: {s}（plugins={d} sequence={d} verify={s}）\n", .{ target, reg.plugins.len, reg.sequence, @tagName(outcome.result) });
+    }
     return 0;
 }
 
@@ -1180,6 +1483,10 @@ fn cmdVerify(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             }
             // 权限漂移：manifest 现状 vs lock 快照（改了 manifest 权限 = 需人工确认）
             if (readManifest(alloc, entry.dir)) |m| {
+                if (entry.version.len > 0 and !std.mem.eql(u8, entry.version, m.version)) {
+                    try issues.append(alloc, .{ .code = "version_mismatch", .detail = m.version });
+                    ok = false;
+                }
                 const d = lock_mod.permDiff(alloc, entry.permissions, .{ .fs = m.fs_scopes, .http = m.http_scopes });
                 if (d.any()) {
                     try issues.append(alloc, .{ .code = "permissions_drift", .detail = "manifest 权限与 lock 快照不一致" });
@@ -1351,6 +1658,16 @@ fn findRegistryVersion(p: registry_mod.Plugin, want: ?[]const u8) ?registry_mod.
     return p.pick(null);
 }
 
+/// update 选版：显式 `rev_override`（版本/rev/范围）优先，其次 lock 的 `constraint`，最后最高兼容版本。
+fn findUpdateVersion(p: registry_mod.Plugin, rev_override: ?[]const u8, constraint: []const u8, current_zilt: []const u8) ?registry_mod.Version {
+    if (rev_override) |w| {
+        if (findRegistryVersion(p, w)) |exact| return exact;
+        return p.pickConstraint(w, current_zilt) catch null;
+    }
+    const range: ?[]const u8 = if (constraint.len > 0) constraint else null;
+    return p.pickConstraint(range, current_zilt) catch null;
+}
+
 /// 单个插件升级：clone → 权限 diff → （需 --yes）→ 替换目录 → 更新 lock。
 fn updateOne(
     alloc: std.mem.Allocator,
@@ -1363,32 +1680,76 @@ fn updateOne(
         return error.NoSource;
     }
 
-    // v0.8.3：lock source 能对上 registry 条目时，优先按 registry 的最新兼容版本升级
-    // （校验 min_zilt + checksum）；registry 不可用或未命中 → 保持原 source 行为。
+    // v0.8.3 / v0.13.0：显式配置 registry（单源或多源）时按最新兼容版本升级，
+    // 校验 semver 约束 + min_zilt + checksum + 防降级；registry 不可用或未命中 → 保持原 source 行为。
     var source = entry.source;
     var registry_rev: ?[]const u8 = null;
     var registry_checksum: ?[]const u8 = null;
+    var prov = ProvInfo{ .registry = entry.registry, .registry_sha256 = entry.registry_sha256, .registry_key = entry.registry_key, .constraint = entry.constraint };
+    const current_zilt = @import("zilt").version;
     // 只有显式配置 registry 时才尝试 registry 路径（避免 update 默认联网）。
-    if (getEnv(alloc, registry_mod.registry_env) != null) {
-        if (loadRegistry(alloc)) |reg| {
-            for (reg.plugins) |p| {
-                const resolved = registry_mod.resolveRepo(alloc, reg, p.repo) catch continue;
-                if (!std.mem.eql(u8, resolved, entry.source) and !std.mem.eql(u8, p.repo, entry.source)) continue;
-                const v = findRegistryVersion(p, rev_override) orelse break;
-                if (!registry_mod.supportsZilt(@import("zilt").version, v.min_zilt)) {
-                    print("{s}: registry v{s} 需要 Zilt >= {s}（当前 {s}）——中止\n", .{
-                        entry.name, v.version, v.min_zilt, @import("zilt").version,
-                    });
-                    return error.IncompatibleZilt;
+    if (getEnv(alloc, registry_mod.registry_env) != null or getEnv(alloc, registry_mod.registries_env) != null) {
+        if (loadMultiSources(alloc, true)) |sources| {
+            var found_idx: ?usize = null;
+            // 优先使用 lock 记录的来源源；其次按 repo 匹配（同名去重：首个源优先）
+            if (entry.registry.len > 0) {
+                for (sources, 0..) |src, si| {
+                    if (std.mem.eql(u8, src.loc, entry.registry) and src.reg.find(entry.name) != null) {
+                        found_idx = si;
+                        break;
+                    }
                 }
-                if (reg.version >= 2 and v.checksum.len == 0) {
-                    print("{s}: registry v2 条目缺 checksum——中止\n", .{entry.name});
-                    return error.ChecksumMissing;
+            }
+            if (found_idx == null) {
+                for (sources, 0..) |src, si| {
+                    if (src.reg.find(entry.name)) |p| {
+                        const resolved = registry_mod.resolveRepo(alloc, src.reg, p.repo) catch continue;
+                        if (!std.mem.eql(u8, resolved, entry.source) and !std.mem.eql(u8, p.repo, entry.source)) continue;
+                        found_idx = si;
+                        break;
+                    }
                 }
-                source = resolved;
-                if (v.rev.len > 0) registry_rev = v.rev;
-                if (v.checksum.len > 0) registry_checksum = v.checksum;
-                break;
+            }
+            if (found_idx) |si| {
+                const src = sources[si];
+                if (src.reg.find(entry.name)) |p| {
+                    if (rev_override == null and entry.constraint.len > 0 and !semver_mod.isValidRange(entry.constraint)) {
+                        print("{s}: lock 中版本约束 '{s}' 非法——中止\n", .{ entry.name, entry.constraint });
+                        return error.InvalidConstraint;
+                    }
+                    const v_opt = findUpdateVersion(p, rev_override, entry.constraint, current_zilt);
+                    if (v_opt) |v| {
+                        if (!registry_mod.supportsZilt(current_zilt, v.min_zilt)) {
+                            print("{s}: registry v{s} 需要 Zilt >= {s}（当前 {s}）——中止\n", .{
+                                entry.name, v.version, v.min_zilt, current_zilt,
+                            });
+                            return error.IncompatibleZilt;
+                        }
+                        if (rev_override == null and entry.version.len > 0 and registry_mod.cmpSemver(v.version, entry.version) == .lt) {
+                            print("{s}: 拒绝版本回滚（已装 v{s} > registry v{s}）——如需降级请显式 --rev\n", .{
+                                entry.name, entry.version, v.version,
+                            });
+                            return error.RollbackVersion;
+                        }
+                        if (src.reg.version >= 2 and v.checksum.len == 0) {
+                            print("{s}: registry v2 条目缺 checksum——中止\n", .{entry.name});
+                            return error.ChecksumMissing;
+                        }
+                        const resolved = registry_mod.resolveRepo(alloc, src.reg, p.repo) catch entry.source;
+                        source = resolved;
+                        if (v.rev.len > 0) registry_rev = v.rev;
+                        if (v.checksum.len > 0) registry_checksum = v.checksum;
+                        prov = .{
+                            .registry = src.loc,
+                            .registry_sha256 = src.index_sha256,
+                            .registry_key = src.key_fingerprint,
+                            .constraint = entry.constraint,
+                        };
+                    } else if (rev_override == null and entry.constraint.len > 0) {
+                        print("{s}: registry 无满足约束 '{s}' 的兼容版本——中止\n", .{ entry.name, entry.constraint });
+                        return error.VersionNotFound;
+                    }
+                }
             }
         } else |_| {}
     }
@@ -1419,7 +1780,7 @@ fn updateOne(
     try argv.append(alloc, tmp);
     spawnOrDie(argv.items) catch return error.GitFailed;
     if (want_rev != null and want_rev.?.len >= 40) {
-        spawnOrDie(&.{ "git", "-C", tmp, "checkout", want_rev.? }) catch return error.GitFailed;
+        spawnOrDie(&.{ "git", "-c", "core.autocrlf=false", "-C", tmp, "checkout", want_rev.? }) catch return error.GitFailed;
     }
     const resolved_rev: []const u8 = blk: {
         const out = captureCmd(alloc, &.{ "git", "-C", tmp, "rev-parse", "HEAD" }) orelse break :blk want_rev orelse "";
@@ -1475,6 +1836,7 @@ fn updateOne(
         .tree_sha256 = tree,
         .manifest_sha256 = lock_mod.manifestHashPath(io, alloc, entry.dir) catch "",
         .permissions = .{ .fs = m.fs_scopes, .http = m.http_scopes },
+        .prov = prov,
     };
     try writeLockEntry(alloc, r, source);
     return r;
@@ -1568,13 +1930,6 @@ fn findReferences(alloc: std.mem.Allocator, dir: []const u8) ?[]const u8 {
 // plugin search / info（registry v1）
 // ---------------------------------------------------------------------------
 
-fn registryLocation(alloc: std.mem.Allocator) ![]const u8 {
-    if (getEnv(alloc, registry_mod.registry_env)) |s| {
-        if (s.len > 0) return s;
-    }
-    return alloc.dupe(u8, registry_mod.default_url);
-}
-
 fn isHttpUrl(s: []const u8) bool {
     return std.mem.startsWith(u8, s, "http://") or std.mem.startsWith(u8, s, "https://");
 }
@@ -1600,30 +1955,75 @@ fn fetchBytes(alloc: std.mem.Allocator, loc: []const u8) ![]u8 {
     return body.toOwnedSlice();
 }
 
-/// 取 registry：本地文件或 URL → 可选验签 → 解析。
-fn loadRegistry(alloc: std.mem.Allocator) !registry_mod.Registry {
-    const loc = try registryLocation(alloc);
-    const bytes = try fetchBytes(alloc, loc);
+/// 仅拉取/可达性失败允许回退到下一源；验签失败与解析/校验失败必须硬拒绝（防篡改索引被静默绕过）。
+fn isFetchFailure(err: anyerror) bool {
+    return err == error.RegistryNotFound or err == error.RegistryFetchFailed;
+}
 
-    const pk: ?[]const u8 = getEnv(alloc, registry_mod.pubkey_env);
+/// 取单个源：本地文件或 URL → keyring 验签 → 解析 → 记录索引 sha256 与公钥指纹。
+fn loadOneRegistry(alloc: std.mem.Allocator, loc: []const u8, pk_override: ?[]const u8) !registry_mod.LoadedSource {
+    const bytes = try fetchBytes(alloc, loc);
+    var pk: ?[]const u8 = pk_override;
+    if (pk == null) pk = getEnv(alloc, registry_mod.pubkey_env);
+    if (pk != null and pk.?.len == 0) pk = null;
+
     var sig: ?[]const u8 = null;
-    if (pk != null and pk.?.len > 0) {
+    if (pk != null) {
         const sig_loc = try std.fmt.allocPrint(alloc, "{s}.sig", .{loc});
         sig = fetchBytes(alloc, sig_loc) catch null;
     }
-    const vr = registry_mod.verifySignature(bytes, sig, pk) catch |e| {
-        print("registry 验签失败：{s}（{s}）\n", .{ @errorName(e), loc });
+    const outcome = registry_mod.verifyKeyring(alloc, bytes, sig, pk) catch |e| {
+        print("registry 验签失败：{s}（{s}）——拒绝该索引（不静默回退绕过验签）\n", .{ @errorName(e), loc });
         return e;
     };
-    switch (vr) {
+    switch (outcome.result) {
         .verified => print("registry: 签名已验证（{s}）\n", .{loc}),
         .no_pubkey => print("registry: 未配置 {s}——来源未验证（{s}）\n", .{ registry_mod.pubkey_env, loc }),
         .unsigned => print("registry: 未签名（{s}）\n", .{loc}),
     }
     var reg = try registry_mod.parse(alloc, bytes);
-    // 相对 repo 以 registry 位置为基准解析（本地目录或 URL 路径）
     reg.base_dir = loc;
-    return reg;
+    var sha: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &sha, .{});
+    const sha_hex = try std.fmt.allocPrint(alloc, "{x}", .{sha});
+    const fp: []const u8 = if (outcome.has_fingerprint) try alloc.dupe(u8, &outcome.key_fingerprint) else "";
+    return .{
+        .loc = try alloc.dupe(u8, loc),
+        .reg = reg,
+        .index_sha256 = sha_hex,
+        .verify_status = outcome.result,
+        .key_fingerprint = fp,
+    };
+}
+
+/// 多源加载：`ZILT_PLUGIN_REGISTRIES` 优先，回退 `ZILT_PLUGIN_REGISTRY`。
+/// 源按列表顺序尝试；拉取失败回退下一源，验签/解析失败立即整体拒绝。
+/// `explicit_only = true` 时未显式配置任何源则返回 `RegistryNotFound`（避免 update 默认联网）。
+fn loadMultiSources(alloc: std.mem.Allocator, explicit_only: bool) ![]registry_mod.LoadedSource {
+    const multi_raw = getEnv(alloc, registry_mod.registries_env);
+    const single_raw = getEnv(alloc, registry_mod.registry_env);
+    const has_multi = multi_raw != null and std.mem.trim(u8, multi_raw.?, " \t\r\n;").len > 0;
+    const has_single = single_raw != null and single_raw.?.len > 0;
+    if (explicit_only and !has_multi and !has_single) return error.RegistryNotFound;
+
+    const specs = try registry_mod.parseSources(alloc, multi_raw, single_raw, registry_mod.default_url);
+    var out: std.ArrayListUnmanaged(registry_mod.LoadedSource) = .empty;
+    var last_fetch_err: anyerror = error.RegistryNotFound;
+    for (specs) |spec| {
+        if (loadOneRegistry(alloc, spec.loc, spec.pubkey)) |loaded| {
+            try out.append(alloc, loaded);
+        } else |e| {
+            if (isFetchFailure(e)) {
+                last_fetch_err = e;
+                print("registry 源拉取失败（{s}），回退下一源：{s}\n", .{ @errorName(e), spec.loc });
+                continue;
+            }
+            // 验签失败 / 索引格式非法：绝不静默换源
+            return e;
+        }
+    }
+    if (out.items.len == 0) return last_fetch_err;
+    return out.toOwnedSlice(alloc);
 }
 
 fn cmdSearch(alloc: std.mem.Allocator, args: []const []u8) !u8 {
@@ -1637,17 +2037,18 @@ fn cmdSearch(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             return 2;
         } else kw = a;
     }
-    const reg = loadRegistry(alloc) catch |e| {
+    const sources = loadMultiSources(alloc, false) catch |e| {
         print("zilt plugin search: registry 不可用：{s}\n", .{@errorName(e)});
         return 1;
     };
-    const hits = reg.search(alloc, kw) catch return 1;
+    const hits = registry_mod.mergedSearch(alloc, sources, kw) catch return 1;
     if (json) {
         var arr: std.ArrayListUnmanaged(u8) = .empty;
         arr.append(alloc, '[') catch return 1;
         for (hits, 0..) |p, i| {
             if (i != 0) arr.append(alloc, ',') catch return 1;
             const latest = p.pick(null);
+            const hit = registry_mod.mergedFind(sources, p.name).?;
             const item = std.json.Stringify.valueAlloc(alloc, .{
                 .name = p.name,
                 .description = p.description,
@@ -1657,6 +2058,7 @@ fn cmdSearch(alloc: std.mem.Allocator, args: []const []u8) !u8 {
                 .versions = p.versions.len,
                 .min_zilt = if (latest) |v| v.min_zilt else "",
                 .sandbox = if (latest) |v| v.sandbox else "",
+                .registry = sources[hit.source_index].loc,
             }, .{}) catch return 1;
             arr.appendSlice(alloc, item) catch return 1;
         }
@@ -1704,14 +2106,16 @@ fn cmdInfo(alloc: std.mem.Allocator, args: []const []u8) !u8 {
         print("用法: zilt plugin info <name>[@version] [--json]\n", .{});
         return 2;
     });
-    const reg = loadRegistry(alloc) catch |e| {
+    const sources = loadMultiSources(alloc, false) catch |e| {
         print("zilt plugin info: registry 不可用：{s}\n", .{@errorName(e)});
         return 1;
     };
-    const p = reg.find(q.name) orelse {
+    const hit = registry_mod.mergedFind(sources, q.name) orelse {
         print("zilt plugin info: registry 里没有 '{s}'\n", .{q.name});
         return 1;
     };
+    const p = hit.plugin;
+    const src = sources[hit.source_index];
     if (json) {
         const out = std.json.Stringify.valueAlloc(alloc, .{
             .name = p.name,
@@ -1719,6 +2123,7 @@ fn cmdInfo(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             .repo = p.repo,
             .categories = p.categories,
             .versions = p.versions,
+            .registry = src.loc,
         }, .{}) catch return 1;
         var buf: std.ArrayListUnmanaged(u8) = .empty;
         buf.appendSlice(alloc, out) catch return 1;
@@ -1726,7 +2131,16 @@ fn cmdInfo(alloc: std.mem.Allocator, args: []const []u8) !u8 {
         outJson(buf.items);
         return 0;
     }
-    print("{s} v{s}（{s}）\n", .{ p.name, if (p.pick(q.version)) |v| v.version else "?", p.description });
+    const cur_zilt = @import("zilt").version;
+    const picked = (p.pickConstraint(q.version, "") catch null);
+    print("{s} v{s}（{s}）\n", .{ p.name, if (picked) |v| v.version else "?", p.description });
+    if (q.version) |want| {
+        if (p.pickConstraint(want, cur_zilt) catch null) |cv| {
+            _ = cv;
+        } else {
+            print("  提示：当前约束 '{s}' 在 Zilt {s} 的 min_zilt 门槛下无可用版本\n", .{ want, cur_zilt });
+        }
+    }
     print("repo: {s}\n", .{p.repo});
     if (p.categories.len > 0) {
         print("categories: ", .{});
@@ -2169,4 +2583,13 @@ test "v0.7.7: parseAddArgs 解析与拒绝" {
     try testing.expectEqualStrings("v1", a2.rev.?);
     try testing.expect((try parseAddArgs(&.{})) == null);
     try testing.expect((try parseAddArgs(&.{"--weird"})) == null);
+}
+
+test "v0.13.0: parsePublishArgs 支持 sign-key 与 sequence 并拒绝非法值" {
+    const o = parsePublishArgs(&.{ "--sign-key", "abcd", "--sequence=7", "plug" }).?;
+    try testing.expectEqualStrings("abcd", o.sign_key.?);
+    try testing.expectEqual(@as(u64, 7), o.sequence.?);
+    try testing.expect((parsePublishArgs(&.{ "plug", "--sequence=abc" })) == null);
+    try testing.expect((parsePublishArgs(&.{ "plug", "--sequence" })) == null);
+    try testing.expect((parsePublishArgs(&.{ "plug", "--sign-key" })) == null);
 }

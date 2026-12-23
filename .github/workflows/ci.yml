@@ -68,6 +68,11 @@ jobs:
           node scripts/test-official-plugins.mjs
           node scripts/plugin-v2-e2e.mjs
 
+      # v0.13.0：多源 registry（优先级/去重/回退）、keyring 多公钥/多签轮换验签、semver 约束、
+      # publish 自动签名与 sequence、--prev 防回滚、lock 来源摘要与篡改负向拒绝（离线、本地 git）
+      - name: Multi-source registry & publish chain E2E (v0.13.0)
+        run: node scripts/plugin-registry-e2e.mjs
+
       # v0.6.2：runtime 是 ipc.zig 里的巨型字符串，语法错只在页面启动时暴露。
       # 用 Node 按同一拼接规则还原并只做语法编译（不执行、不需要 DOM）。
       # test-wml.mjs 把 WML 段抽出来跑最小 DOM 桩，覆盖启用/载荷/confirm/停用。
@@ -470,6 +475,9 @@ jobs:
           zig build check-plugin-api
           node scripts/test-official-plugins.mjs
           node scripts/plugin-v2-e2e.mjs
+
+      - name: Multi-source registry & publish chain E2E (v0.13.0)
+        run: node scripts/plugin-registry-e2e.mjs
 
       # 单测在 CI 上静默崩溃（无 FAIL 摘要）时，直跑测试二进制拿真实栈
       - name: Test crash triage

@@ -39,6 +39,15 @@ pub const Plugin = struct {
     tree_sha256: []const u8 = "",
     permissions: Perms = .{},
     installed_at: []const u8 = "",
+    /// v0.13.0：安装时版本号（用于 update 防降级）与 registry 来源摘要；空 = 非 registry 安装或旧 lock。
+    version: []const u8 = "",
+    registry: []const u8 = "",
+    /// 安装时所用 registry JSON 原始字节 sha256（hex）。
+    registry_sha256: []const u8 = "",
+    /// 验签命中的 ed25519 公钥指纹（sha256(pubkey) 前 8 字节 hex）；未验签为空。
+    registry_key: []const u8 = "",
+    /// 安装/更新约束（如 `^1.0.0`），`plugin update` 默认在约束内升级。
+    constraint: []const u8 = "",
 };
 
 pub const Perms = struct {
@@ -231,6 +240,11 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) !Lock {
             .tree_sha256 = if (o.get("tree_sha256")) |v| try dupStr(alloc, v) else "",
             .permissions = perms,
             .installed_at = if (o.get("installed_at")) |v| try dupStr(alloc, v) else "",
+            .version = try optDupStr(alloc, o, "version"),
+            .registry = try optDupStr(alloc, o, "registry"),
+            .registry_sha256 = try optDupStr(alloc, o, "registry_sha256"),
+            .registry_key = try optDupStr(alloc, o, "registry_key"),
+            .constraint = try optDupStr(alloc, o, "constraint"),
         }) catch return error.OutOfMemory;
     }
     return .{ .version = version, .plugins = list.items };
@@ -239,6 +253,11 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) !Lock {
 fn dupStr(alloc: std.mem.Allocator, v: std.json.Value) ![]const u8 {
     if (v != .string) return error.InvalidLock;
     return alloc.dupe(u8, v.string);
+}
+
+fn optDupStr(alloc: std.mem.Allocator, o: std.json.ObjectMap, key: []const u8) ![]const u8 {
+    if (o.get(key)) |v| return dupStr(alloc, v);
+    return "";
 }
 
 fn strList(alloc: std.mem.Allocator, v: std.json.Value) ![]const []const u8 {
@@ -288,6 +307,21 @@ pub fn render(alloc: std.mem.Allocator, lock: Lock) ![]u8 {
         try writeStrList(alloc, w, p.permissions.http);
         try w.writeAll("},\n      \"installed_at\": ");
         try writeJsonString(w, p.installed_at);
+        // 可选来源/约束字段：非空才输出，保证旧 lock 渲染逐字节不变
+        const Extra = struct { key: []const u8, val: []const u8 };
+        for ([_]Extra{
+            .{ .key = "version", .val = p.version },
+            .{ .key = "registry", .val = p.registry },
+            .{ .key = "registry_sha256", .val = p.registry_sha256 },
+            .{ .key = "registry_key", .val = p.registry_key },
+            .{ .key = "constraint", .val = p.constraint },
+        }) |ex| {
+            if (ex.val.len == 0) continue;
+            try w.writeAll(",\n      ");
+            try writeJsonString(w, ex.key);
+            try w.writeAll(": ");
+            try writeJsonString(w, ex.val);
+        }
         try w.writeAll("\n    }");
         if (i + 1 < sorted.len) try w.writeAll(",");
         try w.writeAll("\n");
@@ -525,4 +559,38 @@ test "v0.7.7: nowIso 形态（YYYY-MM-DDTHH:MM:SSZ）" {
     try testing.expectEqual(@as(usize, 20), iso.len);
     try testing.expect(iso[4] == '-' and iso[10] == 'T' and iso[19] == 'Z');
     try testing.expectEqualStrings("20", iso[0..2]);
+}
+
+test "v0.13.0: lock 来源摘要与约束字段往返 + 旧格式字节不变" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const legacy = Lock{ .plugins = &.{.{ .name = "p", .dir = "plugins/p", .installed_at = "2026-12-01T00:00:00Z" }} };
+    const legacy_text = try render(a, legacy);
+    const legacy_back = try parse(a, legacy_text);
+    try testing.expectEqualStrings("", legacy_back.plugins[0].version);
+    try testing.expectEqualStrings("", legacy_back.plugins[0].registry);
+    const re_rendered = try render(a, legacy_back);
+    try testing.expectEqualStrings(legacy_text, re_rendered);
+    try testing.expect(std.mem.indexOf(u8, legacy_text, "\"constraint\"") == null);
+
+    const rich = Lock{ .plugins = &.{.{
+        .name = "p",
+        .dir = "plugins/p",
+        .source = "https://example.com/p.git",
+        .version = "1.2.0",
+        .registry = "https://registry.example.com/registry.json",
+        .registry_sha256 = "deadbeef",
+        .registry_key = "0123456789abcdef",
+        .constraint = "^1.0.0",
+    }} };
+    const text = try render(a, rich);
+    const back = try parse(a, text);
+    const p = find(back, "p").?;
+    try testing.expectEqualStrings("1.2.0", p.version);
+    try testing.expectEqualStrings("https://registry.example.com/registry.json", p.registry);
+    try testing.expectEqualStrings("deadbeef", p.registry_sha256);
+    try testing.expectEqualStrings("0123456789abcdef", p.registry_key);
+    try testing.expectEqualStrings("^1.0.0", p.constraint);
 }

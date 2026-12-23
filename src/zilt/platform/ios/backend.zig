@@ -2307,6 +2307,23 @@ fn Backend(comptime config: Config) type {
             mobile_dialog.validate(req) catch return error.InvalidDialogArgs;
             if (inst.pending_dialog != null) return error.DialogInProgress;
             const root = inst.vcForWindow(window_id) orelse return error.NoDialogHost;
+            if (msg0(?Id, root, "presentedViewController") != null) {
+                // v0.12.2：finishDialog 先清 pending_dialog 再异步 dismiss；紧邻的下一个对话框可能
+                // 在 UIKit 释放 presentedViewController 前到达（模拟器实测 a3 偶发撞 450ms 窗口）。
+                // 仅当框架自身无 pending 对话框时做有界 runloop 排空（最多 1.5s，释放即刻返回）；
+                // 仍有模态占用则维持 fail-closed `DialogInProgress`。
+                const loop = msg0(Id, objc.cls("NSRunLoop"), "currentRunLoop");
+                var tries: u8 = 0;
+                while (tries < 30) : (tries += 1) {
+                    if (msg0(?Id, root, "presentedViewController") == null) break;
+                    const date = objc.msgSend(*const fn (Id, Sel, f64) callconv(.c) Id)(
+                        objc.cls("NSDate"), objc.sel("dateWithTimeIntervalSinceNow:"), 0.05,
+                    );
+                    _ = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) void)(
+                        loop, objc.sel("runUntilDate:"), date,
+                    );
+                }
+            }
             if (msg0(?Id, root, "presentedViewController") != null) return error.DialogInProgress;
             // 响应串先于状态登记分配：后续任何失败都不会留下悬空 pending。
             const resp = try std.fmt.allocPrint(alloc, "{{\"ok\":true,\"pending\":true,\"requestId\":{f}}}", .{
