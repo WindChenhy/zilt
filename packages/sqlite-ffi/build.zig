@@ -13,6 +13,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true, // std.c.getenv / DynLib 在 Linux 上要求显式链接 libc
         .imports = &.{.{ .name = "sql", .module = sql_mod }},
     });
 
