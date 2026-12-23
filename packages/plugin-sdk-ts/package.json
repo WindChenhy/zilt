@@ -1,0 +1,36 @@
+{
+  "name": "@zilt/plugin-sdk",
+  "version": "0.1.0",
+  "description": "Official TypeScript/Node plugin SDK for Zilt (typed zilt/fs|http|settings reverse RPC, manifest builder/validator, zilt-plugin.test.json runner with mock host)",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.mjs"
+    },
+    "./test": {
+      "types": "./types/test.d.ts",
+      "default": "./src/test-runner.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "zilt-plugin-test": "./bin/zilt-plugin-test.mjs"
+  },
+  "files": [
+    "src/",
+    "types/",
+    "bin/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "license": "MIT",
+  "sideEffects": false
+}

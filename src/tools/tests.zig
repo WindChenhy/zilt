@@ -18,6 +18,7 @@ test {
     _ = @import("upgrade.zig");
     // v0.7.1：插件工具链（manifestText 产物回 parse / shim 形态）
     _ = @import("plugin_cli.zig");
+    _ = @import("plugin_sdk_templates.zig");
     // v0.7.7：lockfile 树哈希 + 静态 registry（v1）/ ed25519 验签
     _ = @import("plugin_lock.zig");
     _ = @import("plugin_registry.zig");

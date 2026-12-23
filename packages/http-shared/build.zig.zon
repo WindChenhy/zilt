@@ -1,0 +1,7 @@
+.{
+    .name = .zilt_http_shared,
+    .version = "0.12.4",
+    .fingerprint = 0x2d1401779653b45,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

@@ -1,0 +1,7 @@
+.{
+    .name = .zilt_sqlite_ffi,
+    .version = "0.12.4",
+    .fingerprint = 0xb6187b667632cad4,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

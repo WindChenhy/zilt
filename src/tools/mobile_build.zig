@@ -47,6 +47,8 @@ fn targetModules(
         .optimize = o.optimize,
         .imports = &.{std.Build.Module.Import{ .name = "app_meta_opts", .module = o.meta_opts }},
     });
+    // v0.12.4：src/zilt 薄转发模块依赖 packages/ 独立包（vendored 工程与框架共用接线）
+    @import("package_imports.zig").addTo(b, zm, target, o.optimize);
     const fm = flavor_build.addFlavorModule(b, zm, o.merged, target, o.optimize);
     const am = b.createModule(.{
         .root_source_file = b.path(b.fmt("{s}/assets.zig", .{o.payload_dir})),

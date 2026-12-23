@@ -1,0 +1,13 @@
+{
+  "name": "fixture-sdk",
+  "version": "0.1.0",
+  "description": "TS SDK test fixture (reverse fs/http/settings + events)",
+  "platforms": ["windows", "linux", "macos"],
+  "entry": { "windows": "bin/fixture.mjs", "linux": "bin/fixture.mjs", "macos": "bin/fixture.mjs" },
+  "provides": {
+    "commands": ["hello", "readNote", "saveNote", "fetchBody", "getTheme"],
+    "events": ["pongEvent"]
+  },
+  "sandbox": "optional",
+  "permissions": { "fs": ["appData/*"], "http": ["https://**"] }
+}

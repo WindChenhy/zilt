@@ -68,21 +68,29 @@
 **验证**
 - [x] 单测：`mobile_native.zig` 2 项（路由表 add/覆盖/remove/reset + 空/超长/满表边界）；`platform/ios/native_plugins.zig` 3 项（`InvokeContext` C 布局、新 ABI 上下文、旧 ABI 兼容回归 + 错误路径）；`zig build test --summary all`：666 通过 / 5 skip / 1 既有 AppContainer(D: ACL) 失败
 - [x] `zig build mobile-ios-lib`（3 ABI）、`zig build mobile-android-lib`（arm64-v8a + x86_64）编译通过
-- [ ] 模拟器 / emulator CI：断言 `[ios] nativeCtx ok=true legacyOk=true`、`[android] nativeCtx ok=true legacyOk=true`（上下文非空 / `windowId` 匹配 / UI 线程标记 / 旧签回显）——CI 运行证据待出
+- [ ] 模拟器 / emulator CI：断言 `[ios] nativeCtx ok=true legacyOk=true`、`[android] nativeCtx ok=true legacyOk=true`（上下文非空 / `windowId` 匹配 / UI 线程标记 / 旧签回显）
+  - Android ✅：run `51083432727`（`03bd032`）通过，日志含 `[android] nativeCtx ok=true legacyOk=true ctx={"windowId":1,"hasActivity":true,"hasWebView":true,"mainThread":true,"platform":"android"}` 及 `nativeCtxOk:true, legacyOk:true`
+  - iOS ⏳：`03bd032` 已含编译/链接与探针修复（移除 libdispatch 依赖、连续对话框 450ms 间隔、share 移到对话框后、`ctx` 布尔改 `NSNumber`）；主 CI / macOS / Android 在该 SHA 均绿，但 iOS run `51083432558` 多轮 attempt 均未分配到 `macos-15` runner（15 分钟队列超时 cancelled，0 步骤执行），后台循环自动重试中，尚无真实执行证据
 - [x] 文档：§2.8 / §6.4 / §6.9 / ROADMAP 同步；`check-docs` 绿
 
 ## 0.12.4 可复用库 I：Zig 包 + 插件 SDK
 
 **功能**
-- [ ] 共享层抽为独立 Zig 包（`packages/` + `build.zig.zon`）：`http_shared` / `ws_std` / `sqlite_ffi` / 插件协议与宿主代理（框架经包依赖复用）
-- [ ] 官方 TS 插件 SDK：类型化 `zilt/fs` / `zilt/http` / `zilt/settings` 反向 RPC 客户端、manifest 生成 / 校验、`zilt-plugin.test.json` 运行器
-- [ ] Zig 插件 SDK：MCP stdio 行协议 + 宿主事件框架
-- [ ] `zilt plugin new --ts|--zig` 模板（保留默认模板）
+- [x] 共享层抽为独立 Zig 包（`packages/` + `build.zig.zon` 含 `fingerprint`）：`http-shared`（`http_shared`/`net`）、`ws-std`（`ws_std`/`ws`，`.path` 依赖 http-shared）、`sqlite-ffi`（`sqlite_ffi`/`sql`）、`plugin-kit`（`plugin_kit` 插件协议与宿主代理/服务器框架）；框架 `src/zilt/*.zig` 保留薄转发层经包依赖复用，`src/tools/package_imports.zig` 统一接线桌面/iOS/Android/`mobile_build.zig`/模板 `zilt_mod`
+- [x] 官方 TS 插件 SDK（`packages/plugin-sdk-ts/`，`@zilt/plugin-sdk` v0.1.0，零运行时依赖，Node ≥18.18）：类型化 `zilt/fs`/`zilt/http`/`zilt/settings` 反向 RPC 客户端（`HostClient`/`HostRpcError`）、`servePlugin`/`createPluginServer`（按行并发派发避免反向 RPC 自死锁）、`defineManifest`/`buildManifest`/`validateManifest`、`zilt-plugin.test.json` 运行器（`runPluginTests` + `createMockHost` + `zilt-plugin-test` CLI）与 `types/` 类型声明
+- [x] Zig 插件 SDK（`packages/plugin-kit/`）：`protocol` MCP stdio 单行 JSON-RPC 编解码/分类 + `proxy` 反向 RPC 参数构造/结果解码 + `server` MCP stdio 服务器框架与宿主事件框架（`zilt/host-event` → `zilt/plugin-event`）
+- [x] `zilt plugin new --ts|--zig` 模板（`src/tools/plugin_sdk_templates.zig`，`--ts` 7 文件 / `--zig` 6 文件，互斥校验，`--plugin-kit-path` 自动转相对插件根的正斜杠 `.path`；默认无参模板保留原 5 文件）
+- [x] 工程集成：`zilt init` 复制 `packages/`（跳过 `.zig-cache`/`zig-out`）且模板 `build.zig.zon`/`build.zig` 预接线；`zilt upgrade` vendored 目录新增 `packages`（旧工程缺目录跳过备份；缺包接线时最小幂等补齐 `build.zig`/`build.zig.zon` 并先备份原文件）
 
 **验证**
-- [ ] 独立示例工程仅依赖 Zig 包即可编译并通过单测（不依赖桌面壳）
-- [ ] TS / Zig SDK 模板 mock-host 测试通过；`npm pack` 产物校验
-- [ ] 模板一致性检查（`scripts/check-templates.mjs`）通过；文档同步
+- [x] 独立示例工程仅依赖 Zig 包即可编译并通过单测（不依赖桌面壳）：`examples/standalone-packages` 只在 `build.zig.zon` `.path` 依赖四个包、`src/main.zig` 仅 import 四个包模块（不 import `zilt`），本地 `zig build` / `zig build run` / `zig build test` 通过（4/4 tests passed）
+- [x] 包与框架测试：`zig build test-packages` 7 个包测试模块全过；根 `zig build test --summary all` 为 639 pass / 2 skip / 1 既有 AppContainer(D: ACL) 失败（包测试以独立 `b.addTest` 产物挂入 `test_step`，总覆盖未丢）
+- [x] TS / Zig SDK 模板 mock-host 测试通过；`npm pack` 产物校验（`scripts/test-plugin-sdks.mjs` 本地全过）：
+  - TS SDK `node --test` 7/7 通过；真实 `npm pack` 产出 tarball（11 文件白名单，排除 `test/`）→ 解包后动态 `import` `index.mjs`/`test-runner.mjs` 导出校验通过
+  - `--ts` 工程经 `npm install --offline --omit=dev <tarball>` 安装真实打包产物后：`zilt plugin check` / `zilt plugin test` / 包内 `zilt-plugin-test`（2/2）/ `tsc --strict` 0 错 / mockHost 反向 `zilt/settings` RPC（get/set/all 4/4）/ `windowMoved` → `echoEvent` 宿主事件回环全部通过
+  - `--zig` 工程：`zig build` / `zig build test` / `zilt plugin check` / `zilt plugin test` / 解包内 `zilt-plugin-test`（2/2）/ mockHost 反向 `zilt/settings` RPC（4/4）/ `echoEvent` 事件回环全部通过
+  - 默认模板回归仍为原 5 文件且 `zilt plugin check` 通过；vendored `zilt init` vanilla 工程 `zig build` 通过；模拟缺 `packages/` 的 `0.0.1` 旧工程 `zilt upgrade` 后自动补齐接线并 `zig build` 通过；`zig build mobile-ios-lib` 通过
+- [x] 模板一致性检查（`scripts/check-templates.mjs`）通过；文档 §4.7 / §4.11 / §7.2 / §7.4、README、ROADMAP、对比文档同步；CI 已接入 `ci.yml` Linux job（`Standalone packages & plugin SDK E2E (v0.12.4)`，`ZILT_REQUIRE_TSC=1`；CI run ID 待推送后回填）
 
 ## 0.12.5 可复用库 II：SQL 驱动抽象
 

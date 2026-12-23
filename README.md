@@ -161,6 +161,8 @@ const g = await window.zilt.invoke('greet', { name: 'Zilt' });   // 或使用生
 ## 插件与示例
 
 - 官方插件（`plugins/official/`，无外部依赖的 Node MCP 插件）：`github`、`llm`、`rss`、`backup`
+- 插件 SDK（v0.12.4）：TS/Node SDK `@zilt/plugin-sdk`（`packages/plugin-sdk-ts/`，反向 RPC 客户端 + manifest 工具 + `zilt-plugin.test.json` mock-host 运行器）与 Zig `plugin-kit`（`packages/plugin-kit/`）；脚手架 `zilt plugin new --ts|--zig`（默认模板保留）
+- 独立 Zig 包（v0.12.4，`packages/` 下 `http_shared` / `ws_std` / `sqlite_ffi` / `plugin_kit`）：外部工程可只依赖包而不依赖桌面壳，消费示例见 `examples/standalone-packages/`；门禁脚本 `node scripts/test-plugin-sdks.mjs`
 - 参考实现：`plugins/demo`（Zig）、`plugins/pilot-store`（Node，自持状态）
 - 应用模板：`templates/` 下 12 套前端模板 + `templates/mobile/` 移动壳工程
 - 插件 API 参考（manifest v2 / 反向 RPC / 权限矩阵）由 `zig build gen-plugin-api` 生成，

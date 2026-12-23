@@ -1,0 +1,6 @@
+{
+  "calls": [
+    { "name": "hello", "arguments": { "name": "zilt" }, "expect": { "text": "{\"hello\":\"zilt\"}" } },
+    { "name": "hello", "arguments": {}, "expect": { "text": "{\"hello\":\"world\"}" } }
+  ]
+}

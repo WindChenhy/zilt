@@ -174,6 +174,7 @@ test {
     _ = @import("npm_pack.zig");
     _ = @import("mcp.zig");
     _ = @import("net.zig");
+    _ = @import("plugin_kit");
     _ = @import("log.zig");
     _ = @import("ipc.zig");
     _ = @import("mobile_store.zig"); // v0.10.3：iOS/Android 共享加密 store 语义

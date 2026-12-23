@@ -25,6 +25,7 @@ const plugin_manifest = @import("zilt").plugin_manifest;
 const lock_mod = @import("plugin_lock.zig");
 const registry_mod = @import("plugin_registry.zig");
 const plugin_dev = @import("plugin_dev.zig");
+const sdk_templates = @import("plugin_sdk_templates.zig");
 
 const g_alloc = std.heap.page_allocator;
 
@@ -108,11 +109,33 @@ fn cmdNew(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     var dir: ?[]const u8 = null;
     var with_settings = false;
     var with_menu = false;
+    var kind: sdk_templates.Kind = .default;
+    var kit_path: []const u8 = "packages/plugin-kit";
+    var kit_path_explicit = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
+        if (eqlStr(u8, a, "--ts")) {
+            if (kind == .zig) return usageErr("--ts and --zig are mutually exclusive");
+            kind = .ts;
+            continue;
+        } else if (eqlStr(u8, a, "--zig")) {
+            if (kind == .ts) return usageErr("--ts and --zig are mutually exclusive");
+            kind = .zig;
+            continue;
+        } else if (std.mem.startsWith(u8, a, "--plugin-kit-path=")) {
+            kit_path = a["--plugin-kit-path=".len..];
+            kit_path_explicit = true;
+            continue;
+        } else if (eqlStr(u8, a, "--plugin-kit-path")) {
+            i += 1;
+            if (i >= args.len) return usageErr("--plugin-kit-path requires a value");
+            kit_path = args[i];
+            kit_path_explicit = true;
+            continue;
+        }
         if (eqlStr(u8, a, "--help") or eqlStr(u8, a, "-h")) {
-            print("用法: zilt plugin new <name> [--dir <目录>] [--with-settings[=true|false]] [--with-menu[=true|false]]\n", .{});
+            print("用法: zilt plugin new <name> [--ts|--zig] [--dir <目录>] [--plugin-kit-path <目录>] [--with-settings[=true|false]] [--with-menu[=true|false]]\n", .{});
             return 0;
         } else if (std.mem.startsWith(u8, a, "--dir=")) {
             dir = a["--dir=".len..];
@@ -143,6 +166,41 @@ fn cmdNew(alloc: std.mem.Allocator, args: []const []u8) !u8 {
         print("zilt plugin new: '{s}' 已存在\n", .{root});
         return 1;
     } else |_| {}
+
+    if (kind == .ts or kind == .zig) {
+        if (with_settings or with_menu) return usageErr("--ts/--zig templates already include a settings tool; --with-settings/--with-menu not supported");
+        if (kind == .ts and kit_path_explicit) return usageErr("--plugin-kit-path is only valid with --zig");
+        var kit_rel: []const u8 = kit_path;
+        if (kind == .zig) {
+            // Zig 0.17 build.zig.zon 的 .path 必须是相对 build root 的相对路径（拒绝绝对路径）
+            const cwd_path = try std.process.currentPathAlloc(io, alloc);
+            const abs_root = try std.fs.path.resolve(alloc, &.{ cwd_path, root });
+            const abs_kit = try std.fs.path.resolve(alloc, &.{ cwd_path, kit_path });
+            kit_rel = try std.fs.path.relativeAlloc(alloc, cwd_path, null, abs_root, abs_kit);
+            if (std.fs.path.isAbsolute(kit_rel)) {
+                return usageErr("--plugin-kit-path is on a different drive; pass a relative path or place the plugin on the same drive as plugin-kit");
+            }
+            // ZON 字符串里反斜杠会被当转义符，统一归一为正斜杠
+            const mut_rel = try alloc.dupe(u8, kit_rel);
+            for (mut_rel) |*ch| {
+                if (ch.* == '\\') ch.* = '/';
+            }
+            kit_rel = mut_rel;
+        }
+        const sdk_files = if (kind == .ts)
+            try sdk_templates.buildTsFiles(alloc, n)
+        else
+            try sdk_templates.buildZigFiles(alloc, n, kit_rel);
+        try writeAll(io, root, sdk_files);
+        if (kind == .ts) {
+            print("plugin created: {s}/ (@zilt/plugin-sdk; entry bin/{s}.mjs)\n", .{ root, n });
+            print("next steps:\n  1. cd {s} && npm install (or link @zilt/plugin-sdk locally)\n  2. zilt plugin check {s} / zilt plugin test {s}\n", .{ root, root, root });
+        } else {
+            print("plugin created: {s}/ (Zig plugin-kit SDK; run `zig build` to produce the entry binary)\n", .{root});
+            print("next steps:\n  1. cd {s} && zig build && zig build test (check build.zig.zon .zilt_plugin_kit.path)\n  2. zilt plugin check {s} / zilt plugin test {s}\n", .{ root, root, root });
+        }
+        return 0;
+    }
 
     const files = [_]FileSpec{
         .{ .path = "zilt-plugin.json", .data = try manifestTextOpts(alloc, n, with_settings, with_menu) },
@@ -1938,7 +1996,7 @@ fn outJson(text: []const u8) void {
     w.interface.flush() catch {};
 }
 
-const FileSpec = struct { path: []const u8, data: []const u8 };
+const FileSpec = sdk_templates.FileSpec;
 
 fn writeAll(io: Io, root: []const u8, files: []const FileSpec) !void {
     Io.Dir.cwd().createDirPath(io, root) catch {};

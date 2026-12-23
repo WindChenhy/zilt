@@ -1,9 +1,11 @@
 //! `zilt upgrade`（v0.6.5）——升级已有项目的 vendored 框架源码。
 //!
-//! vendored 边界（与 init.zig scaffold 同一份约定，init.zig:95-104）：
-//!   `src/zilt/**`（框架核心）+ `src/tools/**`（工具链）+ `src/pack_linux.zig`。
+//! vendored 边界（与 init.zig scaffold 同一份约定）：
+//!   `src/zilt/**`（框架核心）+ `src/tools/**`（工具链）+ `packages/**` + `src/pack_linux.zig` 等。
 //! 应用自有文件（src/main.zig、src/commands.zig、src/events.zig、src/app_*.zig、
-//! src/project.zig、frontend/**、build.zig、zilt.config.json 等）**一概不动**。
+//! src/project.zig、frontend/**、zilt.config.json 等）**一概不动**。
+//! 唯一例外（v0.12.4）：旧工程缺少独立包依赖/模块接线时，`build.zig` / `build.zig.zon`
+//! 会做最小幂等补齐（原文件先备份），否则新 `src/zilt` 薄转发层无法编译。
 //!
 //! 流程：`--check` 只报告版本差；否则 backup（`<target>/.zilt-upgrade-backup/`，
 //! 旧 vendored 树原样保留——目标项目对 vendored 源码的本地修改不会被静默丢弃）→
@@ -19,7 +21,7 @@ const init_mod = @import("init.zig");
 const alloc = std.heap.page_allocator;
 
 /// vendored 集合（目录 + 单文件）——升级时整体替换的唯一范围。
-pub const vendored_dirs = [_][]const u8{ "src/zilt", "src/tools" };
+pub const vendored_dirs = [_][]const u8{ "src/zilt", "src/tools", "packages" };
 pub const vendored_files = [_][]const u8{
     "src/pack_linux.zig",
     // v0.10.0：移动端入口（模板 build.zig 的 mobile-*-lib 步骤引用）
@@ -86,7 +88,7 @@ pub const Plan = struct {
             try w.writeAll(d);
         }
         for (vendored_files) |f| try w.print(", {s}", .{f});
-        try w.writeAll("\n  untouched: 应用自有文件（main/commands/events/app_*/project.zig/frontend/build.zig/配置）\n");
+        try w.writeAll("\n  untouched: 应用自有文件（main/commands/events/app_*/project.zig/frontend/配置）；build.zig/.zon 仅在缺包接线时最小补齐并备份\n");
     }
 };
 
@@ -139,6 +141,8 @@ pub fn execute(p: Plan) ExecError![]u8 {
         defer alloc.free(src_path);
         const dst_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ backup_root, d });
         defer alloc.free(dst_path);
+        // 旧版本目标可能尚无新增目录（如 0.12.4 前的 packages/）——不存在则无需备份/删除
+        if (cwd.access(io, src_path, .{})) |_| {} else |_| continue;
         cwd.rename(src_path, cwd, dst_path, io) catch {
             // rename 跨卷会失败（EXDEV）→ 退化为 copy+delete（vendored 树不大）
             init_mod.copyTree(src_path, dst_path, false) catch return error.TargetMissing;
@@ -176,6 +180,10 @@ pub fn execute(p: Plan) ExecError![]u8 {
         cwd.copyFile(src_path, cwd, dst_path, io, .{}) catch return error.FrameworkMissing;
     }
 
+    // v0.12.4：新 src/zilt 薄转发模块需要 zilt_mod 上的包 import（package_imports.addTo）与 .path 依赖。
+    // 对缺少接线的旧工程做最小、幂等补齐（原文件先备份进 backup_root）；已有接线的新工程完全不动。
+    try ensurePackageWiring(p.target_root, backup_root);
+
     return alloc.dupe(u8, backup_root) catch error.OutOfMemory;
 }
 
@@ -185,6 +193,83 @@ fn mkDirAll(path: []const u8) void {
     if (path.len >= buf.len) return;
     @memcpy(buf[0..path.len], path);
     Io.Dir.cwd().createDirPath(io, buf[0..path.len]) catch {};
+}
+
+/// 纯文本转换：为旧 `build.zig.zon` 补齐四个独立包依赖与 `"packages"` 打包路径。
+/// 已含 `zilt_plugin_kit` 或缺少锚点 → 返回 null（不改写）。
+pub fn wireZonText(a: std.mem.Allocator, content: []const u8) !?[]u8 {
+    if (std.mem.indexOf(u8, content, "zilt_plugin_kit") != null) return null;
+    const dep_anchor = ".dependencies = .{";
+    const deps_pos = std.mem.indexOf(u8, content, dep_anchor) orelse return null;
+    const deps_insert = deps_pos + dep_anchor.len;
+
+    var with_deps = std.ArrayListUnmanaged(u8).empty;
+    errdefer with_deps.deinit(a);
+    try with_deps.appendSlice(a, content[0..deps_insert]);
+    try with_deps.appendSlice(a,
+        "\n        .zilt_http_shared = .{ .path = \"packages/http-shared\" }," ++
+        "\n        .zilt_ws_std = .{ .path = \"packages/ws-std\" }," ++
+        "\n        .zilt_sqlite_ffi = .{ .path = \"packages/sqlite-ffi\" }," ++
+        "\n        .zilt_plugin_kit = .{ .path = \"packages/plugin-kit\" },");
+    try with_deps.appendSlice(a, content[deps_insert..]);
+
+    if (std.mem.indexOf(u8, with_deps.items, "\"packages\"") == null) {
+        const paths_anchor = ".paths = .{";
+        const paths_pos = std.mem.indexOf(u8, with_deps.items, paths_anchor) orelse {
+            return try with_deps.toOwnedSlice(a);
+        };
+        const insert_at = paths_pos + paths_anchor.len;
+        var out = std.ArrayListUnmanaged(u8).empty;
+        errdefer out.deinit(a);
+        try out.appendSlice(a, with_deps.items[0..insert_at]);
+        try out.appendSlice(a, "\n        \"packages\",");
+        try out.appendSlice(a, with_deps.items[insert_at..]);
+        with_deps.deinit(a);
+        return try out.toOwnedSlice(a);
+    }
+    return try with_deps.toOwnedSlice(a);
+}
+
+/// 纯文本转换：在 `zilt_mod` 创建语句后插入 `package_imports.addTo` 调用。
+/// 已含 `package_imports` 或缺少锚点 → 返回 null（不改写）。
+pub fn wireBuildText(a: std.mem.Allocator, content: []const u8) !?[]u8 {
+    if (std.mem.indexOf(u8, content, "src/tools/package_imports.zig") != null) return null;
+    const anchor = "const zilt_mod = b.addModule(\"zilt\"";
+    const start = std.mem.indexOf(u8, content, anchor) orelse return null;
+    const close_rel = std.mem.indexOf(u8, content[start..], "\n    });") orelse return null;
+    const after_close_paren = start + close_rel + "\n    });".len; // 指向 `});` 末尾的 `;`
+    const stmt_end_rel = std.mem.indexOfScalar(u8, content[after_close_paren..], '\n') orelse return null;
+    const insert_at = after_close_paren + stmt_end_rel + 1;
+    return try std.fmt.allocPrint(a, "{s}    @import(\"src/tools/package_imports.zig\").addTo(b, zilt_mod, target, optimize);\n{s}", .{
+        content[0..insert_at],
+        content[insert_at..],
+    });
+}
+
+fn ensurePackageWiring(target_root: []const u8, backup_root: []const u8) ExecError!void {
+    const io = toolIo();
+    const cwd = Io.Dir.cwd();
+    const Spec = struct { file: []const u8, wire: *const fn (std.mem.Allocator, []const u8) anyerror!?[]u8 };
+    const specs = [_]Spec{
+        .{ .file = "build.zig.zon", .wire = wireZonText },
+        .{ .file = "build.zig", .wire = wireBuildText },
+    };
+    for (specs) |s| {
+        const path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ target_root, s.file });
+        defer alloc.free(path);
+        const content = cwd.readFileAlloc(io, path, alloc, .limited(16 << 20)) catch continue;
+        defer alloc.free(content);
+        const next = (s.wire(alloc, content) catch return error.OutOfMemory) orelse continue;
+        defer alloc.free(next);
+        // 改写前先把原文件原样备份（若备份目录中已有同名文件则不覆盖）
+        const bak = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ backup_root, s.file });
+        defer alloc.free(bak);
+        if (std.fs.path.dirname(bak)) |d| mkDirAll(d);
+        if (cwd.access(io, bak, .{})) |_| {} else |_| {
+            cwd.writeFile(io, .{ .sub_path = bak, .data = content }) catch return error.TargetMissing;
+        }
+        cwd.writeFile(io, .{ .sub_path = path, .data = next }) catch return error.TargetMissing;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -207,15 +292,38 @@ test "extractVersion parses semver literal and rejects junk" {
 
 test "vendored set covers the scaffold boundary and stays path-safe" {
     // 与 init.zig scaffold 的 vendored 集合一致（防漂移：init 改边界必须同步这里）
-    try testing.expectEqual(@as(usize, 2), vendored_dirs.len);
+    try testing.expectEqual(@as(usize, 3), vendored_dirs.len);
     try testing.expectEqualStrings("src/zilt", vendored_dirs[0]);
     try testing.expectEqualStrings("src/tools", vendored_dirs[1]);
+    try testing.expectEqualStrings("packages", vendored_dirs[2]);
     try testing.expectEqualStrings("src/pack_linux.zig", vendored_files[0]);
     // 全部相对路径（upgrade 拼接 target/framework root，绝不接受绝对路径穿越）
     for (vendored_dirs ++ vendored_files) |p| {
         try testing.expect(!std.fs.path.isAbsolute(p));
         try testing.expect(std.mem.indexOf(u8, p, "..") == null);
     }
+}
+
+test "wireZonText 补齐四个包依赖与 packages path，且幂等" {
+    const a = testing.allocator;
+    const orig = ".{\n    .name = .demo,\n    .dependencies = .{\n        .other = .{ .path = \"../other\" },\n    },\n    .paths = .{\n        \"src\",\n    },\n}\n";
+    const wired = (try wireZonText(a, orig)).?;
+    defer a.free(wired);
+    try testing.expect(std.mem.indexOf(u8, wired, ".zilt_plugin_kit = .{ .path = \"packages/plugin-kit\" }") != null);
+    try testing.expect(std.mem.indexOf(u8, wired, ".other = .{ .path = \"../other\" }") != null);
+    try testing.expect(std.mem.indexOf(u8, wired, "\"packages\",") != null);
+    try testing.expect(try wireZonText(a, wired) == null); // 幂等
+    try testing.expect(try wireZonText(a, ".{}") == null); // 无锚点不改写
+}
+
+test "wireBuildText 在 zilt_mod 语句后插入 package_imports，且幂等" {
+    const a = testing.allocator;
+    const orig = "pub fn build(b: *std.Build) void {\n    const zilt_mod = b.addModule(\"zilt\", .{\n        .target = target,\n    });\n    b.installArtifact(exe);\n}\n";
+    const wired = (try wireBuildText(a, orig)).?;
+    defer a.free(wired);
+    try testing.expect(std.mem.indexOf(u8, wired, "    });\n    @import(\"src/tools/package_imports.zig\").addTo(b, zilt_mod, target, optimize);\n") != null);
+    try testing.expect(try wireBuildText(a, wired) == null); // 幂等
+    try testing.expect(try wireBuildText(a, "const other = 1;") == null); // 无锚点不改写
 }
 
 test "plan.upToDate compares both sides" {

@@ -3,6 +3,12 @@
     .version = "0.10.9",
     .fingerprint = 0xfce0fec5d615a840, // zig build 校验值（首次构建生成）
     .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zilt_http_shared = .{ .path = "packages/http-shared" },
+        .zilt_ws_std = .{ .path = "packages/ws-std" },
+        .zilt_sqlite_ffi = .{ .path = "packages/sqlite-ffi" },
+        .zilt_plugin_kit = .{ .path = "packages/plugin-kit" },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
@@ -11,6 +17,8 @@
         "docs",
         "frontend",
         "perf",
+        "packages",
+        "examples",
         "scripts",
         "src",
         "templates",

@@ -692,6 +692,14 @@ jobs:
           zig build gen
           ZILT_REQUIRE_TSC=1 node scripts/check-plugin-ts.mjs
 
+      # v0.12.4：独立 Zig 包 + TS/Zig 插件 SDK + 脚手架模板
+      # （独立示例工程仅依赖包编译与单测；npm pack 真实解包 import/安装；--ts/--zig mock-host 与宿主事件回环）
+      - name: Standalone packages & plugin SDK E2E (v0.12.4)
+        env:
+          ZILT_REQUIRE_TSC: "1"
+        run: |
+          node scripts/test-plugin-sdks.mjs
+
       - name: Packaging (deb / AppDir / squashfs / flatpak / rpm spec)
         run: |
           # v0.4.3 L3：发布产物自包含 WebKit（随包 AppImage；宿主 WebKit 不再必需）

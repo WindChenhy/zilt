@@ -403,7 +403,8 @@ pub fn build(b: *std.Build) void {
         break :blk tc.createModule();
     } else null;
 
-    // zilt 库模块
+    
+// zilt 库模块
     const zilt_mod = b.addModule("zilt", .{
         .root_source_file = b.path("src/zilt/root.zig"),
         .target = target,
@@ -418,6 +419,7 @@ pub fn build(b: *std.Build) void {
         else
             &.{std.Build.Module.Import{ .name = "app_meta_opts", .module = meta_opts }},
     });
+    @import("src/tools/package_imports.zig").addTo(b, zilt_mod, target, optimize);
 
     // ---- v0.6.0b/c：window/security overlay → 内容寻址的 flavor 模块 ----
     // 只生成 patch（缺省键不覆盖），应用侧在编译期应用到自己的基础声明上。
@@ -767,6 +769,7 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
                 .imports = &.{std.Build.Module.Import{ .name = "app_meta_opts", .module = meta_opts }},
             });
+            @import("src/tools/package_imports.zig").addTo(b, zm, ios_target, optimize);
             const fm = flavor_build.addFlavorModule(b, zm, resolved.merged, ios_target, optimize);
             const am = b.createModule(.{
                 .root_source_file = b.path(assets_rel),
@@ -848,6 +851,7 @@ pub fn build(b: *std.Build) void {
                     .optimize = optimize,
                     .imports = &.{std.Build.Module.Import{ .name = "app_meta_opts", .module = meta_opts }},
                 });
+                @import("src/tools/package_imports.zig").addTo(b, zm, android_target, optimize);
                 const fm = flavor_build.addFlavorModule(b, zm, resolved.merged, android_target, optimize);
                 const am = b.createModule(.{
                     .root_source_file = b.path(assets_rel),
@@ -988,6 +992,15 @@ pub fn build(b: *std.Build) void {
     const unit_tests = b.addTest(.{ .root_module = zilt_mod });
     const run_unit_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run unit tests");
+    // v0.12.4：独立包的独立测试套件（不依赖桌面壳；CI / 本地可单独 `zig build test-packages`）
+    const packages_test_step = b.step("test-packages", "Run standalone packages unit tests");
+    {
+        for (@import("src/tools/package_imports.zig").standaloneModules(b, target, optimize)) |pm| {
+            const t = b.addTest(.{ .root_module = pm });
+            packages_test_step.dependOn(&b.addRunArtifact(t).step);
+            test_step.dependOn(&b.addRunArtifact(t).step);
+        }
+    }
     // v0.4.4：无 Mac 开发 macOS 时的交叉检查——只编译测试产物、不执行。
     // `zig build test -Dtarget=aarch64-macos -Dtest-compile-only=true`
     const test_compile_only = b.option(bool, "test-compile-only", "Compile test binaries without running them (cross-target check)") orelse false;

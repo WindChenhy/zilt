@@ -96,6 +96,7 @@ pub fn scaffold(template: []const u8, name: []const u8, dest: ?[]const u8) !void
     // 1) vendored 框架源码与工具（项目完全自包含）
     try copyTree("src/zilt", try join3(dest_dir, "src", "zilt"), false);
     try copyTree("src/tools", try join3(dest_dir, "src", "tools"), false);
+    try copyTree("packages", try join2(dest_dir, "packages"), false);
     // v0.10.0：移动端入口（模板 build.zig 的 mobile-*-lib 步骤引用）
     for ([_][]const u8{ "mobile_ios_main.zig", "mobile_android_main.zig" }) |mobile_main| {
         const src_path = try join2("src", mobile_main);
@@ -236,7 +237,11 @@ pub fn copyTree(src: []const u8, dst: []const u8, replace: bool) !void {
         const src_path = try join2(src, name);
         const dst_path = try join2(dst, name);
         switch (entry.kind) {
-            .directory => try copyTree(src_path, dst_path, replace),
+            .directory => {
+                // 构建缓存/产物目录不进用户工程（packages/ 本地测试后存在 .zig-cache / zig-out）
+                if (std.mem.eql(u8, name, ".zig-cache") or std.mem.eql(u8, name, "zig-cache") or std.mem.eql(u8, name, "zig-out")) continue;
+                try copyTree(src_path, dst_path, replace);
+            },
             .file => {
                 if (replace and isTextPlaceholderFile(name)) {
                     // 文本文件同样做占位符替换（此前只处理 .tmpl，frontend/index.html

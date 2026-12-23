@@ -17,6 +17,7 @@
 //!（文档化；异步化列后续）。
 
 const std = @import("std");
+const plugin_kit = @import("plugin_kit");
 const Io = std.Io;
 
 /// 0.17 无 std.Thread.Mutex——自旋锁（server_session 同款：注册表跨线程拿不到 io 实例）。
@@ -2381,20 +2382,13 @@ fn validHeaderName(name: []const u8) bool {
     return true;
 }
 
+/// v0.12.4：复用 `packages/plugin-kit` 的 JSON-RPC 帧编码。
 fn wrapResult(alloc: std.mem.Allocator, id: u32, body_json: []const u8) ?[]u8 {
-    return std.fmt.allocPrint(
-        alloc,
-        "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"result\":{s}}}",
-        .{ id, body_json },
-    ) catch null;
+    return plugin_kit.protocol.encodeResultInt(alloc, id, body_json) catch null;
 }
 
 fn errorLine(alloc: std.mem.Allocator, id: u32, name: []const u8) ?[]u8 {
-    return std.fmt.allocPrint(
-        alloc,
-        "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32010,\"message\":\"{s}\"}}}}",
-        .{ id, name },
-    ) catch null;
+    return plugin_kit.protocol.encodeErrorInt(alloc, id, -32010, name) catch null;
 }
 
 /// 取走匹配 id 的响应行（在 lines_mutex 保护下调用）。

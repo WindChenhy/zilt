@@ -551,7 +551,9 @@ URL glob 是文本匹配（`https://host/*` 只匹配单段，跨路径用 `/**`
 ### 4.7 开发回路与分发运维
 
 ```sh
-zilt plugin new my-plugin        # 脚手架：manifest + Node 入口 + bin shim + README
+zilt plugin new my-plugin        # 脚手架：manifest + Node 入口 + bin shim + README（默认模板）
+zilt plugin new my-ts --ts       # TS SDK 模板（@zilt/plugin-sdk，见 §4.11）
+zilt plugin new my-zig --zig     # Zig plugin-kit SDK 模板（见 §4.11）
 zilt plugin check my-plugin      # manifest + entry 校验（exit 0/1）
 zilt plugin dev my-plugin        # 独立 MCP 宿主：握手 + tools/list，watch 变更即重握手
 zilt plugin dev my-plugin --call 'hello={"name":"zilt"}' --no-watch
@@ -646,6 +648,56 @@ zilt plugin test my-plugin       # 跑 zilt-plugin.test.json；失败 exit 1
 **密钥只从环境变量读**：`GITHUB_TOKEN`、`ZILT_LLM_API_KEY`（可选 `ZILT_LLM_MODEL` / `ZILT_LLM_BASE_URL`）；
 自定义 LLM base URL 需同步改 manifest 的 http 权限。
 `scripts/test-official-plugins.mjs` 用 mock host 做命令面与鉴权头断言。
+
+### 4.11 独立 Zig 包与官方插件 SDK（v0.12.4）
+
+原宿主内部共享层已抽为 `packages/` 下四个独立 Zig 包（各自带 `build.zig.zon` + `fingerprint`，
+不依赖桌面壳模块 `zilt`），框架内 `src/zilt/{http_shared,net,ws_std,ws,sqlite_ffi,sql}.zig` 保留薄转发层：
+
+| 包（`build.zig.zon` 依赖名） | 导出模块 | 内容 | 目录 |
+|---|---|---|---|
+| `zilt_http_shared` | `http_shared` / `net` | HTTP 头/URL 解析、`multipart`/body 构造、进度与分片载荷、底层 socket | `packages/http-shared/` |
+| `zilt_ws_std` | `ws_std` / `ws` | WebSocket 连接与收发状态机、帧协议（依赖 `zilt_http_shared`） | `packages/ws-std/` |
+| `zilt_sqlite_ffi` | `sqlite_ffi` / `sql` | SQLite `dlopen` 绑定（iOS 走静态链接触发 `loadStatic`）、SQL 类型与运行辅助 | `packages/sqlite-ffi/` |
+| `zilt_plugin_kit` | `plugin_kit` | `protocol`（MCP stdio 单行 JSON-RPC 编解码/分类）+ `proxy`（`zilt/fs`/`zilt/http`/`zilt/settings` 反向 RPC 参数与结果解码）+ `server`（MCP stdio 服务器框架与宿主事件框架） | `packages/plugin-kit/` |
+
+外部 Zig 工程在 `build.zig.zon` 里 `.path` 指向包目录，并在 `build.zig` 里用模块 import 接入
+（模块名即 `http_shared` / `ws_std` / `sqlite_ffi` / `plugin_kit` 等；调用 `sqlite_ffi.candidateNames()` 等 C 接口符号时需给模块 `.link_libc = true`）。
+完整消费示例见 `examples/standalone-packages/`（只依赖上述四个包，编译与 4 项单测均不启动桌面壳、不访问网络）。
+
+**Zig 插件 SDK（`plugin_kit`）**：
+- `server.Server.init(.{ .name, .version, .tools, .on_host_event })` + `serveStdio(arena.allocator())` 即可实现 MCP stdio 插件；
+  宿主发来 `zilt/host-event` 通知触发 `on_host_event`，回调里用 `host.emitEvent(name, payload_json)` 发出 `zilt/plugin-event`（须在 manifest `provides.events` 内）。
+- `HostChannel` 提供 `request` / `fsRead` / `fsWrite` / `http` / `settingsGet` / `settingsSetJson` / `emitEvent`；
+  **内存约定**：handler 返回给框架的文本切片必须用 `host.alloc` 分配（框架用同一 allocator 释放），自定义错误消息写入 `host.error_message`。
+- 模板 `main` 用 `std.heap.ArenaAllocator` 统一托管会话期内存，进程退出一次性回收。
+
+**官方 TS 插件 SDK（`@zilt/plugin-sdk`）**：位于 `packages/plugin-sdk-ts/`（零运行时依赖，Node ≥ 18.18）：
+- `HostClient` / `createHostClient`：类型化 `zilt/fs`（read/readText/write/list/stat）、`zilt/http`（request/get/post）、`zilt/settings`（get/set/all，自动解包 `value`/`values`）反向 RPC；错误抛 `HostRpcError`（`.reason` 为稳定错误名如 `ScopeDenied`/`NotFound`）。
+- `servePlugin` / `createPluginServer` / `defineTool` / `mcpResult`：MCP stdio 服务器；`zilt/host-event` 同时分发给 `ctx.host` 订阅者与 `onEvent`，`ctx.emit` 发送 `zilt/plugin-event`。
+  **并发契约**：stdin 按行独立派发（不能串成单 Promise 链等待 handler 完成，否则 handler 内 `await` 反向 RPC 的回包行被排在它自己后面形成自死锁）；每次 `write` 原子写整行 JSON。
+- `defineManifest` / `buildManifest` / `validateManifest`：manifest 生成与校验（对齐宿主 `plugin_manifest` 严格字段与命名规则）。
+- 测试运行器：`runPluginTests` / `createMockHost`（内存 files/settings + `httpRoutes` 或自定义函数）与 CLI `zilt-plugin-test <dir> [--json]`；
+  自动加载 `<dir>/zilt-plugin.test.json` 与 `<dir>/zilt-plugin.mock.mjs`，子进程模式下把插件发出的 `zilt/*` 反向请求桥接到 mock 宿主。
+- 自带 `types/` TypeScript 声明（`exports` 含 `.` 与 `./test` 子路径），支持 `tsc --strict`（含 `--checkJs` 模板工程）。
+
+**脚手架模板（`zilt plugin new`）**：
+
+```sh
+zilt plugin new my-plugin                 # 默认模板（保持原 5 文件不变）
+zilt plugin new my-ts-plugin --ts         # TS SDK 模板（package.json/tsconfig/入口/zilt-plugin.test.json/mock/README）
+zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目录>  # Zig plugin-kit 模板
+```
+
+- `--ts` 与 `--zig` 互斥，且内置 `settings` 工具（反向 `zilt/settings`），不再接受 `--with-settings` / `--with-menu`；`--plugin-kit-path` 仅配 `--zig`（默认 `packages/plugin-kit`，生成时自动换算成相对插件根目录的正斜杠 `.path`）。
+- `plugin-kit` 的 Zig 测试包（`zig build test-packages`）独立产出各包测试产物，也挂入 `zig build test`。
+  注意 Zig 0.17 模块边界：跨模块 `test { _ = m; }` 不会把独立模块的测试并入根模块测试集，因此每个包模块单独 `b.addTest` 执行。
+- 端到端门禁：`node scripts/test-plugin-sdks.mjs`（包测试、独立示例工程、TS SDK 单测、真实 `npm pack` 解包 import 与离线安装、`--ts`/`--zig` 的 check/test/mock-host 反向 RPC/宿主事件回环与 `tsc`；已接入 Linux CI）。脚本会剥离 `NODE_OPTIONS`/`ELECTRON_RUN_AS_NODE` 并通过 `ZILT_NODE` 指定真实 node（规避桌面包装环境变量导致孙子 node 启动崩溃）。
+
+**vendored 工程边界（`zilt init` / `zilt upgrade`）**：
+- `zilt init` 会把 `packages/` 一并复制到新工程（跳过 `.zig-cache`/`zig-out`），模板 `build.zig.zon` 自带四个 `.path` 依赖，`build.zig` 通过 `src/tools/package_imports.zig` 的 `addTo` 接线。
+- `zilt upgrade` 的 vendored 目录扩为 `src/zilt` / `src/tools` / `packages`（升级前备份，旧工程尚无 `packages/` 时跳过备份缺失目录）。
+  `upgrade` 对应用自有 `build.zig` / `build.zig.zon` **默认不动**；唯一例外是旧工程缺少独立包接线（`zilt_plugin_kit` 依赖或 `package_imports` 调用）时，会先备份原文件到 `.zilt-upgrade-backup/`，再最小幂等插入 4 个 `.path` 依赖、`"packages"` 打包路径与 `zilt_mod` 上的 `package_imports.addTo(...)` 调用（找不到 `const zilt_mod = b.addModule("zilt"` 锚点时不改写，需按模板手动合并），保证从旧版本升级后 `zig build` 可直接编译。移动端 `mobile_build.zig` 内部同样为 `zm` 模块调用了 `package_imports.addTo`。
 
 ---
 
@@ -1355,7 +1407,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | step | 作用 |
 |---|---|
 | `zig build run` / `dev` | 运行应用（dev 带前端热重载） |
-| `zig build test` / `e2e` | 单测 / 端到端 |
+| `zig build test` / `test-packages` / `e2e` | 全量单测（含独立包测试产物）/ 仅跑 `packages/*` 独立包单测 / 端到端 |
 | `zig build frontend` | 构建前端产物（`frontend/dist`） |
 | `zig build gen` | 生成绑定/身份/capabilities 等 codegen 产物 |
 | `zig build gen-plugin-api` / `check-plugin-api` | 生成 / 校验 [`PLUGIN_API.md`](PLUGIN_API.md) |
@@ -1390,7 +1442,8 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 
 ### 7.4 测试与基准
 
-- `zig build test`：框架 + 工具链全量单测（当前 622/627 通过，5 项按平台 skipped）。
+- `zig build test`：框架 + 工具链全量单测 + `packages/*` 独立包测试产物（`zig build test-packages` 可单独只跑 4 个独立包）；
+  本机 D: 盘无 ACL 特权的受限环境下 Windows AppContainer 目录写入测试会因 ACL 未生效失败（CI 正常用户目录下通过）。
 - CI 矩阵：Windows / Linux GTK4 / Linux GTK3 legacy / Linux arm64 / macOS / iOS / Android 分 workflow。
 - 性能基准：`scripts/bench_headless.py`（启动时间 / `POST /zilt/ipc` 吞吐 / 峰值 RSS）+
   GUI 探针（`ZILT_BENCH=1` → 200 次 invoke 延迟 + 4MB 二进制通道回环）+ 阈值门禁
