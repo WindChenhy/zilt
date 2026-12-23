@@ -52,10 +52,11 @@
 
 **验证**
 - [x] 单测：action 分派 / 参数校验 / 结果 JSON 形状（`src/zilt/mobile_dialog.zig` 新增 3 项 + `builtin.zig` 参数序列化 1 项；`zig build test --summary all`：661 通过 / 5 skip / 0 失败）
-- [ ] 模拟器 / emulator CI：message / confirm / ask 结果与取消路径（自动点按或原生回调路径）
+- [x] 模拟器 / emulator CI：message / confirm / ask 结果与取消路径（自动点按或原生回调路径）
   - 已接入：`ZILT_DIALOG_AUTO`（iOS）/ `ziltDialogAuto`（Android）按序自动响应；CI 断言 `dialog api=true`、`dialog ok=true`、`dialog presented kind=ask`、`dialog auto kind=ask token=ok:Zilt-Ask`、`dialog done kind=confirm ok=true confirmed=false cancelled=true`（iOS）/ `dialog done action=confirm confirmed=false cancelled=true`（Android）
-  - Android run 50822157421 通过（`dialog ok=true`）；iOS 首轮 run 50822157159 因 runner 未分配到（cancelled）未执行，重跑暴露两处 iOS 探针问题：① 分享面板（`UIActivityViewController`）先于对话框打开 → `presentedViewController` 非空 → `DialogInProgress`；② `dismissViewController` 释放 `presentedViewController` 需下一次 runloop，连续对话框之间 0ms 间隔再次 `DialogInProgress`。已在 0.12.3 修复（iOS 探针 share 移至对话框断言之后；自动响应模式下连续对话框间隔 450ms），iOS 证据待 0.12.3 CI 复核
-  - iOS 复跑取证（run `51345814793`）：拿到了真实 `macos-15` runner 并跑完模拟器。`ios-run.log` 实测 message（`ok=true confirmed=true`）、confirm-ok、confirm-cancel（`ok=true confirmed=false cancelled=true`）、ask（`value=Zilt-Ask`）、ask 默认值（`value=default`）均成功；但第 3 个 ask（`a3` 取消路径）在 `13:48:00.628` 触发 `builtin __zilt.mobile failed: DialogInProgress`（前一弹窗 `finishDialog` 先清 `pending_dialog` 再异步 `dismissViewController`，`root.presentedViewController` 在 UIKit dismiss 收尾中尚未释放），导致汇总 `[ios] dialog ok=false err=null` 并在 `Assert logs` 的 `grep -qF "[ios] dialog ok=true"` 失败（run conclusion=failure，证据 artifact `ios-simulator-evidence` ID `17669431830` 已存档）。修复：`src/zilt/platform/ios/backend.zig` 的 `presentDialog` 在框架自身 `pending_dialog == null` 时对残余 `presentedViewController` 做有界主线程 runloop 排空（最多 1.5s，释放即返回，超时仍 fail-closed）；已 `zig build mobile-ios-lib`（3 ABI）交叉编译通过，新 iOS CI run ID 与结论推送后回填。
+  - Android run 50822157421 通过（`dialog ok=true`）；iOS 首轮 run 50822157159 因 runner 未分配到（cancelled）未执行，重跑暴露两处 iOS 探针问题：① 分享面板（`UIActivityViewController`）先于对话框打开 → `presentedViewController` 非空 → `DialogInProgress`；② `dismissViewController` 释放 `presentedViewController` 需下一次 runloop，连续对话框之间 0ms 间隔再次 `DialogInProgress`。已在 0.12.3 修复（iOS 探针 share 移至对话框断言之后；自动响应模式下连续对话框间隔 450ms）
+  - iOS 复跑取证（run `51345814793`）：拿到了真实 `macos-15` runner 并跑完模拟器。`ios-run.log` 实测 message、confirm-ok、confirm-cancel、ask、ask 默认值各子项均成功；但第 3 个 ask（`a3` 取消路径）触发 `DialogInProgress`（`finishDialog` 先清 `pending_dialog` 再异步 `dismissViewController`，UIKit dismiss 收尾未释放 `presentedViewController`），导致汇总 `dialog ok=false`（证据 artifact ID `17669431830` 已存档）。修复：`presentDialog` 在 `pending_dialog == null` 时对残余 `presentedViewController` 做有界主线程 `NSRunLoop` 排空（30×0.05s，最多 1.5s，释放即退出，超时仍 fail-closed）。
+  - **iOS 收口通过（run `51351150073`，head `0bd2091`）**：一次排到 runner 无重试，`completed/success`（16/16 步骤全过）；`Assert logs` 中 `grep -qF "[ios] dialog api=true"`、`grep -qF "[ios] dialog ok=true"`、`grep -qF "[ios] dialog presented kind=ask"`、`grep -qF "[ios] dialog auto kind=ask token=ok:Zilt-Ask"`、`grep -qF "[ios] dialog done kind=confirm ok=true confirmed=false cancelled=true"` 全部断言通过。0.12.2 移动端对话框模拟器证据闭环。
 - [x] 文档：§6.4 / §2.8 同步（另含 §6.1 / §6.5 / 事件表 / README 边界）
 
 ## 0.12.3 原生插件窗口上下文
@@ -71,7 +72,7 @@
 - [x] `zig build mobile-ios-lib`（3 ABI）、`zig build mobile-android-lib`（arm64-v8a + x86_64）编译通过
 - [x] 模拟器 / emulator CI：断言 `[ios] nativeCtx ok=true legacyOk=true`、`[android] nativeCtx ok=true legacyOk=true`（上下文非空 / `windowId` 匹配 / UI 线程标记 / 旧签回显）
   - Android ✅：run `51083432727`（`03bd032`）通过，日志含 `[android] nativeCtx ok=true legacyOk=true ctx={"windowId":1,"hasActivity":true,"hasWebView":true,"mainThread":true,"platform":"android"}` 及 `nativeCtxOk:true, legacyOk:true`
-  - iOS ✅：run `51345814793`（SHA `304eab2`）拿到真实 runner 在模拟器跑出 `[ios] nativeCtx ok=true legacyOk=true ctx={"hasViewController":true,"mainThread":true,"windowId":1,"platform":"ios"}` 与 `nativeOk=true nativeList=[demoNative,legacyNative]`；`Assert logs` 步骤中的 `grep -qF "[ios] nativeCtx ok=true legacyOk=true"`（位于失败的 dialog grep 之前）已执行通过。run 整体 conclusion=failure 仅由 0.12.2 的 `dialog ok=true` grep 失败导致（证据包 `ios-simulator-evidence` 已下载核对）
+  - iOS ✅：run `51345814793`（SHA `304eab2`）拿到真实 runner 在模拟器跑出 `[ios] nativeCtx ok=true legacyOk=true ctx={"hasViewController":true,"mainThread":true,"windowId":1,"platform":"ios"}` 与 `nativeOk=true nativeList=[demoNative,legacyNative]`，`Assert logs` 中对应 grep 已执行通过（该 run 整体 failure 仅因 0.12.2 dialog）；随后新 run `51351150073`（head `0bd2091`）**整体 `completed/success`** 并再次通过 `grep -qF "[ios] nativeCtx ok=true legacyOk=true"` 断言。
 - [x] 文档：§2.8 / §6.4 / §6.9 / ROADMAP 同步；`check-docs` 绿
 
 ## 0.12.4 可复用库 I：Zig 包 + 插件 SDK
@@ -112,7 +113,7 @@
 
 **验证**
 - [x] SQLite 全量单测 + 移动 CI 回归
-  - 本地 `zig build` 通过；`zig build test-packages`（9 个模块测试产物）全绿；`zig build test` 641 pass / 2 skip / 仅 1 个既有 AppContainer D: ACL 失败（与 0.12.4 基线一致，无新增失败或 crash；工具链 83 pass）；`zig build mobile-ios-lib`（3 ABI）与 `zig build mobile-android-lib`（2 ABI）交叉编译全通过。远端回归回填：主 CI run `51345814716` **completed/success**、Android run `51345814877` **completed/success**（含模拟器回归）、macOS run `51345814881` **completed/success**；iOS run `51345814793` 在模拟器实测日志含 `[ios] sql ok=true err=null`（移动 SQL 路径未回归），该 run 整体 failure 由 0.12.2 dialog dismiss 竞态导致（`ios/backend.zig` 修复随 0.13.0 同批推送复跑）。
+  - 本地 `zig build` 通过；`zig build test-packages`（9 个模块测试产物）全绿；`zig build test` 641 pass / 2 skip / 仅 1 个既有 AppContainer D: ACL 失败（与 0.12.4 基线一致，无新增失败或 crash；工具链 83 pass）；`zig build mobile-ios-lib`（3 ABI）与 `zig build mobile-android-lib`（2 ABI）交叉编译全通过。远端回归回填：主 CI run `51345814716` **completed/success**、Android run `51345814877` **completed/success**（含模拟器回归）、macOS run `51345814881` **completed/success**；iOS 先由 run `51345814793` 实测 `[ios] sql ok=true`，再由新 run `51351150073`（head `0bd2091`）取得**整体 `completed/success`** 并通过 `Assert logs` 的 `grep -qF "[ios] sql ok=true"` 断言（同批 macOS run `51351149868` 亦 `completed/success`）。
 - [x] MySQL / PostgreSQL 协议 / 连接失败路径单测；可选环境 e2e（不阻塞 CI）
   - `mysql-driver` 6/6 单测通过（DSN 5 类形态、认证 token 独立 Python hashlib 向量对齐、包帧/握手/OK/ERR/列定义/行类型映射、127.0.0.1:1 真实 `ConnectionRefused`→`DriverConnectFailed`、跨引擎 URL 拒绝）。
   - `postgres-driver` 7/7 单测通过（DSN 含引号键值与 `sslmode` 边界、MD5 与 SCRAM-SHA-256 独立 Python hashlib/hmac 向量对齐、服务端签名篡改/nonce 重放/`m=` 拒绝、消息帧/Startup/RowDescription/DataRow/ErrorResponse 解析、127.0.0.1:1 `DriverConnectFailed` 与 `UnsupportedTlsMode`）。排障中确认并规避了 Zig 0.17 切片界 `salt[8 .. 8 + usable]` 字面量 `8` 触发 `u4` 窄化加法的代码生成陷阱（改为显式 `usize` 端点）。`sql_drivers.zig` 2 项框架集成单测（`builtin` engine 解析 + 三类错误如实上抛）通过。
