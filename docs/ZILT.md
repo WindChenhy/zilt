@@ -753,6 +753,14 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 - `zilt upgrade` 的 vendored 目录扩为 `src/zilt` / `src/tools` / `packages`（升级前备份，旧工程尚无 `packages/` 时跳过备份缺失目录）。
   `upgrade` 对应用自有 `build.zig` / `build.zig.zon` **默认不动**；唯一例外是旧工程缺少独立包接线（`zilt_plugin_kit` 依赖或 `package_imports` 调用）时，会先备份原文件到 `.zilt-upgrade-backup/`，再最小幂等按 6 个依赖 key 逐个补缺 `.path` 依赖、`"packages"` 打包路径与 `zilt_mod` 上的 `package_imports.addTo(...)` 调用（0.12.4 工程升级到 0.12.5 会自动只补 MySQL/PG 两个依赖）（找不到 `const zilt_mod = b.addModule("zilt"` 锚点时不改写，需按模板手动合并），保证从旧版本升级后 `zig build` 可直接编译。移动端 `mobile_build.zig` 内部同样为 `zm` 模块调用了 `package_imports.addTo`。
 
+### 4.12 Agent 驱动 MCP 工具面（v0.13.2 / v0.13.3）
+
+- 入口：`zilt mcp agent`（挂在 1.0 冻结的顶层 `mcp` 命令下，**不新增顶层 CLI 命令**），经 `src/tools/cli.zig` 透传到 `scripts/agent-mcp.mjs`（Node MCP stdio 服务端；脚本路径可用 `ZILT_AGENT_SCRIPT` 覆盖）。
+- 统一输出 schema：`{"ok":true|false,"tool":"...","data":{...}|null,"error":null|{"code":"...","message":"..."}}`，MCP `tools/call` 的 `content[0].text` 即为该 JSON。
+- 工程根边界：`ZILT_AGENT_ROOT`（默认 cwd），全部相对路径禁止绝对路径、盘符、UNC、反斜杠、NUL 与 `..` 上跳，并在 `resolveInside` 二次确认不逃逸根；工具级 ACL `ZILT_AGENT_TOOLS`（默认仅 4 个只读工具 `project.templates` / `project.doctor` / `commands.metadata` / `logs`，`*` 展开非虚拟输入工具）。所有调用以单行 JSONL 记入 `<root>/.zilt-agent/audit.jsonl`（`ZILT_AGENT_AUDIT=0` 关闭）。
+- 生命周期工具（10 个）：`project.templates`、`project.new`、`ui.add_page`、`ui.add_component`、`project.build`、`project.run`、`project.doctor`、`commands.metadata`（从 `governance.zig` 提取冻结清单）、`logs`、`shot`（Windows 实装，其他平台返回 `NotImplemented`）。
+- 虚拟输入工具（10 个，v0.13.3）：`input.connect` / `mouseMove` / `mouseClick` / `mouseDrag` / `keyboardType` / `keyboardKey` / `scroll` / `waitFor` / `assert` / `sequence`。**默认关闭**：必须同时设置 `ZILT_AGENT_VIRTUAL_INPUT=1` 且在 `ZILT_AGENT_TOOLS` 中显式授权（`*` 也不绕过开关）；真实输入仅 Windows 经 CDP `Input.*` / `Input.insertText` / `Runtime.evaluate` / `Page.captureScreenshot` 实装，其他平台返回 `NotImplemented`。`input.sequence` 形成「操作 → 截图 → 断言」闭环，截图落盘在根内 `.zilt-agent/shots/`；CDP 端口/地址由 `ZILT_AGENT_CDP_PORT`（默认 9223）/ `ZILT_AGENT_CDP_URL` 指定。
+
 ---
 
 ## 5. 桌面平台专项

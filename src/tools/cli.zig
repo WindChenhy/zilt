@@ -151,14 +151,18 @@ fn printHelp() void {
 /// 实现方式：把 `ZILT_HEADLESS=1 ZILT_MCP_STDIO=1` 注入环境后原地 spawn 应用，
 /// stdin/stdout/stderr 全部继承——不额外占端口、不需要桥接进程。
 fn runMcp(init: std.process.Init, alloc: std.mem.Allocator, rest: []const []const u8) !u8 {
+    // v0.13.2：开发侧 Agent 工具面（工程根边界 / 工具级 ACL / 统一 JSON schema）；
+    // 挂在既有冻结顶层命令 `mcp` 下，不新增顶层 CLI 命令。
+    if (rest.len > 0 and eqlStr(rest[0], "agent")) return runMcpAgent(init, alloc, rest[1..]);
     var explicit: ?[]const u8 = null;
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
         const a = rest[i];
         if (eqlStr(a, "--help") or eqlStr(a, "-h")) {
             print(
-                \\用法: zilt mcp [app-path]
+                \\用法: zilt mcp [app-path] | zilt mcp agent [--root dir] [--tools csv|*]
                 \\  默认取同目录 zilt-app（Windows: zilt-app.exe），可用 ZILT_MCP_APP 覆盖。
+                \\  `zilt mcp agent` 启动开发侧项目生命周期 MCP 工具面（v0.13.2）。
                 \\  走的传输是 MCP stdio（一行一条 JSON-RPC），stdout 只输出响应。
                 \\
             , .{});
@@ -223,6 +227,51 @@ fn runMcp(init: std.process.Init, alloc: std.mem.Allocator, rest: []const []cons
         .environ_map = &env,
     }) catch |e| {
         print("zilt mcp: 启动失败: {s}\n", .{@errorName(e)});
+        return 1;
+    };
+    const term = child.wait(init.io) catch return 1;
+    return switch (term) {
+        .exited => |code| @intCast(code),
+        else => 1,
+    };
+}
+
+/// v0.13.2：`zilt mcp agent` 透传到开发侧 MCP stdio 服务端（Node 脚本，
+/// 与官方插件同运行时要求）。脚本路径：ZILT_AGENT_SCRIPT > <exe>/../../scripts >
+/// <cwd>/scripts。
+fn runMcpAgent(init: std.process.Init, alloc: std.mem.Allocator, rest: []const []const u8) !u8 {
+    var script_owned: ?[]u8 = null;
+    defer if (script_owned) |p| alloc.free(p);
+
+    const script: []const u8 = blk: {
+        if (init.environ_map.get("ZILT_AGENT_SCRIPT")) |p| break :blk p;
+        const exe = std.process.executablePathAlloc(init.io, alloc) catch "";
+        defer alloc.free(exe);
+        const dir = std.fs.path.dirname(exe) orelse ".";
+        const cand = std.fs.path.join(alloc, &.{ dir, "..", "..", "scripts", "agent-mcp.mjs" }) catch return 1;
+        script_owned = cand;
+        if (std.Io.Dir.cwd().statFile(init.io, cand, .{})) |_| break :blk cand else |_| {}
+        const cwd_cand = std.fs.path.join(alloc, &.{ "scripts", "agent-mcp.mjs" }) catch return 1;
+        alloc.free(cand);
+        script_owned = cwd_cand;
+        if (std.Io.Dir.cwd().statFile(init.io, cwd_cand, .{})) |_| break :blk cwd_cand else |_| {
+            print("zilt mcp agent: 找不到 scripts/agent-mcp.mjs（可用 ZILT_AGENT_SCRIPT 指定）\n", .{});
+            return 2;
+        }
+    };
+
+    var argv: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer argv.deinit(alloc);
+    try argv.append(alloc, "node");
+    try argv.append(alloc, script);
+    for (rest) |a| try argv.append(alloc, a);
+    var child = std.process.spawn(init.io, .{
+        .argv = argv.items,
+        .stdin = .inherit,
+        .stdout = .inherit,
+        .stderr = .inherit,
+    }) catch |e| {
+        print("zilt mcp agent: 启动 Node 失败: {s}\n", .{@errorName(e)});
         return 1;
     };
     const term = child.wait(init.io) catch return 1;

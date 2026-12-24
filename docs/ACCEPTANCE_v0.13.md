@@ -63,4 +63,27 @@
   - `zig-out/bin/zilt.exe plugin check plugins/official/<name>` 6/6 全过；`node packages/plugin-sdk-ts/bin/zilt-plugin-test.mjs` 对 7 个有 imports 的插件（`archive` 2、`backup` 1、`cron` 3、`crypto` 3、`diff` 2、`markdown` 3、`upload` 3）全部通过；顺带修正原 `backup` fixture 精确错误串。
   - `scripts/test-official-plugins.mjs` 扩展为动态发现全部 10 个官方插件：4 个原有插件回归全过 + 6 个新插件 mock-host 全命令端到端（含 ZIP 二进制魔数/中央目录/CRC32 `d0e0396a` / `8f910463`、分块上传偏移与内容重组、SHA-256/HMAC 标准向量、cron UTC 确定性、Markdown XSS 拦截、LCS 统一 diff）+ 10 插件源码守卫全部通过 → `official plugins: all passed`。
 - [x] 源码守卫禁直连 `fetch` / `node:fs` / `node:http(s)` / `node:child_process`；`zig build gen-plugin-api` 重建 `docs/PLUGIN_API.md` §9 官方插件索引（10 行），`zig build check-plugin-api` 一致通过。
-- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：预期 Windows / Linux GTK4 的 `Official plugin catalog & index check (v0.13.1)` 与既有 `Plugin v2 checks` 全绿；当前未回填前不虚勾。
+- [x] 远端 CI 首轮取证与 Windows CRLF 根因修复（复跑 run ID 待回填）
+  - 提交 `f3b41c7` 首轮 CI `51590310455`：Linux GTK4 的 `Official plugin catalog & index check (v0.13.1)` **success**，Windows 失败且暴露系统性根因：Windows runner 在 `.gitattributes` 未统一行尾时按全局 `core.autocrlf=true` 将文本检出为 CRLF，导致 `gen-official-index.mjs --check` 与 `zig build check-plugin-api` 的逐字节比对均报漂移；且 Windows 默认 PowerShell 多命令步骤不因首条失败中止，`check-plugin-api` 漂移被静默吞掉。
+  - 修复：`.gitattributes` 增设 `* text=auto eol=lf`（二进制显式标注），Windows CI `Docs & governance checks` 与 `Plugin v2 checks` 逐步显式 `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`，`gen-official-index.mjs --check` 对比前归一 CRLF→LF（生成物保持 LF）。修复随 0.13.2 / 0.13.3 同批推送复验。
+- [ ] 远端 CI 复跑取证（推送修复后回填 run ID 与结论）：预期 Windows / Linux GTK4 全部 v0.13.1 / v0.13.2 / v0.13.3 步骤与 `check-plugin-api` 全绿；当前未回填前不虚勾。
+
+## 0.13.2 Agent 驱动 I：项目生命周期工具面
+
+**功能**
+- [x] 冻结兼容：`zilt mcp agent` 挂在既有顶层 `mcp`（`frozen_cli_commands` 仍为 14，`commands.metadata` 在 CI 断言中同源核对）；`src/tools/cli.zig` 透传 Node MCP stdio 服务端 `scripts/agent-mcp.mjs`，支持 `ZILT_AGENT_SCRIPT` 覆盖。
+- [x] 10 个生命周期工具 + 统一 `{ok,tool,data,error}` schema + 工程根边界（`ZILT_AGENT_ROOT`，禁绝对路径/盘符/UNC/反斜杠/NUL/`..`）+ 工具级 ACL（`ZILT_AGENT_TOOLS`，默认仅 4 个只读）+ JSONL 审计（`<root>/.zilt-agent/audit.jsonl`）。
+
+**验证**
+- [x] `scripts/test-agent-mcp.mjs`：核心单测 30+ 断言（ACL/越界路径/schema/审计/initialize）+ MCP stdio 端到端（建项目、模板占位符替换、页面与组件脚手架、`zig build --help`、`zilt doctor --json`、`shot` dry_run、5 类越界/覆盖拒绝、默认只读 ACL 拒绝与 `zilt mcp agent` CLI 透传）→ `agent-mcp: all passed`。
+- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：Windows / Linux GTK4 的 `Agent MCP lifecycle E2E (v0.13.2)` 步骤绿；当前不虚勾。
+
+## 0.13.3 Agent 驱动 II：虚拟输入与闭环验证
+
+**功能**
+- [x] 10 个 `input.*` 工具：自实现最小 RFC6455 WebSocket 客户端（`scripts/agent-input.mjs`，零外部依赖）→ Windows CDP `Input.dispatchMouseEvent` / `Input.insertText` / `Input.dispatchKeyEvent` / `Runtime.evaluate` / `Page.captureScreenshot`；`input.sequence` 联动截图与断言形成「操作 → 截图 → 断言」闭环。
+- [x] 默认关闭开关 `ZILT_AGENT_VIRTUAL_INPUT=1` 且 `ZILT_AGENT_TOOLS` 显式授权（`*` 不绕过）；非 Windows 返回 `NotImplemented`；每次调用写入同一 JSONL 审计。
+
+**验证**
+- [x] `scripts/test-agent-input.mjs`：本地 mock CDP WebSocket 服务端 + 闭环 E2E（真实帧收发、点击/输入/拖拽/按键/滚动/等待/断言、PNG 截图落盘与魔数、审计成功与 `AssertionFailed`、开关与平台门控）→ `agent-input: all passed`。
+- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：Windows / Linux GTK4 的 `Agent MCP virtual input E2E (v0.13.3)` 步骤绿；当前不虚勾。

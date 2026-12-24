@@ -59,14 +59,20 @@ jobs:
       - name: Docs & governance checks
         run: |
           zig build check-docs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig build check-governance
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # v0.8.4：插件 v2 文档漂移 / 官方插件 mock-host / 跨平台插件 E2E
+      # Windows 默认 PowerShell 不因单条命令失败中止，显式检查 $LASTEXITCODE 防漂移静默通过。
       - name: Plugin v2 checks (API docs / official plugins / E2E)
         run: |
           zig build check-plugin-api
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/test-official-plugins.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/plugin-v2-e2e.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # v0.13.0：多源 registry（优先级/去重/回退）、keyring 多公钥/多签轮换验签、semver 约束、
       # publish 自动签名与 sequence、--prev 防回滚、lock 来源摘要与篡改负向拒绝（离线、本地 git）
@@ -76,6 +82,13 @@ jobs:
       # v0.13.1：官方插件索引 / 权限清单 / README 确定性校验
       - name: Official plugin catalog & index check (v0.13.1)
         run: node scripts/gen-official-index.mjs --check
+
+      # v0.13.2 / v0.13.3：开发侧 Agent 生命周期 MCP 与虚拟输入闭环
+      - name: Agent MCP lifecycle E2E (v0.13.2)
+        run: node scripts/test-agent-mcp.mjs
+
+      - name: Agent MCP virtual input E2E (v0.13.3)
+        run: node scripts/test-agent-input.mjs
 
       # v0.6.2：runtime 是 ipc.zig 里的巨型字符串，语法错只在页面启动时暴露。
       # 用 Node 按同一拼接规则还原并只做语法编译（不执行、不需要 DOM）。
@@ -486,6 +499,13 @@ jobs:
       # v0.13.1：官方插件索引 / 权限清单 / README 确定性校验
       - name: Official plugin catalog & index check (v0.13.1)
         run: node scripts/gen-official-index.mjs --check
+
+      # v0.13.2 / v0.13.3：开发侧 Agent 生命周期 MCP 与虚拟输入闭环
+      - name: Agent MCP lifecycle E2E (v0.13.2)
+        run: node scripts/test-agent-mcp.mjs
+
+      - name: Agent MCP virtual input E2E (v0.13.3)
+        run: node scripts/test-agent-input.mjs
 
       # 单测在 CI 上静默崩溃（无 FAIL 摘要）时，直跑测试二进制拿真实栈
       - name: Test crash triage

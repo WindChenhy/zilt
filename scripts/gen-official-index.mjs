@@ -144,10 +144,11 @@ const outputs = [
   ...entries.map((e) => [join(official, e.name, 'README.md'), renderPluginReadme(e)]),
 ];
 
+const lf = (s) => s.replace(/\r\n/g, '\n');
 let drift = 0;
 for (const [path, text] of outputs) {
   const current = existsSync(path) ? readFileSync(path, 'utf8') : null;
-  if (current === text) continue;
+  if (current !== null && lf(current) === lf(text)) continue;
   if (checkOnly) {
     console.error(`[drift] ${path}`);
     drift += 1;
