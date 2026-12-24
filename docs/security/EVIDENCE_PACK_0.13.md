@@ -75,7 +75,7 @@
 | 热重载状态 | `node scripts/test-dev-state.mjs` | Windows / Linux GTK4 |
 | 预审证据 | `node scripts/check-security-evidence.mjs` | Windows / Linux GTK4 |
 
-远端 CI run ID 与结论按各版本验收清单回填（见 `docs/ACCEPTANCE_v0.13.md`）；0.13.0 已收口 `51351149813`（CI）/ `51351150073`（iOS）/ `51351149868`（macOS）全 success。
+远端 CI 证据：最终 HEAD `e0038b1` 的主 CI `51598925897` **success**（Windows / Linux GTK4 的 0.13.0–0.13.5 全部步骤 + `Unit tests` + `check-plugin-api` 绿）；0.13.4 代码 HEAD `fa9e628` 的 iOS `51598316832`、Android `51598316796`、macOS `51598316792` 与主 CI `51598316798` 均 **success**；0.13.2/0.13.3 HEAD `05f1579` 的 CI `51595623371` 与 macOS `51595623484`（attempt 3，队列重试后）均 **success**；0.13.0 HEAD `0bd2091` 的 CI `51351149813` / iOS `51351150073` / macOS `51351149868` 全 success。详见 `docs/ACCEPTANCE_v0.13.md`。
 
 ## 6. 对外开放状态
 

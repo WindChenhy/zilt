@@ -66,7 +66,9 @@
 - [x] 远端 CI 首轮取证与 Windows CRLF 根因修复（复跑 run ID 待回填）
   - 提交 `f3b41c7` 首轮 CI `51590310455`：Linux GTK4 的 `Official plugin catalog & index check (v0.13.1)` **success**，Windows 失败且暴露系统性根因：Windows runner 在 `.gitattributes` 未统一行尾时按全局 `core.autocrlf=true` 将文本检出为 CRLF，导致 `gen-official-index.mjs --check` 与 `zig build check-plugin-api` 的逐字节比对均报漂移；且 Windows 默认 PowerShell 多命令步骤不因首条失败中止，`check-plugin-api` 漂移被静默吞掉。
   - 修复：`.gitattributes` 增设 `* text=auto eol=lf`（二进制显式标注），Windows CI `Docs & governance checks` 与 `Plugin v2 checks` 逐步显式 `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`，`gen-official-index.mjs --check` 对比前归一 CRLF→LF（生成物保持 LF）。修复随 0.13.2 / 0.13.3 同批推送复验。
-- [ ] 远端 CI 复跑取证（推送修复后回填 run ID 与结论）：预期 Windows / Linux GTK4 全部 v0.13.1 / v0.13.2 / v0.13.3 步骤与 `check-plugin-api` 全绿；当前未回填前不虚勾。
+- [x] 远端 CI 复跑取证（修复后全绿）
+  - 提交 `05f1579` CI `51595623371`：**completed/success**（attempt 1），Windows 与 Linux GTK4 的 `Official plugin catalog & index check (v0.13.1)`、`check-plugin-api` 与 `Plugin v2 checks` 全部 success —— `.gitattributes` LF 统一与 PowerShell 逐步退出码检查生效。
+  - 提交 `e0038b1`（最终 HEAD）CI `51598925897`：**completed/success**（attempt 1），Windows 与 Linux GTK4 全部 v0.13.0–v0.13.5 新增步骤均 success。
 
 ## 0.13.2 Agent 驱动 I：项目生命周期工具面
 
@@ -76,7 +78,7 @@
 
 **验证**
 - [x] `scripts/test-agent-mcp.mjs`：核心单测 30+ 断言（ACL/越界路径/schema/审计/initialize）+ MCP stdio 端到端（建项目、模板占位符替换、页面与组件脚手架、`zig build --help`、`zilt doctor --json`、`shot` dry_run、5 类越界/覆盖拒绝、默认只读 ACL 拒绝与 `zilt mcp agent` CLI 透传）→ `agent-mcp: all passed`。
-- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：Windows / Linux GTK4 的 `Agent MCP lifecycle E2E (v0.13.2)` 步骤绿；当前不虚勾。
+- [x] 远端 CI 取证：CI `51595623371`（`05f1579`）与最终 HEAD CI `51598925897`（`e0038b1`）中 Windows / Linux GTK4 的 `Agent MCP lifecycle E2E (v0.13.2)` 均 **success**。
 
 ## 0.13.3 Agent 驱动 II：虚拟输入与闭环验证
 
@@ -86,7 +88,7 @@
 
 **验证**
 - [x] `scripts/test-agent-input.mjs`：本地 mock CDP WebSocket 服务端 + 闭环 E2E（真实帧收发、点击/输入/拖拽/按键/滚动/等待/断言、PNG 截图落盘与魔数、审计成功与 `AssertionFailed`、开关与平台门控）→ `agent-input: all passed`。
-- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：Windows / Linux GTK4 的 `Agent MCP virtual input E2E (v0.13.3)` 步骤绿；当前不虚勾。
+- [x] 远端 CI 取证：CI `51595623371`（`05f1579`）与最终 HEAD CI `51598925897`（`e0038b1`）中 Windows / Linux GTK4 的 `Agent MCP virtual input E2E (v0.13.3)` 均 **success**。
 
 ## 0.13.4 体验收口
 
@@ -97,7 +99,7 @@
 **验证**
 - [x] `zig test src/tools/dev_state.zig` 4/4 通过；`zig build test` 656/659 通过 / 2 skip / 仅 1 个既有 AppContainer D: ACL 失败（无新增失败）；`zig build check-docs` / `check-governance` / `check-plugin-api` 全绿。
 - [x] `node scripts/test-dev-state.mjs` DOM 桩 E2E 全过（生产惰性、dev 保存→重建恢复 tab/滚动/草稿/焦点/光标、超大草稿拒绝收录、未知版本拒绝），已接入 Windows / Linux GTK4 CI。
-- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：Windows / Linux GTK4 的 `Dev hot-reload state E2E (v0.13.4)` 与 `zig build test` 全绿；当前不虚勾。
+- [x] 远端 CI 取证：CI `51598316798`（`fa9e628`）与最终 HEAD CI `51598925897`（`e0038b1`）中 Windows / Linux GTK4 的 `Dev hot-reload state E2E (v0.13.4)`、`Unit tests` 与 `check-docs`/`check-governance` 均 **success**；同批 iOS `51598316832`、Android `51598316796`、macOS `51598316792` 均 **success**（attempt 1）。
 
 ## 0.13.5 外审准备（R-7 前置）
 
@@ -109,7 +111,7 @@
 **验证**
 - [x] `node scripts/check-security-evidence.mjs --json`：`ok:true`（10 官方插件、6 Zig 独立包、冻结 46/14/6/10/3、源码守卫、R-7 诚实标注全过），已接入 Windows / Linux GTK4 CI。
 - [x] `node scripts/test-agent-mcp.mjs` 新增嵌套 `input.sequence` 拒绝断言后仍 `all passed`。
-- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：`Pre-audit security evidence check (v0.13.5)` 全绿；当前不虚勾。
+- [x] 远端 CI 取证：最终 HEAD CI `51598925897`（`e0038b1`）中 Windows / Linux GTK4 的 `Pre-audit security evidence check (v0.13.5)` 均 **success**。
 
 ## 0.13.6 独立外部安全审计（R-7 弹性项）
 
