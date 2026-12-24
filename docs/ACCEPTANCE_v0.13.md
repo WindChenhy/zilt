@@ -111,7 +111,7 @@
 **验证**
 - [x] `node scripts/check-security-evidence.mjs --json`：`ok:true`（10 官方插件、6 Zig 独立包、冻结 46/14/6/10/3、源码守卫、R-7 诚实标注全过），已接入 Windows / Linux GTK4 CI。
 - [x] `node scripts/test-agent-mcp.mjs` 新增嵌套 `input.sequence` 拒绝断言后仍 `all passed`。
-- [x] 远端 CI 取证：最终 HEAD CI `51598925897`（`e0038b1`）中 Windows / Linux GTK4 的 `Pre-audit security evidence check (v0.13.5)` 均 **success**。
+- [x] 远端 CI 取证：CI `51598925897`（`e0038b1`）与最终 HEAD CI `51606239089`（`260588c`）中 Windows / Linux GTK4 的 `Pre-audit security evidence check (v0.13.5)` 均 **success**；最终 HEAD macOS `51606239185` 亦 **success**（attempt 1）。
 
 ## 0.13.6 独立外部安全审计（R-7 弹性项）
 
