@@ -633,6 +633,12 @@ zilt plugin registry sign <file> [--key seed[,seed2]] [--out sig-file]
 - `plugins.lock.json` 新增可选字段（非空才写，旧 lock 渲染逐字节不变）：`version`（安装版本号）、`registry`（来源索引位置）、`registry_sha256`（安装时索引原始字节 sha256 hex）、`registry_key`（验签命中公钥指纹 hex，未验签为空）、`constraint`（安装的版本约束）。`plugin verify` 保持离线，并比对 `version` 与 manifest 一致（不一致报 `version_mismatch`）。
 - 树哈希跨平台一致性修复：clone 与所有二次 `git checkout` 均显式 `-c core.autocrlf=false`（修复非 HEAD rev 在 `autocrlf=true` 机器上二次 checkout 转 CRLF 导致 checksum 漂移）。
 
+**官方插件精选集（v0.13.1）**
+
+- `plugins/official/` 共 10 个官方插件：原有 `github` / `llm` / `rss` / `backup` + 新增 `markdown`（安全 HTML 渲染与 lint）、`crypto`（SHA-256 / HMAC / 编解码）、`cron`（5 字段解析与 UTC 下次运行）、`archive`（经 `zilt/fs` 的 store-only ZIP + CRC32）、`diff`（LCS 统一 diff 与 JSON 结构差异）、`upload`（经 `zilt/fs` + `zilt/http` 的 HTTPS 分块上传）。
+- 每个插件均为最小权限（纯计算插件零权限；涉及文件/网络者显式声明 `appData/**` 与 `https://**`），只用 manifest v2 与 1.0 冻结的反向 RPC（`zilt/fs` / `zilt/http` / `zilt/settings`），源码守卫禁直连 `fetch` / `node:fs` / `node:http(s)` / `node:child_process`。
+- `scripts/gen-official-index.mjs` 统一生成 `plugins/official/INDEX.json`、权限清单目录 `plugins/official/README.md` 与 10 份插件 README；`--check` 与 `node scripts/test-official-plugins.mjs` 进入 CI 确定性门禁。每插件附 `zilt-plugin.test.json` 负向/契约用例与 mock-host 端到端测试。
+
 ### 4.9 沙箱与运行时权限
 
 **沙箱三档**（`Config.plugin_sandbox`，默认 `auto`）：

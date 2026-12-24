@@ -200,10 +200,16 @@ checksum = `lock_mod.treeHashPath`；`repo` 依次取既有 registry 条目、`g
 
 | 插件 | 版本 | 说明 | 命令 | 权限 |
 |---|---|---|---|---|
+| `archive` | 1.0.0 | store-only ZIP 打包与检视官方插件（全部文件访问经 zilt/fs，CRC32 校验） | createZip, inspectZip | fs: appData/**; http: - |
 | `backup` | 1.0.0 | appData 文件 JSON 归档官方参考插件（全部文件访问经 zilt/fs） | createBackup, listBackups | fs: appData/**; http: - |
+| `cron` | 1.0.0 | 5 字段 cron 解析与下次运行时间计算官方插件（零权限、UTC 确定性） | parseExpression, nextRuns | fs: -; http: - |
+| `crypto` | 1.0.0 | SHA-256 / HMAC / 编解码官方插件（零权限，仅使用 Node 标准 crypto） | sha256, hmac, randomBytes, encode | fs: -; http: - |
+| `diff` | 1.0.0 | 文本统一 diff 与 JSON 结构差异官方插件（零权限、LCS 有界计算） | diffLines, diffJson | fs: -; http: - |
 | `github` | 1.0.0 | GitHub REST 官方参考插件（全部网络经 zilt/http） | searchRepositories, getRepository, listIssues | fs: -; http: https://api.github.com/** |
 | `llm` | 1.0.0 | OpenAI 兼容 Chat Completions 官方参考插件（密钥仅从 ZILT_LLM_API_KEY 读取） | chat | fs: -; http: https://api.openai.com/** |
+| `markdown` | 1.0.0 | Markdown 渲染 / 去标记 / 静态检查官方插件（零权限、HTML 转义 + 安全链接白名单） | renderMarkdown, stripMarkdown, lintMarkdown | fs: -; http: - |
 | `rss` | 1.0.0 | RSS 2.0 / Atom 拉取官方参考插件（依赖零外部库，网络经 zilt/http） | fetchFeed | fs: -; http: https://** |
+| `upload` | 1.0.0 | 分块 HTTPS 上传编排官方插件（文件经 zilt/fs、网络经 zilt/http） | planUpload, uploadFile, status | fs: appData/**; http: https://** |
 
 
 ## 10. v1.0 API 冻结（已批准，v0.11.6）

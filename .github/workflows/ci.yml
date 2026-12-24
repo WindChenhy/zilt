@@ -73,6 +73,10 @@ jobs:
       - name: Multi-source registry & publish chain E2E (v0.13.0)
         run: node scripts/plugin-registry-e2e.mjs
 
+      # v0.13.1：官方插件索引 / 权限清单 / README 确定性校验
+      - name: Official plugin catalog & index check (v0.13.1)
+        run: node scripts/gen-official-index.mjs --check
+
       # v0.6.2：runtime 是 ipc.zig 里的巨型字符串，语法错只在页面启动时暴露。
       # 用 Node 按同一拼接规则还原并只做语法编译（不执行、不需要 DOM）。
       # test-wml.mjs 把 WML 段抽出来跑最小 DOM 桩，覆盖启用/载荷/confirm/停用。
@@ -478,6 +482,10 @@ jobs:
 
       - name: Multi-source registry & publish chain E2E (v0.13.0)
         run: node scripts/plugin-registry-e2e.mjs
+
+      # v0.13.1：官方插件索引 / 权限清单 / README 确定性校验
+      - name: Official plugin catalog & index check (v0.13.1)
+        run: node scripts/gen-official-index.mjs --check
 
       # 单测在 CI 上静默崩溃（无 FAIL 摘要）时，直跑测试二进制拿真实栈
       - name: Test crash triage

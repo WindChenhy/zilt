@@ -1,0 +1,90 @@
+{
+  "name": "markdown",
+  "version": "1.0.0",
+  "description": "Markdown 渲染 / 去标记 / 静态检查官方插件（零权限、HTML 转义 + 安全链接白名单）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/markdown.mjs",
+    "linux": "bin/markdown.mjs",
+    "macos": "bin/markdown.mjs"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "renderMarkdown",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "maxLength": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "html": {
+              "type": "string"
+            },
+            "headings": {
+              "type": "array"
+            },
+            "links": {
+              "type": "array"
+            }
+          }
+        }
+      },
+      {
+        "name": "stripMarkdown",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "lintMarkdown",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [],
+    "http": []
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "calls": [
+    {
+      "name": "planUpload",
+      "arguments": {
+        "path": "data/report.bin",
+        "totalBytes": 100,
+        "chunkSize": 64
+      },
+      "expect": {
+        "text": "{\"path\":\"data/report.bin\",\"chunkSize\":64,\"totalBytes\":100,\"chunks\":2,\"offsets\":[0,64]}"
+      }
+    },
+    {
+      "name": "uploadFile",
+      "arguments": {
+        "url": "http://insecure.test/upload",
+        "path": "data/report.bin"
+      },
+      "expectError": "https url is required"
+    },
+    {
+      "name": "uploadFile",
+      "arguments": {
+        "url": "https://upload.test/",
+        "path": "../secret.txt"
+      },
+      "expectError": "invalid path: ../secret.txt"
+    }
+  ]
+}

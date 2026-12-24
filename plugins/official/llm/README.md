@@ -1,19 +1,21 @@
 # llm（Zilt 官方插件）
 
-OpenAI 兼容 Chat Completions 参考插件。网络访问仅经反向 `zilt/http`
-（manifest 仅声明 `https://api.openai.com/**`）。
+> 由 `node scripts/gen-official-index.mjs` 生成；分类：外部服务；版本：1.0.0。
+
+OpenAI 兼容 Chat Completions 官方参考插件（密钥仅从 ZILT_LLM_API_KEY 读取）
+
+## 权限清单（最小权限）
+
+- `permissions.fs`：无
+- `permissions.http`：`https://api.openai.com/**`
+- 所有文件 / 网络访问均经宿主反向 RPC（`zilt/fs` / `zilt/http`）；不直连 `fetch` / `node:fs` / `node:http(s)` / `node:child_process`。
 
 ## 命令
 
-- `chat({ messages, model?, temperature?, maxTokens? })` → `{ model, text, usage? }`
+- `chat`：调用 OpenAI 兼容 Chat Completions
 
-`messages` 为 `{ role: system|user|assistant, content: string }[]`。
+## 测试
 
-## 环境变量
-
-- `ZILT_LLM_API_KEY`（必填）：只从环境读取，**绝不**写入设置文件、日志或返回结果。
-- `ZILT_LLM_MODEL`（可选，默认 `gpt-4o-mini`）。
-- `ZILT_LLM_BASE_URL`（可选，默认 `https://api.openai.com/v1`）。自定义地址需同步修改
-  manifest 的 http 权限。
-
-设置文件不是 secret store；密钥类数据一律走环境变量。
+- `zilt plugin check plugins/official/llm`：manifest v2 与入口校验
+- `zilt plugin test plugins/official/llm`：读取 `zilt-plugin.test.json` 负向 / 契约用例
+- `node scripts/test-official-plugins.mjs`：mock-host 全命令端到端与源码守卫

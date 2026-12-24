@@ -1,0 +1,31 @@
+{
+  "calls": [
+    {
+      "name": "renderMarkdown",
+      "arguments": {
+        "text": "# Hi\n\n[a](javascript:alert(1))"
+      },
+      "expect": {
+        "text": "{\"html\":\"<h1>Hi</h1>\\n<p>a</p>\",\"headings\":[{\"level\":1,\"text\":\"Hi\"}],\"links\":[{\"label\":\"a\",\"url\":null,\"blocked\":true}]}"
+      }
+    },
+    {
+      "name": "stripMarkdown",
+      "arguments": {
+        "text": "**bold** and `code`"
+      },
+      "expect": {
+        "text": "{\"text\":\"bold and code\"}"
+      }
+    },
+    {
+      "name": "lintMarkdown",
+      "arguments": {
+        "text": "```js\nunclosed"
+      },
+      "expect": {
+        "text": "{\"ok\":false,\"issues\":[{\"line\":2,\"code\":\"unclosed-fence\",\"message\":\"unclosed code fence\"}]}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,164 @@
+{
+  "schema": 1,
+  "generated_by": "scripts/gen-official-index.mjs",
+  "count": 10,
+  "plugins": [
+    {
+      "name": "archive",
+      "version": "1.0.0",
+      "description": "store-only ZIP 打包与检视官方插件（全部文件访问经 zilt/fs，CRC32 校验）",
+      "category": "文件与归档",
+      "commands": [
+        "createZip",
+        "inspectZip"
+      ],
+      "permissions": {
+        "fs": [
+          "appData/**"
+        ],
+        "http": []
+      }
+    },
+    {
+      "name": "backup",
+      "version": "1.0.0",
+      "description": "appData 文件 JSON 归档官方参考插件（全部文件访问经 zilt/fs）",
+      "category": "文件与归档",
+      "commands": [
+        "createBackup",
+        "listBackups"
+      ],
+      "permissions": {
+        "fs": [
+          "appData/**"
+        ],
+        "http": []
+      }
+    },
+    {
+      "name": "cron",
+      "version": "1.0.0",
+      "description": "5 字段 cron 解析与下次运行时间计算官方插件（零权限、UTC 确定性）",
+      "category": "文本与数据",
+      "commands": [
+        "parseExpression",
+        "nextRuns"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      }
+    },
+    {
+      "name": "crypto",
+      "version": "1.0.0",
+      "description": "SHA-256 / HMAC / 编解码官方插件（零权限，仅使用 Node 标准 crypto）",
+      "category": "文本与数据",
+      "commands": [
+        "sha256",
+        "hmac",
+        "randomBytes",
+        "encode"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      }
+    },
+    {
+      "name": "diff",
+      "version": "1.0.0",
+      "description": "文本统一 diff 与 JSON 结构差异官方插件（零权限、LCS 有界计算）",
+      "category": "文本与数据",
+      "commands": [
+        "diffLines",
+        "diffJson"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      }
+    },
+    {
+      "name": "github",
+      "version": "1.0.0",
+      "description": "GitHub REST 官方参考插件（全部网络经 zilt/http）",
+      "category": "外部服务",
+      "commands": [
+        "searchRepositories",
+        "getRepository",
+        "listIssues"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": [
+          "https://api.github.com/**"
+        ]
+      }
+    },
+    {
+      "name": "llm",
+      "version": "1.0.0",
+      "description": "OpenAI 兼容 Chat Completions 官方参考插件（密钥仅从 ZILT_LLM_API_KEY 读取）",
+      "category": "外部服务",
+      "commands": [
+        "chat"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": [
+          "https://api.openai.com/**"
+        ]
+      }
+    },
+    {
+      "name": "markdown",
+      "version": "1.0.0",
+      "description": "Markdown 渲染 / 去标记 / 静态检查官方插件（零权限、HTML 转义 + 安全链接白名单）",
+      "category": "文本与数据",
+      "commands": [
+        "renderMarkdown",
+        "stripMarkdown",
+        "lintMarkdown"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      }
+    },
+    {
+      "name": "rss",
+      "version": "1.0.0",
+      "description": "RSS 2.0 / Atom 拉取官方参考插件（依赖零外部库，网络经 zilt/http）",
+      "category": "外部服务",
+      "commands": [
+        "fetchFeed"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": [
+          "https://**"
+        ]
+      }
+    },
+    {
+      "name": "upload",
+      "version": "1.0.0",
+      "description": "分块 HTTPS 上传编排官方插件（文件经 zilt/fs、网络经 zilt/http）",
+      "category": "文件与归档",
+      "commands": [
+        "planUpload",
+        "uploadFile",
+        "status"
+      ],
+      "permissions": {
+        "fs": [
+          "appData/**"
+        ],
+        "http": [
+          "https://**"
+        ]
+      }
+    }
+  ]
+}

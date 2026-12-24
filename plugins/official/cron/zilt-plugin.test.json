@@ -1,0 +1,31 @@
+{
+  "calls": [
+    {
+      "name": "parseExpression",
+      "arguments": {
+        "expression": "*/15 9-17 * * MON-FRI"
+      },
+      "expect": {
+        "text": "{\"expression\":\"*/15 9-17 * * MON-FRI\",\"fields\":{\"minute\":[0,15,30,45],\"hour\":[9,10,11,12,13,14,15,16,17],\"dayOfMonth\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31],\"month\":[1,2,3,4,5,6,7,8,9,10,11,12],\"dayOfWeek\":[1,2,3,4,5]},\"domRestricted\":false,\"dowRestricted\":true,\"description\":\"minute=0,15,30,45 hour=9,10,11,12,13,14,15,16,17 dom=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 month=1,2,3,4,5,6,7,8,9,10,11,12 dow=1,2,3,4,5\"}"
+      }
+    },
+    {
+      "name": "nextRuns",
+      "arguments": {
+        "expression": "0 12 * * *",
+        "from": "2026-01-01T00:00:00Z",
+        "count": 2
+      },
+      "expect": {
+        "text": "{\"expression\":\"0 12 * * *\",\"count\":2,\"runs\":[\"2026-01-01T12:00:00.000Z\",\"2026-01-02T12:00:00.000Z\"]}"
+      }
+    },
+    {
+      "name": "parseExpression",
+      "arguments": {
+        "expression": "60 * * * *"
+      },
+      "expectError": "value out of range: 0..59"
+    }
+  ]
+}

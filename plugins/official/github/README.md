@@ -1,22 +1,23 @@
 # github（Zilt 官方插件）
 
-GitHub REST 参考插件。所有网络访问都经宿主反向 `zilt/http` 代理执行
-（manifest 仅声明 `https://api.github.com/**`），插件自身不使用 `fetch`/`node:http(s)`。
+> 由 `node scripts/gen-official-index.mjs` 生成；分类：外部服务；版本：1.0.0。
+
+GitHub REST 官方参考插件（全部网络经 zilt/http）
+
+## 权限清单（最小权限）
+
+- `permissions.fs`：无
+- `permissions.http`：`https://api.github.com/**`
+- 所有文件 / 网络访问均经宿主反向 RPC（`zilt/fs` / `zilt/http`）；不直连 `fetch` / `node:fs` / `node:http(s)` / `node:child_process`。
 
 ## 命令
 
-- `searchRepositories({ query, perPage? })` → `{ totalCount, items: [{ name, fullName, description, url, stars, forks, language, openIssues }] }`
-- `getRepository({ owner, repo })` → 规范化仓库字段
-- `listIssues({ owner, repo, state? })` → `{ items: [{ number, title, state, url, user, createdAt, updatedAt, comments }] }`
+- `searchRepositories`：搜索 GitHub 仓库
+- `getRepository`：获取仓库详情
+- `listIssues`：列出 issue
 
-## 鉴权
+## 测试
 
-可选环境变量 `GITHUB_TOKEN`：存在时以 `Authorization: Bearer ...` 发送。
-令牌不会写入设置文件、日志或返回结果。
-
-## 安装
-
-```text
-Config.plugins 增 .{ .path = "zig-out/plugins/official/github" }
-前端：zilt.invoke("github.getRepository", { owner: "zilt-io", repo: "zilt" })
-```
+- `zilt plugin check plugins/official/github`：manifest v2 与入口校验
+- `zilt plugin test plugins/official/github`：读取 `zilt-plugin.test.json` 负向 / 契约用例
+- `node scripts/test-official-plugins.mjs`：mock-host 全命令端到端与源码守卫

@@ -1,0 +1,123 @@
+{
+  "name": "crypto",
+  "version": "1.0.0",
+  "description": "SHA-256 / HMAC / 编解码官方插件（零权限，仅使用 Node 标准 crypto）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/crypto.mjs",
+    "linux": "bin/crypto.mjs",
+    "macos": "bin/crypto.mjs"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "sha256",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "hex": {
+              "type": "string"
+            },
+            "base64": {
+              "type": "string"
+            }
+          },
+          "required": []
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "hex": {
+              "type": "string"
+            },
+            "base64": {
+              "type": "string"
+            },
+            "bytes": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      {
+        "name": "hmac",
+        "input": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "alg": {
+              "type": "string",
+              "enum": [
+                "sha256",
+                "sha512"
+              ]
+            }
+          },
+          "required": [
+            "key",
+            "text"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "randomBytes",
+        "input": {
+          "type": "object",
+          "properties": {
+            "bytes": {
+              "type": "integer"
+            }
+          },
+          "required": []
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "encode",
+        "input": {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "data"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [],
+    "http": []
+  }
+}

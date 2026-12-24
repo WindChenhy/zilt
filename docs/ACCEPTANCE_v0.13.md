@@ -51,3 +51,16 @@
   - 主 CI run `51351149813`：最终 **completed/success**（第 2 attempt 仅重跑失败的 GTK3 legacy job 后收口）。Windows `Build / Test / Smoke (Windows)` 与 Linux GTK4 `Build / Test / Smoke (Linux GTK4)` 均 success，两者的 `Multi-source registry & publish chain E2E (v0.13.0)` 步骤均为 **success**（Windows ARM64 cross/native、Linux arm64 QEMU、Standalone packages E2E 等全部 success）。注：首跑 Linux GTK3 legacy 的 `Smoke` 在 98 项中 97 项通过、仅 `plugin` 因测试插件子进程被外部 SIGKILL（`demo.log` 连续 `killed signal=9` 4 次 → restart budget exhausted → `PluginDisabled`）失败；与本次改动无关（未改桌面插件宿主代码、GTK3 job 未运行本切片脚本），`gh run rerun --failed` 后该 job 一次通过。
   - iOS run `51351150073`：一次排到 `macos-15` runner 无重试，**completed/success**（16/16 步骤全过）。`Assert logs` 同时断言通过：`[ios] dialog api=true`、`[ios] dialog ok=true`、`[ios] dialog presented kind=ask`、`[ios] dialog auto kind=ask token=ok:Zilt-Ask`、`[ios] dialog done kind=confirm ok=true confirmed=false cancelled=true`（验证 0.12.2 修复）与 `[ios] nativeCtx ok=true legacyOk=true`、`[ios] sql ok=true`、`[ios] ws ok=true`（0.12.3 / 0.12.5 移动回归再确认）。
   - macOS run `51351149868`：**completed/success**。
+
+## 0.13.1 插件生态 II：官方插件精选集
+
+**功能**
+- [x] 官方插件增至 10 个（原 4 + 新 6：`markdown` / `crypto` / `cron` / `archive` / `diff` / `upload`），均为 manifest v2 + MCP stdio 入口 + 最小权限 + 宿主代理（纯计算 4 个零权限；`archive` `fs: appData/**`；`upload` `fs: appData/**` + `http: https://**`）；不新增/修改 1.0 冻结反向 RPC 面（动态 OS keyring / process-manager 需扩展冻结 RPC，明确不越界）。
+- [x] 统一权限清单 / 测试模板 / README 生成：`scripts/gen-official-index.mjs` 从 10 份 manifest 确定性生成 `plugins/official/INDEX.json`（schema 1，按名排序含 commands / permissions）、`plugins/official/README.md` 目录与每插件 README；`--check` 逐字节比对不写盘，已接入 CI（Windows + Linux GTK4 的 `Official plugin catalog & index check (v0.13.1)` 步骤）。
+
+**验证**
+- [x] 每个插件带 `zilt-plugin.test.json` 与 mock-host 测试
+  - `zig-out/bin/zilt.exe plugin check plugins/official/<name>` 6/6 全过；`node packages/plugin-sdk-ts/bin/zilt-plugin-test.mjs` 对 7 个有 imports 的插件（`archive` 2、`backup` 1、`cron` 3、`crypto` 3、`diff` 2、`markdown` 3、`upload` 3）全部通过；顺带修正原 `backup` fixture 精确错误串。
+  - `scripts/test-official-plugins.mjs` 扩展为动态发现全部 10 个官方插件：4 个原有插件回归全过 + 6 个新插件 mock-host 全命令端到端（含 ZIP 二进制魔数/中央目录/CRC32 `d0e0396a` / `8f910463`、分块上传偏移与内容重组、SHA-256/HMAC 标准向量、cron UTC 确定性、Markdown XSS 拦截、LCS 统一 diff）+ 10 插件源码守卫全部通过 → `official plugins: all passed`。
+- [x] 源码守卫禁直连 `fetch` / `node:fs` / `node:http(s)` / `node:child_process`；`zig build gen-plugin-api` 重建 `docs/PLUGIN_API.md` §9 官方插件索引（10 行），`zig build check-plugin-api` 一致通过。
+- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：预期 Windows / Linux GTK4 的 `Official plugin catalog & index check (v0.13.1)` 与既有 `Plugin v2 checks` 全绿；当前未回填前不虚勾。

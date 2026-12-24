@@ -1,0 +1,31 @@
+{
+  "calls": [
+    {
+      "name": "sha256",
+      "arguments": {
+        "text": "abc"
+      },
+      "expect": {
+        "text": "{\"hex\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\",\"base64\":\"ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=\",\"bytes\":3}"
+      }
+    },
+    {
+      "name": "hmac",
+      "arguments": {
+        "key": "key",
+        "text": "The quick brown fox jumps over the lazy dog"
+      },
+      "expect": {
+        "text": "{\"alg\":\"sha256\",\"hex\":\"f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8\",\"base64\":\"97yD9DBThCSxMpjmqm+xQ+9NWaFJRhdZl0edvC0aPNg=\",\"bytes\":43}"
+      }
+    },
+    {
+      "name": "encode",
+      "arguments": {
+        "data": "zz",
+        "from": "hex"
+      },
+      "expectError": "invalid hex input"
+    }
+  ]
+}

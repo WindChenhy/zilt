@@ -1,0 +1,66 @@
+{
+  "name": "diff",
+  "version": "1.0.0",
+  "description": "文本统一 diff 与 JSON 结构差异官方插件（零权限、LCS 有界计算）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/diff.mjs",
+    "linux": "bin/diff.mjs",
+    "macos": "bin/diff.mjs"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "diffLines",
+        "input": {
+          "type": "object",
+          "properties": {
+            "left": {
+              "type": "string"
+            },
+            "right": {
+              "type": "string"
+            },
+            "context": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "left",
+            "right"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "diffJson",
+        "input": {
+          "type": "object",
+          "properties": {
+            "left": {},
+            "right": {}
+          },
+          "required": [
+            "left",
+            "right"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [],
+    "http": []
+  }
+}

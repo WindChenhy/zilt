@@ -1,0 +1,65 @@
+{
+  "name": "cron",
+  "version": "1.0.0",
+  "description": "5 字段 cron 解析与下次运行时间计算官方插件（零权限、UTC 确定性）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/cron.mjs",
+    "linux": "bin/cron.mjs",
+    "macos": "bin/cron.mjs"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "parseExpression",
+        "input": {
+          "type": "object",
+          "properties": {
+            "expression": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "expression"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "nextRuns",
+        "input": {
+          "type": "object",
+          "properties": {
+            "expression": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "expression"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [],
+    "http": []
+  }
+}

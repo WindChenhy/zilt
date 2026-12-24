@@ -1,0 +1,23 @@
+{
+  "calls": [
+    {
+      "name": "createZip",
+      "arguments": {
+        "files": [
+          {
+            "path": "../escape",
+            "text": "x"
+          }
+        ]
+      },
+      "expectError": "invalid path: ../escape"
+    },
+    {
+      "name": "inspectZip",
+      "arguments": {
+        "path": "C:/secret.zip"
+      },
+      "expectError": "invalid path: C:/secret.zip"
+    }
+  ]
+}

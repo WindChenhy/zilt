@@ -1,0 +1,90 @@
+{
+  "name": "upload",
+  "version": "1.0.0",
+  "description": "分块 HTTPS 上传编排官方插件（文件经 zilt/fs、网络经 zilt/http）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/upload.mjs",
+    "linux": "bin/upload.mjs",
+    "macos": "bin/upload.mjs"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "planUpload",
+        "input": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "chunkSize": {
+              "type": "integer"
+            },
+            "totalBytes": {
+              "type": "integer"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "uploadFile",
+        "input": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "chunkSize": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "url",
+            "path"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "status",
+        "input": {
+          "type": "object",
+          "properties": {},
+          "required": []
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [
+      "appData/**"
+    ],
+    "http": [
+      "https://**"
+    ]
+  }
+}
