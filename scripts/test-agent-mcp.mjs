@@ -35,6 +35,8 @@ function unitTests() {
     '开启开关后 input.mouseClick 参数合法');
   check(validateCall('input.sequence', { steps: [{ tool: 'project.new' }] }, virtualAllow, true)?.error?.code === 'InvalidArgument',
     'input.sequence 仅允许 input.* 步骤');
+  check(validateCall('input.sequence', { steps: [{ tool: 'input.sequence', args: { steps: [] } }] }, virtualAllow, true)?.error?.code === 'InvalidArgument',
+    '预审整改：禁止嵌套 input.sequence 递归');
   check(JSON.stringify(parseAllow('shot, project.new, shot')) === JSON.stringify(['project.new', 'shot']),
     'ACL 逗号分隔与去重');
   let unknownRejected = false;

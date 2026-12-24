@@ -254,8 +254,8 @@ export function validateCall(tool, args, allow = DEFAULT_ALLOW, virtualEnabled =
         return errResult(tool, 'InvalidArgument', 'steps must be a non-empty array up to 64');
       }
       for (const s of a.steps) {
-        if (!s || typeof s.tool !== 'string' || !s.tool.startsWith('input.')) {
-          return errResult(tool, 'InvalidArgument', 'each step must specify an input.* tool');
+        if (!s || typeof s.tool !== 'string' || !s.tool.startsWith('input.') || s.tool === 'input.sequence') {
+          return errResult(tool, 'InvalidArgument', 'each step must specify a non-sequence input.* tool');
         }
       }
       if (a.shot_out !== undefined) {

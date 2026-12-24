@@ -98,3 +98,19 @@
 - [x] `zig test src/tools/dev_state.zig` 4/4 通过；`zig build test` 656/659 通过 / 2 skip / 仅 1 个既有 AppContainer D: ACL 失败（无新增失败）；`zig build check-docs` / `check-governance` / `check-plugin-api` 全绿。
 - [x] `node scripts/test-dev-state.mjs` DOM 桩 E2E 全过（生产惰性、dev 保存→重建恢复 tab/滚动/草稿/焦点/光标、超大草稿拒绝收录、未知版本拒绝），已接入 Windows / Linux GTK4 CI。
 - [ ] 远端 CI 取证（推送后回填 run ID 与结论）：Windows / Linux GTK4 的 `Dev hot-reload state E2E (v0.13.4)` 与 `zig build test` 全绿；当前不虚勾。
+
+## 0.13.5 外审准备（R-7 前置）
+
+**功能**
+- [x] 攻击面清单与威胁表：`docs/security/THREAT_MODEL_0.13.md`（B1–B8 信任边界、T-01–T-14 威胁与证据索引、R-7/V-1/R-8 残余风险）。
+- [x] 证据包：`docs/security/EVIDENCE_PACK_0.13.md`（审计范围、构建产物签名校验清单、能力/官方插件/Agent 权限矩阵、依赖与 SBOM 清单、预审门禁清单），如实声明未做第三方外审与未生成最终发行签名包。
+- [x] 内部预审整改：`PRE-0135-01` 禁止嵌套 `input.sequence` 递归（`agent-mcp-core.mjs` + `agent-input.mjs` 双层拒绝 + 断言）；`PRE-0135-02` Windows CRLF 行尾与静默吞错根因修复；`PRE-0135-03` 威胁表对齐 0.13.x 新面。
+
+**验证**
+- [x] `node scripts/check-security-evidence.mjs --json`：`ok:true`（10 官方插件、6 Zig 独立包、冻结 46/14/6/10/3、源码守卫、R-7 诚实标注全过），已接入 Windows / Linux GTK4 CI。
+- [x] `node scripts/test-agent-mcp.mjs` 新增嵌套 `input.sequence` 拒绝断言后仍 `all passed`。
+- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：`Pre-audit security evidence check (v0.13.5)` 全绿；当前不虚勾。
+
+## 0.13.6 独立外部安全审计（R-7 弹性项）
+
+- [ ] 第三方独立安全审计与报告归档：**未执行**。按 `ROADMAP.md` 明示为弹性项（预算/外部委托未批），不伪称已审；审计范围、威胁表与证据包已由 0.13.5 就绪，待预算批准后启动并归档 `docs/security/AUDIT-*.md`，高危项修复 + 回归作为 1.0 发布门禁。

@@ -261,6 +261,7 @@ export class VirtualInput {
       case 'input.sequence': {
         const results = [];
         for (const step of a.steps) {
+          if (step.tool === 'input.sequence') this.fail('InvalidArgument', 'nested input.sequence is forbidden');
           const v = this.session.validate(step.tool, step.args || {});
           if (v) throw Object.assign(new Error(v.error.message), { agentCode: v.error.code });
           results.push(await this.dispatch(step.tool, step.args || {}));
