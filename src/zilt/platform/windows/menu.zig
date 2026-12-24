@@ -246,6 +246,17 @@ fn fill(allocator: std.mem.Allocator, hmenu: win32.HMENU, items: []const Config.
 /// v0.1.18：`.ico`/`.bmp` → HBITMAP（16×16）。GetIconInfo 生成的位图归菜单持有，
 /// 调用方在菜单销毁时 DeleteObject；HICON 本身立即销毁（位图是副本）。
 pub fn loadMenuBitmap(allocator: std.mem.Allocator, path: []const u8) ?win32.HBITMAP {
+    // v0.13.4：`zilt:<name>` 模板图标 → Windows 系统原生图标（Tauri 2.13 native/template icon 对齐）。
+    const menu_icons = @import("../../menu_icons.zig");
+    if (menu_icons.fromPath(path)) |tpl| {
+        const native = menu_icons.native(tpl);
+        const stock = win32.LoadIconW(null, @ptrFromInt(native.win_resource_id)) orelse return null;
+        defer _ = win32.DestroyIcon(stock);
+        var sinfo: win32.ICONINFO = undefined;
+        if (win32.GetIconInfo(stock, &sinfo) == 0) return null;
+        if (sinfo.hbmMask) |m| _ = win32.DeleteObject(@ptrCast(m));
+        return sinfo.hbmColor;
+    }
     const path_w = std.unicode.utf8ToUtf16LeAllocZ(allocator, path) catch return null;
     defer allocator.free(path_w);
     const is_bmp = std.mem.endsWith(u8, path, ".bmp") or std.mem.endsWith(u8, path, ".BMP");

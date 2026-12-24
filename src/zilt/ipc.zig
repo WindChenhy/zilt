@@ -1917,6 +1917,8 @@ const runtime_js_head =
     \\      remove: (path) => builtin('__zilt.menu', { action: 'remove', path }),
     \\      set: (path, opts) => builtin('__zilt.menu', Object.assign({ action: 'set', path }, opts ?? {})),
     \\      popup: (x, y) => builtin('__zilt.menu', { action: 'popup', x: x ?? 0, y: y ?? 0 }),
+    \\      // v0.13.4：Tauri 2.13 show_menu 别名（与 popup 等价）
+    \\      show_menu: (x, y) => builtin('__zilt.menu', { action: 'show_menu', x: x ?? 0, y: y ?? 0 }),
     \\    },
     \\    tray: {
     \\      setTooltip: (tooltip) => builtin('__zilt.tray', { action: 'setTooltip', tooltip }),

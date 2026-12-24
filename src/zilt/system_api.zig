@@ -22,8 +22,10 @@ pub const MenuAdd = struct {
     enabled: bool = true,
     /// v0.1.18：预定义角色（undo/redo/cut/copy/paste/delete/select_all）
     role: ?[]const u8 = null,
-    /// v0.1.18：菜单项图标（.ico/.bmp 路径）
+    /// v0.1.18：菜单项图标（.ico/.bmp 路径或 v0.13.4 `zilt:<name>` 模板图标）
     icon: ?[]const u8 = null,
+    /// v0.13.4：模板图标标记（Tauri 2.13 native/template icon 对齐）
+    template_icon: bool = false,
 };
 
 pub const MenuSet = struct {
@@ -32,6 +34,10 @@ pub const MenuSet = struct {
     checked: ?bool = null,
     enabled: ?bool = null,
     accel: ?[]const u8 = null,
+    /// v0.13.4：运行时更新图标 / 角色 / 模板图标标记
+    icon: ?[]const u8 = null,
+    role: ?[]const u8 = null,
+    template_icon: ?bool = null,
 };
 
 pub const MenuOp = union(enum) {

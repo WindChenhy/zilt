@@ -761,6 +761,11 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 - 生命周期工具（10 个）：`project.templates`、`project.new`、`ui.add_page`、`ui.add_component`、`project.build`、`project.run`、`project.doctor`、`commands.metadata`（从 `governance.zig` 提取冻结清单）、`logs`、`shot`（Windows 实装，其他平台返回 `NotImplemented`）。
 - 虚拟输入工具（10 个，v0.13.3）：`input.connect` / `mouseMove` / `mouseClick` / `mouseDrag` / `keyboardType` / `keyboardKey` / `scroll` / `waitFor` / `assert` / `sequence`。**默认关闭**：必须同时设置 `ZILT_AGENT_VIRTUAL_INPUT=1` 且在 `ZILT_AGENT_TOOLS` 中显式授权（`*` 也不绕过开关）；真实输入仅 Windows 经 CDP `Input.*` / `Input.insertText` / `Runtime.evaluate` / `Page.captureScreenshot` 实装，其他平台返回 `NotImplemented`。`input.sequence` 形成「操作 → 截图 → 断言」闭环，截图落盘在根内 `.zilt-agent/shots/`；CDP 端口/地址由 `ZILT_AGENT_CDP_PORT`（默认 9223）/ `ZILT_AGENT_CDP_URL` 指定。
 
+### 4.13 体验收口：热重载状态与模板图标（v0.13.4）
+
+- **热重载状态保留**：`frontend/dev_state.js` 默认惰性，仅 `?zilt_dev=1`、`window.__ZILT_DEV_STATE__=true` 或已有快照激活；`zig build dev` 自动注入 `ZILT_DEV_STATE=1` 并将 `?zilt_dev=1` 附加到 `ZILT_DEV_URL`。重建后恢复激活 tab、滚动位置、焦点与光标、表单草稿；状态上限 64KB / 100 条 / 单值 4096，非法键拒收。纯逻辑契约见 `src/tools/dev_state.zig`，DOM 桩 E2E 见 `scripts/test-dev-state.mjs`。不改动 `window.zilt` 的 46 项冻结顶层成员。
+- **菜单 / 托盘原生与模板图标（Tauri 2.13 对齐）**：`zilt:<name>` 模板图标集共 8 个（`app` / `file` / `folder` / `info` / `warning` / `error` / `help` / `shield`），映射表见 `src/zilt/menu_icons.zig`（Windows `IDI_*`、macOS `NSImageName`、Linux GTK 图标名）。Windows `loadMenuBitmap` 实装系统原生加载；`menu.add`/`menu.set` 支持 `icon` / `template_icon` / `role`，`menu.list` 输出 `icon` / `template_icon`；新增 `menu.show_menu(x, y)` 别名（与 `popup` 等价）。macOS / Linux 仅编译对齐（真机验证暂缓）。
+
 ---
 
 ## 5. 桌面平台专项

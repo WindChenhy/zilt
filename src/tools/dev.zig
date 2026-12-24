@@ -328,13 +328,19 @@ pub fn main() !void {
     }
 
     // ---- 注入 dev 模式环境变量并启动应用 ----
+    // v0.13.4：热重载状态保留开关（前端 dev_state.js 在 ?zilt_dev=1 时恢复 tab/滚动/焦点/草稿）
+    setEnvUtf8("ZILT_DEV_STATE", "1");
     if (dev_url.len > 0 and !std.mem.eql(u8, dev_url, "-")) {
         if (std.mem.eql(u8, proxy_flag, "1")) {
             setEnvUtf8("ZILT_DEV_PROXY", dev_url);
             log("[dev] ZILT_DEV_PROXY={s}（反代模式：应用保持自身 origin）", .{dev_url});
         } else {
-            setEnvUtf8("ZILT_DEV_URL", dev_url);
-            log("[dev] ZILT_DEV_URL={s}", .{dev_url});
+            const dev_state_url = if (std.mem.indexOfScalar(u8, dev_url, '?') == null)
+                std.fmt.allocPrint(alloc, "{s}?zilt_dev=1", .{dev_url}) catch dev_url
+            else dev_url;
+            defer if (dev_state_url.ptr != dev_url.ptr) alloc.free(dev_state_url);
+            setEnvUtf8("ZILT_DEV_URL", dev_state_url);
+            log("[dev] ZILT_DEV_URL={s}（热重载状态保留已启用）", .{dev_state_url});
         }
     }
     log("[dev] launching app: {s}", .{exe_path});

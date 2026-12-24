@@ -4836,6 +4836,7 @@ fn Backend(comptime config: Config) type {
                         .enabled = spec.enabled,
                         .role = spec.role,
                         .icon = spec.icon,
+                        .template_icon = spec.template_icon,
                     });
                     self.rebuildTrayPopup();
                     log.print("[menu] added '{s}' under {s}", .{ spec.label, spec.parent orelse "<root>" });
@@ -4855,6 +4856,9 @@ fn Backend(comptime config: Config) type {
                     if (spec.checked) |checked| changed = model.setChecked(spec.path, checked) or changed;
                     if (spec.enabled) |enabled| changed = model.setEnabled(spec.path, enabled) or changed;
                     if (spec.accel) |a| changed = model.setAccel(spec.path, a) or changed;
+                    if (spec.icon != null or spec.template_icon != null or spec.role != null) {
+                        changed = model.setIcon(spec.path, spec.icon, spec.template_icon, spec.role) or changed;
+                    }
                     if (changed) self.rebuildTrayPopup();
                     log.print("[menu] set '{s}' (changed={})", .{ spec.path, changed });
                     return .{ .ok = changed };

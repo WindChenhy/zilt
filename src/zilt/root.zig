@@ -154,6 +154,7 @@ test {
     _ = @import("notification.zig");
     _ = @import("accel.zig");
     _ = @import("menu_model.zig");
+    _ = @import("menu_icons.zig");
     _ = @import("taskbar.zig");
     _ = @import("sysinfo.zig");
     _ = @import("power.zig");

@@ -33,7 +33,7 @@
 |---|---|---|---|---|---|
 | 窗口 / 多窗口 | 多窗口 + 子 webview + 形状 mask + per-window UA | 多窗口成熟；multiwebview 仍 unstable（`add_child` / `reparent`） | v3 重做应用/窗口生命周期，多窗口一等公民 | 持平（Zilt 在 mask / child 上更全，Tauri 在 mulitwebview 更深） | — |
 | `window.open` 策略 | v0.11.4：四态 `webview.new_window`（deny / external / new_window / hook；Windows + Linux）；hook 事件 `webview.new_window` → `webview.onNewWindow(handler)` → `newWindowDecision`（缺省/5s 超时 fail-closed deny；不持 deferral 以免 `window.open` 死锁）；子 webview per-webview UA/加速键/`reparent`/独立 CDP（Win；Linux 加速键仅记录、子 CDP NotSupported）；macOS/移动端未接（编译对齐） | `WindowConfig::on_new_window`、`browser_accelerator_keys` | 未对标 | **Windows/Linux 对齐；macOS/移动端未接（小幅落后）** | 0.11.4 |
-| 菜单 / 托盘 | 菜单 + 托盘 + 托盘挂窗 | 2.13 增 per-item handler、native/template icon、`show_menu` | 菜单 + 托盘 | 小幅落后（2.13 的原生图标集） | 0.13.4 |
+| 菜单 / 托盘 | 菜单 + 托盘 + 托盘挂窗；0.13.4 增 `zilt:<name>` 8 个原生/模板图标集、`menu.show_menu` 与运行时 `menu.set` 图标更新 | 2.13 增 per-item handler、native/template icon、`show_menu` | 菜单 + 托盘 | 已对齐（Windows 原生/模板图标实装；macOS/Linux 编译对齐，真机暂缓） | 0.13.4 |
 | WebView 面 | eval / devtools / downloads / screenshot / find-in-page 三端；**CDP 仅 Windows**；数据分区 / 子 webview 仅 Windows + Linux，macOS 与移动端无 profile 隔离 | 同类，CEF 可选（v3）；2.13 增 macOS/iOS/Windows profile 隔离与删除 | 同类 | **小幅落后（macOS / 移动端 profile 面）** | 暂缓（需真机验证） |
 | 资产服务 | 自定义 scheme / AssetLoader，无本地 HTTP | 自定义协议 + `tauri://localhost` | 同类 | 持平 | — |
 | IPC | 事件 + 流 + 二进制（WebView2 SharedBuffer；**macOS/Linux 无零拷贝通道，Linux 走 base64 分块**；移动端仅事件） | 事件 + channel（2.12 修过跨 webview 越权；raw IPC 全平台） | 事件 + bindings（`[]byte` base64） | **小幅落后（跨平台二进制 IPC）** | 暂缓（需 macOS/Linux 真机验证） |

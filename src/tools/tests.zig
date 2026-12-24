@@ -24,6 +24,8 @@ test {
     _ = @import("plugin_registry.zig");
     // v0.13.0：semver 版本约束范围解析
     _ = @import("plugin_semver.zig");
+    // v0.13.4：热重载状态保留 schema / 合并契约
+    _ = @import("dev_state.zig");
     // v0.7.8：插件 TS 绑定生成（schema → TS 子集映射 + 确定性）
     _ = @import("plugin_tsgen.zig");
     // v0.7.8：plugin dev/test（测试文件解析 + MCP 行匹配 + 结果提取）

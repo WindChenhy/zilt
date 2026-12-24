@@ -27,8 +27,10 @@ pub const Node = struct {
     default_item: bool = false,
     /// v0.1.18：预定义角色（undo/redo/cut/copy/paste/delete/select_all）
     role: ?[]const u8 = null,
-    /// v0.1.18：菜单项图标（.ico 路径）
+    /// v0.1.18：菜单项图标（.ico 路径或 v0.13.4 `zilt:<name>` 模板图标）
     icon: ?[]const u8 = null,
+    /// v0.13.4：模板图标标记（Tauri 2.13 native/template icon 对齐）
+    template_icon: bool = false,
     children: std.ArrayListUnmanaged(*Node) = .empty,
 
     pub fn isSeparator(self: Node) bool {
@@ -84,6 +86,7 @@ pub const Model = struct {
             .default_item = node.default_item,
             .role = if (node.role) |value| try self.arenaAlloc().dupe(u8, value) else null,
             .icon = if (node.icon) |value| try self.arenaAlloc().dupe(u8, value) else null,
+            .template_icon = node.template_icon,
         };
         for (node.children.items) |child| {
             const child_copy = try self.cloneNode(child);
@@ -184,6 +187,7 @@ pub const Model = struct {
             .checked = spec.checked,
             .role = if (spec.role) |r| try self.arenaAlloc().dupe(u8, r) else null,
             .icon = if (spec.icon) |i| try self.arenaAlloc().dupe(u8, i) else null,
+            .template_icon = spec.template_icon,
         };
         if (spec.children) |children| {
             try self.appendConfigItems(&node.children, children);
@@ -252,6 +256,15 @@ pub const Model = struct {
         return true;
     }
 
+    /// v0.13.4：运行时更新图标 / 模板图标标记 / 角色。
+    pub fn setIcon(self: *Model, path: []const u8, icon: ?[]const u8, template_icon: ?bool, role: ?[]const u8) bool {
+        const node = self.find(path) orelse return false;
+        if (icon) |i| node.icon = self.arenaAlloc().dupe(u8, i) catch return false;
+        if (template_icon) |t| node.template_icon = t;
+        if (role) |r| node.role = self.arenaAlloc().dupe(u8, r) catch return false;
+        return true;
+    }
+
     pub fn setAccel(self: *Model, path: []const u8, accel: ?[]const u8) bool {
         const node = self.find(path) orelse return false;
         node.accel = if (accel) |a| (self.arenaAlloc().dupe(u8, a) catch return false) else null;
@@ -308,8 +321,10 @@ pub const Model = struct {
             defer alloc.free(label);
             const accel_json = if (node.accel) |a| try std.json.Stringify.valueAlloc(alloc, a, .{}) else try alloc.dupe(u8, "null");
             defer alloc.free(accel_json);
-            const head = try std.fmt.allocPrint(alloc, "{{\"id\":{s},\"label\":{s},\"accel\":{s},\"enabled\":{},\"checked\":{},\"separator\":{},\"children\":", .{
-                id, label, accel_json, node.enabled, node.checked, node.isSeparator(),
+            const icon_json = if (node.icon) |ic| try std.json.Stringify.valueAlloc(alloc, ic, .{}) else try alloc.dupe(u8, "null");
+            defer alloc.free(icon_json);
+            const head = try std.fmt.allocPrint(alloc, "{{\"id\":{s},\"label\":{s},\"accel\":{s},\"enabled\":{},\"checked\":{},\"separator\":{},\"icon\":{s},\"template_icon\":{},\"children\":", .{
+                id, label, accel_json, node.enabled, node.checked, node.isSeparator(), icon_json, node.template_icon,
             });
             defer alloc.free(head);
             try buf.appendSlice(alloc, head);
@@ -332,6 +347,7 @@ pub const Spec = struct {
     checked: bool = false,
     role: ?[]const u8 = null,
     icon: ?[]const u8 = null,
+    template_icon: bool = false,
     children: ?[]const Config.MenuItem = null,
 };
 
@@ -520,4 +536,19 @@ test "plugin tray snapshot clones runtime state and appends filtered entries in 
     try testing.expectEqualStrings("Ctrl+T", snapshot.roots.items[2].accel.?);
     try testing.expectEqualStrings("plugin:other:tray-second", snapshot.roots.items[3].id);
     try testing.expect(snapshot.roots.items[3].accel == null);
+}
+
+test "v0.13.4: template icon set and JSON snapshot" {
+    var model = Model.init(testing.allocator);
+    defer model.deinit();
+    _ = try model.add(null, -1, .{ .id = "quit", .label = "退出", .icon = "zilt:shield", .template_icon = true });
+    try testing.expect(model.setIcon("quit", "zilt:warning", true, null));
+    const node = model.find("quit").?;
+    try testing.expectEqualStrings("zilt:warning", node.icon.?);
+    try testing.expect(node.template_icon);
+    const json = try model.toJson(testing.allocator);
+    defer testing.allocator.free(json);
+    try testing.expect(std.mem.indexOf(u8, json, "\"icon\":\"zilt:warning\"") != null);
+    try testing.expect(std.mem.indexOf(u8, json, "\"template_icon\":true") != null);
+    try testing.expect(!model.setIcon("missing", "zilt:info", true, null));
 }

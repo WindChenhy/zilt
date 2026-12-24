@@ -124,6 +124,8 @@ pub const Args = struct {
     index: ?i32 = null,
     tooltip: ?[]const u8 = null,
     icon: ?[]const u8 = null,
+    /// v0.13.4：模板图标标记（Tauri 2.13 native/template icon 对齐）
+    template_icon: ?bool = null,
     click_left: ?[]const u8 = null,
     click_middle: ?[]const u8 = null,
     click_double: ?[]const u8 = null,
@@ -902,6 +904,8 @@ pub fn systemRequestFromArgs(method: []const u8, a: Args) !system_api.Request {
             .accel = a.accel,
             .checked = a.checked orelse false,
             .enabled = a.enabled orelse true,
+            .icon = a.icon,
+            .template_icon = a.template_icon orelse false,
         } } };
         if (eql(u8, a.action, "remove")) return .{ .menu = .{ .remove = a.path orelse return error.MissingPath } };
         if (eql(u8, a.action, "set")) return .{ .menu = .{ .set = .{
@@ -910,8 +914,13 @@ pub fn systemRequestFromArgs(method: []const u8, a: Args) !system_api.Request {
             .checked = a.checked,
             .enabled = a.enabled,
             .accel = a.accel,
+            .icon = a.icon,
+            .template_icon = a.template_icon,
+            .role = a.role,
         } } };
-        if (eql(u8, a.action, "popup")) return .{ .menu = .{ .popup = .{ .x = a.x orelse 0, .y = a.y orelse 0 } } };
+        if (eql(u8, a.action, "popup") or eql(u8, a.action, "show_menu")) {
+            return .{ .menu = .{ .popup = .{ .x = a.x orelse 0, .y = a.y orelse 0 } } };
+        }
         return error.UnknownMenuAction;
     }
 
@@ -1689,6 +1698,12 @@ test "system method detection and request mapping" {
     try t.expectEqual(system_api.AutostartOp.toggle, auto.autostart);
 
     try t.expectError(error.UnknownMenuAction, systemRequestFromArgs("__zilt.menu", .{ .action = "explode" }));
+    const show = try systemRequestFromArgs("__zilt.menu", .{ .action = "show_menu", .x = 10, .y = 20 });
+    try t.expectEqual(@as(i32, 10), show.menu.popup.x);
+    try t.expectEqual(@as(i32, 20), show.menu.popup.y);
+    const set_icon = try systemRequestFromArgs("__zilt.menu", .{ .action = "set", .path = "quit", .icon = "zilt:shield", .template_icon = true });
+    try t.expectEqualStrings("zilt:shield", set_icon.menu.set.icon.?);
+    try t.expectEqual(true, set_icon.menu.set.template_icon.?);
     try t.expectError(error.UnknownTaskbarAction, systemRequestFromArgs("__zilt.taskbar", .{ .action = "explode" }));
     try t.expectError(error.MissingAccel, systemRequestFromArgs("__zilt.hotkey", .{ .action = "register", .path = "x" }));
 }

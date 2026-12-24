@@ -87,3 +87,14 @@
 **验证**
 - [x] `scripts/test-agent-input.mjs`：本地 mock CDP WebSocket 服务端 + 闭环 E2E（真实帧收发、点击/输入/拖拽/按键/滚动/等待/断言、PNG 截图落盘与魔数、审计成功与 `AssertionFailed`、开关与平台门控）→ `agent-input: all passed`。
 - [ ] 远端 CI 取证（推送后回填 run ID 与结论）：Windows / Linux GTK4 的 `Agent MCP virtual input E2E (v0.13.3)` 步骤绿；当前不虚勾。
+
+## 0.13.4 体验收口
+
+**功能**
+- [x] 热重载状态保留：`frontend/dev_state.js`（默认惰性，仅 `?zilt_dev=1` / `window.__ZILT_DEV_STATE__` / 已有快照激活；`src/tools/dev.zig` 在 `zig build dev` 注入 `ZILT_DEV_STATE=1` 与 `?zilt_dev=1`），保存/恢复 tab、滚动位置、焦点与光标、输入草稿；64KB / 100 条 / 单值 4096 上限与键净化；不触碰 `window.zilt` 冻结 46 项顶层面。
+- [x] 菜单 / 托盘对齐 Tauri 2.13：`src/zilt/menu_icons.zig` 8 个 `zilt:<name>` 模板图标（app/file/folder/info/warning/error/help/shield）映射 Windows `IDI_*`、macOS `NSImageName`、Linux GTK 图标名；Windows `loadMenuBitmap` 实装原生加载；`menu.show_menu` 别名、`menu.set` 支持图标 / `template_icon` / `role` 运行时更新，`menu.list` 输出 `icon` / `template_icon`；macOS / Linux 仅编译对齐（真机验证暂缓）。
+
+**验证**
+- [x] `zig test src/tools/dev_state.zig` 4/4 通过；`zig build test` 656/659 通过 / 2 skip / 仅 1 个既有 AppContainer D: ACL 失败（无新增失败）；`zig build check-docs` / `check-governance` / `check-plugin-api` 全绿。
+- [x] `node scripts/test-dev-state.mjs` DOM 桩 E2E 全过（生产惰性、dev 保存→重建恢复 tab/滚动/草稿/焦点/光标、超大草稿拒绝收录、未知版本拒绝），已接入 Windows / Linux GTK4 CI。
+- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：Windows / Linux GTK4 的 `Dev hot-reload state E2E (v0.13.4)` 与 `zig build test` 全绿；当前不虚勾。
