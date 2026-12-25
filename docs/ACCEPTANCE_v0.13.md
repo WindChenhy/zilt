@@ -122,4 +122,4 @@
 
 **审计本体**
 - [ ] 第三方独立安全审计与报告归档：**未执行**。按 `ROADMAP.md` 明示为弹性项（预算/外部委托未批），不伪称已审；待预算批准后按运行手册启动并归档 `docs/security/AUDIT-*.md`，高危项修复 + 回归作为 1.0 发布门禁。
-- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：`Audit readiness self-check (v0.13.6)` 全绿；当前不虚勾。
+- [x] 远端 CI 取证：提交 `bf52391` 的主 CI `51804533362`（Windows / Linux GTK4 的 `Audit readiness self-check (v0.13.6)`、`Pre-audit security evidence check (v0.13.5)`、`Unit tests` 均 success）与 macOS `51804533351` 均 **success**（attempt 1）。
