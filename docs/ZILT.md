@@ -1543,6 +1543,9 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | [`docs/DEPRECATIONS.md`](DEPRECATIONS.md) | 弃用矩阵：DEP-001 manifest 字符串 provides、DEP-002 registry v1 写入、DEP-003 GTK3 legacy；宣告 0.11.6，最早移除 1.2.0（含替代面/迁移提示） |
 | [`SECURITY.md`](../SECURITY.md) | 支持版本、私有报告渠道（GitHub Security Advisories）、范围、响应目标、协调披露、GHSA/CVE 流程、安全港 |
 | [`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md) | 内部安全自查与 1.0 差距报告（基线 `35fa6a4`）；关闭 AUD-2026-01/02/03，保留 R-1..R-8；**外部独立审计未执行（R-7）**，明确不冒充外审 |
+| [`docs/security/THREAT_MODEL_0.13.md`](security/THREAT_MODEL_0.13.md) | 0.13.x 攻击面（B1–B8）与威胁表（T-01–T-14）、预审整改 PRE-0135-01..03、残余风险 |
+| [`docs/security/EVIDENCE_PACK_0.13.md`](security/EVIDENCE_PACK_0.13.md) | 外审准备证据包：范围、产物签名校验清单、能力/官方插件/Agent 权限矩阵、依赖与 SBOM；如实声明未外审 |
+| [`docs/security/AUDIT_RUNBOOK_0.13.md`](security/AUDIT_RUNBOOK_0.13.md) | 0.13.6 外审运行手册（启动条件/范围/复现命令/发现受理/归档规范/退出标准）；R-7 仍未执行 |
 | `src/zilt/governance.zig` + `zig build check-governance` | 治理事实来源与自动校验：从真实 runtime/CLI 源码提取顶层公开面与冻结清单双向比对；能力枚举、WML、插件字段/RPC 与文档逐项核对；弃用矩阵 ≥2 minor 窗口校验；治理/安全文档关键声明检查 |
 
 **弃用窗口规则**：同 major `removal.minor >= since.minor + 2`；跨 major 最早为下一 major 第二个 minor（`X.2.0`）；
@@ -1642,6 +1645,10 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | [`docs/DEPRECATIONS.md`](DEPRECATIONS.md) | 弃用矩阵与迁移路径 | 数据源 `governance.zig`；`check-governance` 校验窗口与逐项一致 |
 | [`SECURITY.md`](../SECURITY.md) | 安全策略、报告渠道、CVE 流程 | 手写；根目录入口 |
 | [`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md) | 内部安全自查报告（外审未执行） | 手写归档；`check-governance` 校验关键声明 |
+| [`docs/security/THREAT_MODEL_0.13.md`](security/THREAT_MODEL_0.13.md) | 0.13.x 威胁表与残余风险 | 手写；`check-security-evidence` / `audit-selfcheck` 校验 |
+| [`docs/security/EVIDENCE_PACK_0.13.md`](security/EVIDENCE_PACK_0.13.md) | 外审准备证据包（签名清单/权限矩阵/SBOM） | 手写；`check-security-evidence` 校验 |
+| [`docs/security/AUDIT_RUNBOOK_0.13.md`](security/AUDIT_RUNBOOK_0.13.md) | 0.13.6 外审运行手册（R-7 未执行） | 手写；`audit-selfcheck` 校验 |
+| [`docs/RELEASE_1.0_CHECKLIST.md`](RELEASE_1.0_CHECKLIST.md) | 1.0 发布就绪清单（草案，R-7/V-1/G-1 阻塞开放） | 手写；`audit-selfcheck` 防虚假外审声明 |
 | [`docs/WML.md`](WML.md) | 声明式 HTML 绑定（`data-zilt-event/window/target-window/openurl/confirm`）语法规格 | 手写；代码注释引用 |
 | [`docs/ROADMAP.md`](ROADMAP.md) | 版本规划：v0.10.x 收口项与 v0.11.x 能力切片（含验收口径） | 手写；与差距清单双向映射 |
 | [`docs/COMPARISON_TAURI2_WAILS3.md`](COMPARISON_TAURI2_WAILS3.md) | 与 Tauri 2.13 / Wails 3.1 的差距登记（判定 + 落地版本 + 来源） | 手写；对方每个 minor 复核一次 |

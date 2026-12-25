@@ -11,7 +11,7 @@
 |---|---|---|
 | Tauri | **2.13.1**（2026-12-12 稳定线；2.13.0 于 2026-11-28） | 2.13.1 仅 bugfix；v3 仍为 alpha（CLI 3.0.0-alpha.7，运行时解耦 wry / 可选 CEF、Linux 迁 GTK4），未列入对照 |
 | Wails | **v3.1.0**（2026-11-01 稳定线） | v3.0.0 于 2026-10-26 发布；v3.2.0 目前仅 nightly，不列入对照；移动端官方标注「实验性」，不在稳定承诺内 |
-| Zilt | **main @ 511d2e2（2026-12-21）+ v0.12.x / v0.13.x 规划** | 0.11.6 治理已落地；**0.12.0 移动端 SQL / 0.12.1 移动端 WebSocket 已落地**（iOS/Android 28 项）；**0.12.2 异步消息对话框已实现（模拟器 / emulator CI 待跑）**；1.0 发布暂缓，按 ROADMAP 继续 0.12.3–0.12.5 / 0.13.x，独立外审（R-7）排到 0.13.6；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 28 / 28；测试数与门禁以 README / CI 为准 |
+| Zilt | **main @ 0fae455（2026-12-24）+ 0.13.6 收尾准备** | 0.11.6 治理已落地；0.12.x 移动端 SQL / WebSocket / dialog / 原生插件上下文 / Zig 包与 SQL 驱动已闭环（iOS/Android 模拟器 CI 绿）；**0.13.0–0.13.5 已落地**（多源 registry 与发布链、10 个官方插件精选集、Agent 生命周期 MCP 与虚拟输入闭环、热重载状态保留 + 菜单/托盘模板图标、外审威胁表与证据包）；`0.13.6` 独立外审（R-7）仍未执行、运行手册与自检就绪；1.0 发布暂缓；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 28 / 28；测试数与门禁以 README / CI 为准 |
 
 ---
 
@@ -81,11 +81,11 @@
 
 | 维度 | Zilt | Tauri 2.13 | Wails 3.1 | 判定 | 版本 |
 |---|---|---|---|---|---|
-| 热重载 | `zig build dev`（Vite HMR / 反代）；重建后不保留页面状态 | `tauri dev` | `wails3 dev`（重建后保留 tab / 滚动 / 光标） | **小幅落后** | 0.13.4 |
+| 热重载 | `zig build dev`（Vite HMR / 反代）；**0.13.4 重建后保留 tab / 滚动 / 焦点 / 输入草稿**（`dev_state.js`，dev 惰性激活） | `tauri dev` | `wails3 dev`（重建后保留 tab / 滚动 / 光标） | **已对齐（Windows DOM 桩 E2E；其他平台编译对齐）** | 0.13.4 |
 | 原生 GPU UI | 无（WebView 单栈） | 无（v3 alpha 解耦 runtime，仍是 WebView / CEF） | **preview**：Go 写 UI、GPU 原生绘制，含 64 类组件 / 布局 / 动效工具链 | 观察（对方未稳定） | — |
 | 元素检查器 | `window.zilt.inspector`：页内点选高亮 + 布局 / 源码位置 / 无障碍告警（shadow DOM 隔离；0.11.5，Windows 冒烟 `c-inspect`） | DevTools / inspector | **点选元素看布局与源码位置 + 无障碍告警** | **基本对齐（Windows 验证；其他平台真机验证暂缓）** | 已关闭（0.11.5） |
 | 命令行截图 | `zilt shot [app] [-o out.png]`（Windows：CDP 截图 + PNG 校验 + CI artifact；macOS/Linux 暂缓） | 无 | **`wails3 shot`** | **基本对齐（Windows 验证）** | 已关闭（Windows 0.11.5） |
-| Agent 驱动 | MCP server 暴露 app 能力（工具级 ACL） | 无官方 | **agent 可建项目 / 加组件 / 截图 / 虚拟输入** | 目标不同，DX 落后 | 0.13.2 / 0.13.3 |
+| Agent 驱动 | `zilt mcp agent`（冻结 `mcp` 下）：项目生命周期 10 工具 + 虚拟输入 10 工具（根边界/工具级 ACL/默认关闭开关/CDP 闭环）；0.13.2 / 0.13.3 已落地（mock CDP 闭环 E2E + Windows 冒烟/CI） | 无官方 | **agent 可建项目 / 加组件 / 截图 / 虚拟输入** | **已对齐（开发侧工具面；真机 UI 输入需 Windows 实机运行）** | 0.13.2 / 0.13.3 |
 | 模板数量 | 12 套前端模板 + 移动壳工程 | `create-tauri-app` + 插件 add | 少量模板 | 持平 | — |
 | 绑定生成 | TS codegen + WML | invoke + 社区 tauri-specta | 静态分析（注释/参数名直通） | 持平 | — |
 | 工具链稳定性 | **Zig 0.17.x 语言仍在演进**，升级破坏性 | Rust 稳定 | Go 稳定 | **落后（风险）** | 长期 |
@@ -96,7 +96,7 @@
 
 | 项 | Zilt | Tauri | Wails | 说明 |
 |---|---|---|---|---|
-| 插件生态 | 4 个官方 MCP 插件 + 2 参考实现 | 30+ 官方插件 + 社区 | Go 包直接编入二进制 | 数量级差距；规划 0.13.0 / 0.13.1（只做技术基座，不排社区运营） |
+| 插件生态 | **10 个官方 MCP 插件**（v0.13.1 精选集：最小权限/宿主代理/源码守卫/确定性索引）+ 参考实现 | 30+ 官方插件 + 社区 | Go 包直接编入二进制 | 数量级差距仍在（只做技术基座，不排社区运营） |
 | 插件分发 | 自建 registry v2 | crates.io + npm | Go modules | 无公共市场；0.13.0 已支持多源 registry 与验签轮换（无社区市场运营） |
 | 可复用库 | 需自写 C/Zig 绑定或走进程外插件（已提供 6 个独立 Zig 包 `http_shared`/`ws_std`/`sqlite_ffi`/`plugin-kit`/`mysql_driver`/`postgres_driver` 与官方 TS/Zig 插件 SDK） | 任意 crate | 任意 Go 包 | **语言选择的固有代价**（Zig 包 + 插件 SDK + SQL 驱动抽象已本地落地；不消除生态规模差） |
 | 社区 / 文档 | 中文单语，solo 维护 | 多语言文档 + 大量教程 + 商业支持 | 中等社区 + 双周 minor / nightly 构建 | 采用门槛差距；不排期（按要求忽略社区搭建） |

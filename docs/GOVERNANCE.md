@@ -40,9 +40,11 @@
 
 - **漏洞报告与 CVE 流程**：见根目录 [SECURITY.md](../SECURITY.md)（私有报告渠道、响应时限、公告与 CVE 申请、
   支持版本、安全港）。
-- **安全自查与审计档案**：见 [docs/security/AUDIT-2026-12.md](security/AUDIT-2026-12.md)。
-  当前为内部自查报告（覆盖 IPC/ACL/isolation、插件沙箱、更新链、运行时/CLI、插件 v2 契约）；
-  **独立外部安全审计尚未执行**（R-7 弹性项，待预算/协调），报告内已明确标注，不冒充外审结论。
+- **安全自查与审计档案**：见 [docs/security/AUDIT-2026-12.md](security/AUDIT-2026-12.md)（0.11.6 内部自查）。
+  0.13.x 新增 [THREAT_MODEL_0.13.md](security/THREAT_MODEL_0.13.md)、[EVIDENCE_PACK_0.13.md](security/EVIDENCE_PACK_0.13.md)
+  与 [AUDIT_RUNBOOK_0.13.md](security/AUDIT_RUNBOOK_0.13.md)。
+  **独立外部安全审计尚未执行**（R-7 弹性项，待预算/协调），报告内已明确标注，不冒充外审结论；门禁
+  `node scripts/check-security-evidence.mjs` 与 `node scripts/audit-selfcheck.mjs` 防止虚假外审声明。
 - **威胁模型与残余风险**：`docs/ZILT.md` §3.2/§3.4/§3.5 是安全设计与自查基线；每次新增能力必须同步
   威胁表与残余风险；R-1..R-8 在审计报告中逐项跟踪。
 - **安全发布**：修复随最近受支持线 patch/minor 发布；修复 PR 带回归测试；公告记录 CVE/GHSA（如适用）与致谢。

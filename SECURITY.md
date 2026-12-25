@@ -94,5 +94,8 @@
 ## 安全资源
 
 - 安全自查与差距报告（当前内部自查，外审未执行）：[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)
+- 0.13.x 攻击面与威胁表：[`docs/security/THREAT_MODEL_0.13.md`](docs/security/THREAT_MODEL_0.13.md)
+- 0.13.x 外审准备证据包：[`docs/security/EVIDENCE_PACK_0.13.md`](docs/security/EVIDENCE_PACK_0.13.md)
+- 外部安全审计运行手册（**R-7 独立外部审计未执行**，弹性项待预算/委托）：[`docs/security/AUDIT_RUNBOOK_0.13.md`](docs/security/AUDIT_RUNBOOK_0.13.md)
 - 版本治理与 API 冻结：[`docs/GOVERNANCE.md`](docs/GOVERNANCE.md)、[`docs/API_FREEZE.md`](docs/API_FREEZE.md)
 - 威胁模型、密码学使用与残余风险：[`docs/ZILT.md`](docs/ZILT.md) §3

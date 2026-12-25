@@ -115,4 +115,11 @@
 
 ## 0.13.6 独立外部安全审计（R-7 弹性项）
 
-- [ ] 第三方独立安全审计与报告归档：**未执行**。按 `ROADMAP.md` 明示为弹性项（预算/外部委托未批），不伪称已审；审计范围、威胁表与证据包已由 0.13.5 就绪，待预算批准后启动并归档 `docs/security/AUDIT-*.md`，高危项修复 + 回归作为 1.0 发布门禁。
+**收尾准备（已落地）**
+- [x] 审计运行手册 `docs/security/AUDIT_RUNBOOK_0.13.md`：启动条件、B1–B8 范围、可复现自检命令、证据索引、发现受理/修复/归档规范、0.13.6 退出标准与「禁止虚假外审声明」红线。
+- [x] `scripts/audit-selfcheck.mjs`（默认 static / `--json` / `--full`）：校验证据文档存在性、禁止「已通过外部审计」类虚假表述（含否定语境豁免）、`agent-input.mjs` / `agent-mcp.mjs` / `dev_state.js` 静态安全约束、R-7 未执行标注；输出 `external_audit: "not_executed"`、`r7_status: "open"` 与 1.0 阻塞项 R-7/V-1/G-1。本地 static 22/22、`--full` 27/27 全过，已接入 Windows / Linux GTK4 CI（`Audit readiness self-check (v0.13.6)`）。
+- [x] 1.0 发布就绪清单草案 `docs/RELEASE_1.0_CHECKLIST.md`：R-7 / V-1 / G-1 阻塞项与版本 bump、全量门禁、产物与公告清单（**未 bump，`build.zig.zon` 仍为 0.10.9**）；`SECURITY.md` / `docs/GOVERNANCE.md` / `docs/ZILT.md` 文档索引同步。
+
+**审计本体**
+- [ ] 第三方独立安全审计与报告归档：**未执行**。按 `ROADMAP.md` 明示为弹性项（预算/外部委托未批），不伪称已审；待预算批准后按运行手册启动并归档 `docs/security/AUDIT-*.md`，高危项修复 + 回归作为 1.0 发布门禁。
+- [ ] 远端 CI 取证（推送后回填 run ID 与结论）：`Audit readiness self-check (v0.13.6)` 全绿；当前不虚勾。

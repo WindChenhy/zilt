@@ -209,5 +209,5 @@ Copyright (c) 2026 WindChenhy
 
 **下一步规划（[`docs/ROADMAP.md`](docs/ROADMAP.md) v0.12.x ~ v0.13.x，1.0 发布暂缓）**：
 - `0.12.x`：移动端 SQL / WebSocket / 异步消息对话框 / 原生插件窗口上下文（模拟器 / emulator CI 验证）；可复用库（独立 Zig 包 + TS/Zig 插件 SDK 已落地；SQL 驱动抽象与 MySQL / PostgreSQL 纯协议驱动包已落地）；`0.13.x` 已落地 0.13.0 多源 registry 与发布链、0.13.1 官方插件精选集（10 个）
-- `0.13.x`：插件生态（多源 registry 与发布链、官方插件精选集）、Agent 驱动（项目生命周期 MCP 工具面 + 虚拟输入闭环）、体验收口（热重载状态保留、菜单 / 托盘图标集）、外审准备；**独立外部安全审计（0.13.6）留到最后**，收尾后再做 1.0 发布准备
+- `0.13.x`：插件生态（多源 registry 与发布链、官方插件精选集）、Agent 驱动（项目生命周期 MCP 工具面 + 虚拟输入闭环）、体验收口（热重载状态保留、菜单 / 托盘图标集）、外审准备（`docs/security/THREAT_MODEL_0.13.md` / `EVIDENCE_PACK_0.13.md`）均已落地；**独立外部安全审计（0.13.6，R-7）未执行、保持开放**（运行手册与 `scripts/audit-selfcheck.mjs` 已就绪），收尾后再按 `docs/RELEASE_1.0_CHECKLIST.md` 做 1.0 发布准备
 - 不排期：需 macOS / Linux / iOS 真机验证的能力、社区 / 多语言文档运营
