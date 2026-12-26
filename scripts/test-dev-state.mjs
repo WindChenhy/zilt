@@ -19,6 +19,7 @@ function makeElement(opts = {}) {
   return {
     id: opts.id || '',
     name: opts.name || '',
+    type: opts.type || '',
     value: opts.value || '',
     scrollTop: opts.scrollTop || 0,
     scrollLeft: opts.scrollLeft || 0,
@@ -46,14 +47,15 @@ function makeDom(search = '', sharedStorage = new Map(), devFlag) {
   ];
   const main = makeElement({ id: 'main', attrs: { 'data-zilt-scroll': 'main' }, scrollTop: 0 });
   const q = makeElement({ id: 'input.q', name: 'q', value: '' });
-  const all = [...tabs, main, q];
+  const pw = makeElement({ id: 'input.pw', name: 'pw', type: 'password', value: '' });
+  const all = [...tabs, main, q, pw];
   const listeners = [];
   const doc = {
     activeElement: null,
     querySelectorAll(sel) {
       if (sel.includes('data-zilt-tab') || sel.includes('data-tab') || sel.includes('role="tab"')) return tabs;
       if (sel.includes('data-zilt-scroll') || sel.includes('data-scroll-key')) return [main];
-      if (sel.includes('input') || sel.includes('textarea') || sel.includes('select')) return [q];
+      if (sel.includes('input') || sel.includes('textarea') || sel.includes('select')) return [q, pw];
       return [];
     },
     getElementById(id) { return all.find((e) => e.id === id) || null; },
@@ -74,7 +76,7 @@ function makeDom(search = '', sharedStorage = new Map(), devFlag) {
   };
   win.window = win;
   runInNewContext(script, { ...win, URLSearchParams }, { filename: 'dev_state.js' });
-  return { win, doc, tabs, main, q, storage, listeners };
+  return { win, doc, tabs, main, q, pw, storage, listeners };
 }
 
 console.log('== Dev hot-reload state (v0.13.4) ==');
@@ -94,12 +96,17 @@ console.log('== Dev hot-reload state (v0.13.4) ==');
   first.tabs[1].setAttribute('aria-selected', 'true');
   first.main.scrollTop = 240;
   first.q.value = 'draft text';
+  first.pw.value = 'secret-pw';
   first.q.focus();
   first.q.setSelectionRange(5, 5);
   check(first.win.__ziltDevState.save() === true, 'dev 模式保存快照');
   const raw = shared.get('zilt.dev.state.v1');
-  check(raw && JSON.parse(raw).version === 1 && JSON.parse(raw).activeTab === 'tab:two',
+  const parsedState = raw ? JSON.parse(raw) : {};
+  check(raw && parsedState.version === 1 && parsedState.activeTab === 'tab:two',
     '快照含 version / activeTab');
+  check(parsedState.drafts.some((d) => d.key === 'input.q') &&
+    !parsedState.drafts.some((d) => d.key === 'input.pw') && !raw.includes('secret-pw'),
+    '审计修复：密码字段不写入热重载草稿快照');
 
   // 模拟 zig build dev 重建后页面重新加载
   const second = makeDom('', shared, undefined);
@@ -108,6 +115,7 @@ console.log('== Dev hot-reload state (v0.13.4) ==');
     '重建后恢复激活 tab');
   check(second.main.scrollTop === 240, '重建后恢复滚动位置');
   check(second.q.value === 'draft text', '重建后恢复输入草稿');
+  check(second.pw.value === '', '密码字段不被恢复（不落快照）');
   check(second.doc.activeElement === second.q && second.q.selectionStart === 5,
     '重建后恢复焦点与光标位置');
   second.win.__ziltDevState.clear();

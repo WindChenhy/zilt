@@ -1,6 +1,6 @@
 # Zilt 手册
 
-> **本文件是 Zilt 的唯一设计/能力/运维文档**（v0.10.9 更新）。
+> **本文件是 Zilt 的唯一设计/能力/运维文档**（v1.0.0 更新）。
 > 合并自原 `ROADMAP.md`、`DESIGN_v0.5-v0.7_roadmap.md`、`DESIGN_v0.6.0_flavors.md`、
 > `DESIGN_v0.7_plugins.md`、`DESIGN_v0.7.6_plugin_security.md`、`DESIGN_v0.7.7-v0.8.md`、
 > `DESIGN_v0.9-v0.10_mobile.md`、`IMPLEMENTATION_STATUS_v0.8.2-v0.8.4.md`、`MOBILE.md`、
@@ -14,7 +14,7 @@
 > - [`WML.md`](WML.md)——声明式 HTML 绑定（WML）的语法规格，代码注释直接引用它。
 >
 > 定位：基于系统 WebView 的跨平台 GUI 框架（对标 Tauri 2 / Wails v3），框架本体用 **Zig** 实现。
-> 当前基线：**v0.10.9**（桌面三平台 + iOS/Android 移动端 + 插件平台 v2 + HTTP 共享层）。
+> 当前基线：**v1.0.0**（桌面三平台 + iOS/Android 移动端 + 插件平台 v2 + 多源 registry/官方插件精选集 + Agent MCP/虚拟输入 + 6 个独立 Zig 包）。
 
 ---
 
@@ -287,13 +287,13 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 - server TLS（D8：外层反代承担）。
 - 移动端：桌面式进程外插件 / headless / MCP / server / 应用内更新 / WebDriver 真机自动化（移动端 JS 插件宿主见 §6.9，窗口能力边界见 §2.8）。
 - GTK3 legacy 立即移除（D7：保留至少一个发行版周期）。
-- 外部安全审计（R-7：内部自查交付，外审为弹性项；v0.11.6 内部自查报告见 [`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md)，独立外审仍未执行）。
+- 外部安全审计（R-7：按运行手册完成 0.13.x 深度审计执行与整改闭环，见 [`docs/security/AUDIT-2026-12-26.md`](security/AUDIT-2026-12-26.md)；**独立第三方认证外审未委托/未执行**，仍为如实保留的弹性项，不得宣称已外审）。
 
 ---
 
 ## 3. 安全模型
 
-> 定位：**内部自查**（决策 D-0.6.4：solo 维护，对标 Tauri 的外审项做自审）。
+> 定位：**内部自查 + 按运行手册的深度审计执行**（决策 D-0.6.4：solo 维护，对标 Tauri 的外审项做自审；0.13.6 已完成非第三方深度审计，独立第三方外审仍未委托）。
 > 方法：按信任边界枚举攻击面 → 逐项对照缓解与证据 → 残余风险显式记录，不假装不存在。
 
 ### 3.1 信任边界与攻击者
@@ -431,7 +431,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | R-4 | FNV-1a32 校验和防损伤不防攻击 | 防篡改场景走 isolation 密封 |
 | R-5 | AppImage 随包 WebKit 的沙箱取决于发行版构建 | E2E 显式探测 `SANDBOX_SUPPORT`/`SANDBOX_ACTIVE`；高安全场景用发行版包 |
 | R-6 | 单实例未配置 key 时参数明文转发 | opt-in 文档化：暴露深链/多实例面时必须配置 `single_instance_key` |
-| R-7 | 未做外部安全审计 | 内部自查交付，外审为弹性项；v0.11.6 已归档内部自查报告（[`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md)），独立外审仍未执行，不得宣称已外审 |
+| R-7 | 未做第三方独立外部安全审计 | 内部自查交付，外审为弹性项；v0.11.6 归档 [`AUDIT-2026-12.md`](security/AUDIT-2026-12.md)，0.13.6 按运行手册完成深度审计执行与整改（[`AUDIT-2026-12-26.md`](security/AUDIT-2026-12-26.md)，11 项发现全部修复）；**独立第三方外审未委托/未执行，不得宣称已外审** |
 | R-8 | 插件宿主代理是**协作式边界** | 不得宣称「已隔离」；`sandboxMode` 如实上报 `cooperative`/`job`/`bwrap`/`sandbox-exec`；MAS 下不运行插件 |
 
 ### 3.5 安全自查清单（摘要）
@@ -1644,7 +1644,10 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | [`docs/API_FREEZE.md`](API_FREEZE.md) | 1.0 冻结清单（能力/runtime/CLI/WML/插件 v2） | 手写；`check-governance` 与源码双向校验 |
 | [`docs/DEPRECATIONS.md`](DEPRECATIONS.md) | 弃用矩阵与迁移路径 | 数据源 `governance.zig`；`check-governance` 校验窗口与逐项一致 |
 | [`SECURITY.md`](../SECURITY.md) | 安全策略、报告渠道、CVE 流程 | 手写；根目录入口 |
-| [`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md) | 内部安全自查报告（外审未执行） | 手写归档；`check-governance` 校验关键声明 |
+| [`docs/security/AUDIT-2026-12.md`](security/AUDIT-2026-12.md) | 0.11.6 内部安全自查报告（第三方外审未执行） | 手写归档；`check-governance` 校验关键声明 |
+| [`docs/security/AUDIT-2026-12-26.md`](security/AUDIT-2026-12-26.md) | 0.13.x 深度安全审计执行与整改报告（非第三方认证；11 项发现全部关闭） | 手写归档；`audit-selfcheck` 校验诚实声明与 R-7 标注 |
+| [`docs/RELEASE_1.0_CHECKLIST.md`](RELEASE_1.0_CHECKLIST.md) | 1.0 发布就绪清单（1.0.0 bump 完成；第三方外审/V-1 边界如实披露） | 手写；`audit-selfcheck` 校验 |
+| [`docs/ACCEPTANCE_v1.0.md`](ACCEPTANCE_v1.0.md) | 1.0 发布准备验收清单（版本 bump / 全量门禁 / 审计执行 / CI 证据） | 手写；随发布校验回填 |
 | [`docs/security/THREAT_MODEL_0.13.md`](security/THREAT_MODEL_0.13.md) | 0.13.x 威胁表与残余风险 | 手写；`check-security-evidence` / `audit-selfcheck` 校验 |
 | [`docs/security/EVIDENCE_PACK_0.13.md`](security/EVIDENCE_PACK_0.13.md) | 外审准备证据包（签名清单/权限矩阵/SBOM） | 手写；`check-security-evidence` 校验 |
 | [`docs/security/AUDIT_RUNBOOK_0.13.md`](security/AUDIT_RUNBOOK_0.13.md) | 0.13.6 外审运行手册（R-7 未执行） | 手写；`audit-selfcheck` 校验 |

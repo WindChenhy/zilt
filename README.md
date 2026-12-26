@@ -4,7 +4,7 @@
 [![macOS](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/macos.yml?label=macos&logo=apple)](https://github.com/WindChenhy/zilt/actions/workflows/macos.yml)
 [![Android](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/android.yml?label=android&logo=android)](https://github.com/WindChenhy/zilt/actions/workflows/android.yml)
 [![iOS](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/mobile.yml?label=ios&logo=apple)](https://github.com/WindChenhy/zilt/actions/workflows/mobile.yml)
-[![version](https://img.shields.io/badge/version-v0.10.9-blue)](https://github.com/WindChenhy/zilt/releases)
+[![version](https://img.shields.io/badge/version-v1.0.0-blue)](https://github.com/WindChenhy/zilt/releases)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![zig](https://img.shields.io/badge/zig-0.17.1-orange)](https://ziglang.org)
 
@@ -199,15 +199,12 @@ Copyright (c) 2026 WindChenhy
 
 ## 状态
 
-当前 **v0.10.9**：桌面三平台、iOS / Android 移动端（含窗口注册表、JS 插件宿主，以及 picker 保存/文件夹、
-剪贴板多格式、生物识别设备密码回退）、插件平台 v2、HTTP 共享层均已交付。
+当前 **v1.0.0**（2026-12-26 版本 bump 与发布门禁验证完成；未生成签名发行包/未打 release tag）：桌面三平台、
+iOS / Android 移动端、插件平台 v2、独立 Zig 包（6 个）、多源 registry 与 10 个官方插件精选集、
+Agent 生命周期 MCP 与虚拟输入闭环、热重载状态保留与菜单/托盘模板图标均已交付。
 
-**v0.11.6 1.0 治理已落地**：API 冻结清单（[`docs/API_FREEZE.md`](docs/API_FREEZE.md) + `zig build check-governance`）、
-弃用策略与矩阵（[`docs/GOVERNANCE.md`](docs/GOVERNANCE.md) / [`docs/DEPRECATIONS.md`](docs/DEPRECATIONS.md)，≥2 minor 窗口）、
-安全策略与 CVE 流程（[`SECURITY.md`](SECURITY.md)）、内部安全自查报告（[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)；
-**独立外部审计未执行，R-7 弹性项**）。
-
-**下一步规划（[`docs/ROADMAP.md`](docs/ROADMAP.md) v0.12.x ~ v0.13.x，1.0 发布暂缓）**：
-- `0.12.x`：移动端 SQL / WebSocket / 异步消息对话框 / 原生插件窗口上下文（模拟器 / emulator CI 验证）；可复用库（独立 Zig 包 + TS/Zig 插件 SDK 已落地；SQL 驱动抽象与 MySQL / PostgreSQL 纯协议驱动包已落地）；`0.13.x` 已落地 0.13.0 多源 registry 与发布链、0.13.1 官方插件精选集（10 个）
-- `0.13.x`：插件生态（多源 registry 与发布链、官方插件精选集）、Agent 驱动（项目生命周期 MCP 工具面 + 虚拟输入闭环）、体验收口（热重载状态保留、菜单 / 托盘图标集）、外审准备（`docs/security/THREAT_MODEL_0.13.md` / `EVIDENCE_PACK_0.13.md`）均已落地；**独立外部安全审计（0.13.6，R-7）未执行、保持开放**（运行手册与 `scripts/audit-selfcheck.mjs` 已就绪），收尾后再按 `docs/RELEASE_1.0_CHECKLIST.md` 做 1.0 发布准备
-- 不排期：需 macOS / Linux / iOS 真机验证的能力、社区 / 多语言文档运营
+**1.0 治理与发布准备**：
+- API 冻结清单（[`docs/API_FREEZE.md`](docs/API_FREEZE.md) + `zig build check-governance`）、弃用矩阵（[`docs/GOVERNANCE.md`](docs/GOVERNANCE.md) / [`docs/DEPRECATIONS.md`](docs/DEPRECATIONS.md)，≥2 minor 窗口）、安全策略与 CVE 流程（[`SECURITY.md`](SECURITY.md)）。
+- 安全审计：[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)（0.11.6 内部自查）、[`docs/security/AUDIT-2026-12-26.md`](docs/security/AUDIT-2026-12-26.md)（0.13.x 深度审计执行与整改：11 项发现全部修复带回归）、[`docs/security/THREAT_MODEL_0.13.md`](docs/security/THREAT_MODEL_0.13.md)、[`docs/security/EVIDENCE_PACK_0.13.md`](docs/security/EVIDENCE_PACK_0.13.md)。**独立第三方认证外审未委托、未执行（R-7 如实保留，发布材料不得宣称已通过外部审计）**。
+- 1.0 就绪清单与验收：[`docs/RELEASE_1.0_CHECKLIST.md`](docs/RELEASE_1.0_CHECKLIST.md)、[`docs/ACCEPTANCE_v1.0.md`](docs/ACCEPTANCE_v1.0.md)；已知边界：macOS / Linux / iOS 真机验证按既定纪律暂缓（模拟器/emulator CI + 编译对齐验证）。
+- 不排期：需真机验证的能力、社区 / 多语言文档运营

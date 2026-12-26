@@ -9,7 +9,7 @@
 import { createInterface } from 'node:readline';
 import { spawnSync } from 'node:child_process';
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync,
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, statSync, writeFileSync, copyFileSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,20 @@ import { VirtualInput } from './agent-input.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..');
+const MAX_LOG_BYTES = 8 * 1024 * 1024;
+
+function readTextTail(file, maxBytes) {
+  const st = statSync(file);
+  if (st.size <= maxBytes) return { text: readFileSync(file, 'utf8'), truncated: false };
+  const fd = openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const got = readSync(fd, buf, 0, maxBytes, st.size - maxBytes);
+    return { text: buf.subarray(0, got).toString('utf8'), truncated: true };
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function ziltBinary() {
   if (process.env.ZILT_AGENT_ZILT) return process.env.ZILT_AGENT_ZILT;
@@ -153,6 +167,7 @@ class Session {
           mkdirSync(dst, { recursive: true });
           for (const e of readdirSync(src, { withFileTypes: true })) {
             if (e.name === '.zig-cache' || e.name === 'zig-out' || e.name === '.git') continue;
+            if (e.isSymbolicLink()) continue; // 审计：不跟随符号链接，避免复制模板树之外的内容
             const from = join(src, e.name);
             const to = join(dst, e.name.endsWith('.tmpl') ? e.name.slice(0, -5) : e.name);
             if (e.isDirectory()) copyTree(from, to);
@@ -231,9 +246,10 @@ class Session {
           file = join(proj.path, 'zilt.log');
         } else file = join(this.root, 'zilt.log');
         if (!existsSync(file)) return { source, path: relativeTo(this.root, file), lines: [], truncated: false };
-        const all = readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+        const tail = readTextTail(file, MAX_LOG_BYTES);
+        const all = tail.text.split(/\r?\n/).filter(Boolean);
         const n = a.lines ?? 100;
-        return { source, path: relativeTo(this.root, file), lines: all.slice(-n), truncated: all.length > n };
+        return { source, path: relativeTo(this.root, file), lines: all.slice(-n), truncated: tail.truncated || all.length > n };
       }
       case 'shot': {
         if (process.platform !== 'win32') {
@@ -249,7 +265,12 @@ class Session {
           cwd = proj.path;
         }
         const argv = [ziltBinary(), 'shot', '--out', outPath.path];
-        if (a.app) argv.push('--app', a.app);
+        if (a.app) {
+          // zilt shot 的参数契约是位置参数 [app-path]（没有 --app 选项）；限制在 cwd 根内。
+          const appPath = resolveInside(cwd, a.app, { resolve, relative, isAbsolute });
+          if (!appPath.ok) this.fail('InvalidPath', appPath.reason);
+          argv.push(appPath.path);
+        }
         if (a.dry_run) return { dry_run: true, command: argv.join(' '), out: outPath.relative, platform: process.platform };
         mkdirSync(dirname(outPath.path), { recursive: true });
         const r = this.runCommand(argv, cwd, 60000);

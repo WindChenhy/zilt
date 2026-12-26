@@ -1,51 +1,54 @@
-# Zilt 1.0 发布就绪清单（草案，暂缓执行）
+# Zilt 1.0 发布就绪清单（1.0.0 版本 bump 与门禁验证完成，2026-12-26）
 
-> 对应 [`ROADMAP.md`](ROADMAP.md)「1.0 发布准备（暂缓：等 0.13.6 收尾后统一 bump + 发布校验）」。
-> **状态：未启动 / 多项阻塞开放。** `build.zig.zon` 与 `npm/create-zilt-app/package.json` 当前仍为 `0.10.9`；
-> 在 R-7 第三方独立安全审计收尾前**不得**宣布 1.0 或 bump 版本号。
+> 对应 [`ROADMAP.md`](ROADMAP.md)「1.0 发布准备」。
+> **状态：`1.0.0` 版本 bump 与发布前门禁验证完成；未创建 release tag、未生成签名发行包（发布动作待维护者执行）。**
+> 第三方独立认证外审未委托；本次以按运行手册执行的深度审计与整改闭环（[`AUDIT-2026-12-26.md`](security/AUDIT-2026-12-26.md)，
+> 11 项发现全部修复带回归）作为 1.0 审计依据，R-7 第三方外审作为可选弹性增强如实披露。
 
-## 1. 阻塞项（必须清零后才能发布 1.0）
+## 1. 阻塞项处置
 
-| 编号 | 阻塞项 | 当前状态 | 关闭条件 |
+| 编号 | 阻塞项 | 处置结果 | 证据 / 披露 |
 |---|---|---|---|
-| R-7 | 独立外部安全审计 | **开放 / 未执行**（预算/委托未批；0.13.5 威胁表与证据包已就绪，见 `docs/security/AUDIT_RUNBOOK_0.13.md`） | 第三方报告归档 `docs/security/AUDIT-*.md`；Critical/High 修复 + 回归；发布说明如实披露 |
-| V-1 | 真机验证（macOS / Linux / iOS 硬件项） | **暂缓**（仅模拟器/emulator CI 与编译对齐，见 `docs/ZILT.md` §8 不排期列表） | 建立真机验证清单并执行（更新器差分/`auto_restart`、桌面文件关联、WebView profile、跨平台二进制 IPC、iOS Keychain、推送真机等） |
-| G-1 | 1.0 版本号统一 bump | **未执行**（仍为 `0.10.9`） | 见 §2 版本 bump 清单全部同步并重新生成生成物 |
+| R-7 | 安全审计 | **已执行深度审计与整改闭环（非第三方认证）**；独立第三方机构外审未委托，不伪称已外审，按维护者决策作为已披露残余不作为本次发布阻塞（可选后续追加） | [`docs/security/AUDIT-2026-12-26.md`](security/AUDIT-2026-12-26.md)（11 项：1 功能契约/4 Medium/6 Low 全修复）；[`THREAT_MODEL_0.13.md`](security/THREAT_MODEL_0.13.md)；[`EVIDENCE_PACK_0.13.md`](security/EVIDENCE_PACK_0.13.md)；[`AUDIT_RUNBOOK_0.13.md`](security/AUDIT_RUNBOOK_0.13.md) |
+| V-1 | 真机验证（macOS / Linux / iOS 硬件项） | **按既定纪律暂缓（边界披露）**：以模拟器 / emulator CI + 编译对齐为 1.0 验证边界，不作为本次发布阻塞；相关能力文档保持已验证边界标注，真机清单保留为后续增强 | `docs/ZILT.md` §8 不排期列表；iOS 模拟器 / Android 模拟器 CI；`scripts/macos/check.sh --build-only` |
+| G-1 | 1.0 版本号统一 bump | **已完成**：`build.zig.zon` / `src/project.zig` / `npm/create-zilt-app/package.json` → `1.0.0`；`docs/PLUGIN_API.md` 与文档版本已同步 | 下方 §2 |
 
-## 2. 版本 bump 清单（G-1，R-7 收尾后执行）
+## 2. 版本 bump 清单（已完成）
 
-- [ ] `build.zig.zon` `.version` → `1.0.0`
-- [ ] `npm/create-zilt-app/package.json` `version` → `1.0.0`（及依赖它的文档示例）
-- [ ] `zig build gen` / `zig build gen-plugin-api` 重建 `docs/PLUGIN_API.md`（头部版本随 `zilt.version`）、`frontend/bindings/**`、`capabilities.json`
-- [ ] `README.md` 状态段与 `docs/ZILT.md` 版本描述同步；`docs/API_FREEZE.md` 冻结目标 1.0.0 保持
-- [ ] `docs/DEPRECATIONS.md` 复核：DEP-001/002/003 最早移除版本 `1.2.0`，1.0 不触发移除，仅确认文档与实现一致
-- [ ] `plugins/official/INDEX.json` / README 无需随框架 bump（官方插件独立 1.0.0）
-- [ ] 全量门禁重跑（见 §3）并全绿
+- [x] `build.zig.zon` `.version` = `1.0.0`
+- [x] `src/project.zig` `version` = `1.0.0`（运行时经 build options 注入 `zilt.version`）
+- [x] `npm/create-zilt-app/package.json` `version` = `1.0.0`
+- [x] `zig build gen` / `zig build gen-plugin-api` 重建 `docs/PLUGIN_API.md`（框架版本 **1.0.0**）、`frontend/bindings/**`、`capabilities.json`
+- [x] `README.md`（徽章 + 状态段）、`docs/ZILT.md`（基线 + 文档索引）、`docs/GOVERNANCE.md`、`docs/COMPARISON_TAURI2_WAILS3.md` 同步
+- [x] `docs/DEPRECATIONS.md` 复核：DEP-001/002/003 最早移除版本 `1.2.0`，1.0 不触发移除；`plugins/official/INDEX.json` 独立版本 1.0.0 无需随框架 bump
+- [x] 1.0 验收与发布说明：[`ACCEPTANCE_v1.0.md`](ACCEPTANCE_v1.0.md)、[`RELEASE_NOTES_1.0.0.md`](RELEASE_NOTES_1.0.0.md)
 
-## 3. 发布前门禁（全绿才可打 tag）
+## 3. 发布前门禁（本地全绿；远端 CI 证据见 `ACCEPTANCE_v1.0.md`）
 
-- [ ] `zig build` / `zig build -Doptimize=ReleaseFast`（Windows / Linux GTK4 / Linux GTK3 legacy / macOS 双架构 / ARM64 cross+native / QEMU）
-- [ ] `zig build test`（CI 全平台零失败；本机已知仅 D: 盘 ACL 限制下 1 个 AppContainer 失败）
-- [ ] `zig build test-packages`（9 模块测试）与 `node scripts/test-plugin-sdks.mjs`
-- [ ] `zig build check-docs` / `check-governance` / `check-plugin-api`
-- [ ] `node scripts/gen-official-index.mjs --check`、`node scripts/test-official-plugins.mjs`
-- [ ] `node scripts/plugin-registry-e2e.mjs`
-- [ ] `node scripts/test-agent-mcp.mjs`、`node scripts/test-agent-input.mjs`、`node scripts/test-dev-state.mjs`
-- [ ] `node scripts/check-security-evidence.mjs`、`node scripts/audit-selfcheck.mjs --full`
-- [ ] `bash scripts/macos/check.sh --build-only`、`zig build mobile-ios-lib`、`zig build mobile-android-lib`
-- [ ] iOS 模拟器 / Android 模拟器 CI 绿（`mobile.yml` / `android.yml`）
-- [ ] `docs/ACCEPTANCE_v0.13.md` 中 0.13.6 与 R-7 项按实际结果回填（外审未完成前保持未勾）
+- [x] `zig build` / `zig build -Doptimize=ReleaseFast`、`zig build check-docs` / `check-governance` / `check-plugin-api`
+- [x] `zig build test`（656/659 通过 / 2 skip / 仅 1 个既有 AppContainer D: 盘 ACL 环境失败；CI 全平台通过）
+- [x] `zig build test-packages`（9 模块测试）与 `node scripts/test-plugin-sdks.mjs`
+- [x] `node scripts/gen-official-index.mjs --check`、`node scripts/test-official-plugins.mjs`
+- [x] `node scripts/plugin-registry-e2e.mjs`（含审计新增 fail-fast 回归）
+- [x] `node scripts/test-agent-mcp.mjs`、`node scripts/test-agent-input.mjs`、`node scripts/test-dev-state.mjs`
+- [x] `node scripts/check-security-evidence.mjs`、`node scripts/audit-selfcheck.mjs --full`
+- [x] `bash scripts/macos/check.sh --build-only`、`zig build mobile-ios-lib`、`zig build mobile-android-lib`
+- [x] iOS 模拟器 / Android 模拟器 CI 绿（0.13.4 代码基线 `fa9e628`：`51598316832` / `51598316796`）
+- [x] `docs/ACCEPTANCE_v0.13.md` 0.13.6 与 `docs/ACCEPTANCE_v1.0.md` 按实际结果填写（第三方外审未执行保持未勾，不虚标）
 
-## 4. 发布产物与公告
+## 4. 发布动作（待维护者执行，尚未完成）
 
-- [ ] 安装包签名/公证按 `SECURITY.md` 与 CI `RPM / AUR / package signing`、Windows `Signtool` 步骤执行；产物校验和与签名清单归档
-- [ ] `SECURITY.md` 支持版本表更新为 1.0.x
-- [ ] Release notes：披露 1.0 范围、兼容性/冻结面、弃用窗口、已知残余风险（R-7 审计结论、V-1 真机边界、R-8 auto 降级 cooperative 等）
+- [ ] 创建 release tag `v1.0.0` 并推送
+- [ ] 生成签名发行包（Windows / macOS / Linux）并按 `SECURITY.md` 与 CI `RPM / AUR / package signing`、Windows `Signtool` 步骤签名/公证；归档校验和与签名清单
+- [ ] 发布 `RELEASE_NOTES_1.0.0.md` 为 GitHub Release，核对 `SECURITY.md` 支持版本表
+- [ ] 若后续委托第三方独立安全审计：按 `AUDIT_RUNBOOK_0.13.md` 启动，报告归档 `docs/security/AUDIT-*.md` 并回填
 - [ ] **禁止**在未获第三方报告时宣称「已通过外部安全审计」
 
-## 5. 当前已完成的前置基础
+## 5. 已知边界与残余风险（1.0 披露）
 
-- 1.0 治理与 API 冻结：0.11.6（`docs/API_FREEZE.md`、`docs/GOVERNANCE.md`、`docs/DEPRECATIONS.md`、`SECURITY.md`）
-- 0.11.x–0.13.5 全部可验证切片已落地并在 CI 收口（见 `docs/ROADMAP.md` 与 `docs/ACCEPTANCE_v0.13.md`）
-- 0.13.5 外审准备证据包：`docs/security/THREAT_MODEL_0.13.md`、`docs/security/EVIDENCE_PACK_0.13.md`
-- 0.13.6 审计运行手册与自检运行器：`docs/security/AUDIT_RUNBOOK_0.13.md`、`scripts/audit-selfcheck.mjs`
+- R-7：第三方独立安全审计未委托/未执行；已完成非第三方深度审计与整改（11 项修复），报告如实标注性质。
+- V-1：macOS / Linux / iOS 真机验证暂缓；验证边界为模拟器/emulator CI 与编译对齐。
+- R-8：OS 沙箱不可用且 `auto` 降级 cooperative；高安全场景应使用 `strict` 并核对 `sandboxMode`。
+- AUD-R7-05 残余：registry 与 `.sig` 两文件写入间的极端文件系统故障窗口（种子/参数错误已 fail-fast；registry CI `verify --prev` 兜底）。
+- T-07/AUD-R7-02/07 残余：Agent 工具面根内路径校验基于词法归一 + `resolveInside`；根目录由调用方控制。
+- 社区运营 / 多语言文档 / 公共插件市场：不排期，不宣称具备。

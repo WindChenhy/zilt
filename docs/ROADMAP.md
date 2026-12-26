@@ -7,8 +7,8 @@
 > - **v0.10.x 只做收口**：缺陷、文档、合规、CI 门禁。**不新增能力枚举**（`interface.zig` 不变或只补登记）。
 > - **v0.11.x 是 1.0 前最后一个 minor**：承接能力面扩展，每个切片遵守「接口先定 → 两端对等 → CI 硬断言 →
 >   清单与 §2.8 同步」。
-> - v0.11.6 已完成 1.0 治理（API 冻结）；**1.0 发布暂缓**，先按 v0.12.x ~ v0.13.x 收口剩余差距
->   （仅追加式扩展，遵守冻结语义与弃用窗口；1.0 发布准备等 0.13.6 独立外审收尾后再做）。
+> - v0.11.6 已完成 1.0 治理（API 冻结）；v0.12.x ~ v0.13.x 已全部收口，**1.0.0 版本 bump 与发布前门禁验证已于 2026-12-26 完成**
+>   （仅追加式扩展，遵守冻结语义与弃用窗口；独立第三方认证外审仍未委托，如实披露为 R-7 残余；未打 tag/未生成签名发行包）。
 > - **只排可验证项**：需要 macOS / Linux / iOS **真机验证**的能力本阶段不排期（模拟器 / emulator CI
 >   可验证的移动端能力正常排期）；**社区运营 / 多语言翻译**不排期。
 > - 规划日期：2026-12-21。
@@ -56,7 +56,7 @@
 | **0.13.3** | ✅ 已落地（CI `51595623371` / `51598925897` success，Windows + Linux GTK4 `Agent MCP virtual input E2E` 绿） | Agent 驱动 II：虚拟输入与闭环验证 | `input.*` 10 个工具（connect / mouseMove / mouseClick / mouseDrag / keyboardType / keyboardKey / scroll / waitFor / assert / sequence）；Windows 经自实现最小 RFC6455 CDP 客户端走 `Input.*` / `Input.insertText` / `Runtime.evaluate` / `Page.captureScreenshot`；默认关闭开关 `ZILT_AGENT_VIRTUAL_INPUT=1` + 显式工具授权；调用审计 JSONL；非 Windows 明确 `NotImplemented` | `scripts/test-agent-input.mjs` 本地 mock CDP WebSocket 闭环 E2E（真实帧解析、操作→截图→断言、PNG 魔数、审计、开关/平台门控），已接入 Windows / Linux GTK4 CI |
 | **0.13.4** | ✅ 已落地（CI `51598316798` / `51598925897` success；iOS `51598316832` / Android `51598316796` / macOS `51598316792` success） | 体验收口 | 热重载状态保留：`frontend/dev_state.js`（dev 惰性激活，`zig build dev` 注入 `ZILT_DEV_STATE=1` + `?zilt_dev=1`）恢复 tab / 滚动 / 焦点 / 输入草稿，纯逻辑契约 `src/tools/dev_state.zig`；菜单 / 托盘对齐 Tauri 2.13：新增 `zilt:<name>` 8 个原生/模板图标集（`src/zilt/menu_icons.zig`、Windows `LoadIconW` 实装、macOS/Linux 元数据编译对齐）、`menu.show_menu` 别名与 `menu.set` 图标/模板图标运行时更新 | `dev_state` 4 项 Zig 单测 + `scripts/test-dev-state.mjs` DOM 桩 E2E；`menu_icons` / `menu_model` / `builtin` 单测 + `zig build test` 无新增失败；已接入 Windows / Linux GTK4 CI |
 | **0.13.5** | ✅ 已落地（最终 CI `51598925897` success，Windows + Linux GTK4 `Pre-audit security evidence check` 绿） | 外审准备（R-7 前置） | 新增 `docs/security/THREAT_MODEL_0.13.md`（8 条信任边界 B1–B8、14 项威胁 T-01–T-14、3 项预审整改）与 `docs/security/EVIDENCE_PACK_0.13.md`（范围、产物签名校验清单、能力/官方插件/Agent 权限矩阵、依赖与 SBOM、残余风险）；`scripts/check-security-evidence.mjs` 确定性门禁；预审整改关闭嵌套 `input.sequence`、Windows CRLF 漂移与 PowerShell 静默吞错 | 威胁表 / 残余风险与实现对齐；预审问题清零；证据包归档；CI `Pre-audit security evidence check (v0.13.5)` 绿 |
-| **0.13.6** | 🟡 R-7 弹性项保持开放（预算/委托未批，不伪称已审；**收尾准备已就绪**：运行手册 `AUDIT_RUNBOOK_0.13.md` + `scripts/audit-selfcheck.mjs` 接入 CI + 1.0 就绪清单草案 `RELEASE_1.0_CHECKLIST.md`；CI `51804533362` / macOS `51804533351` 绿） | 独立外部安全审计（R-7，收尾） | 委托第三方审计（IPC / ACL / isolation、插件沙箱与供应链 / registry、更新链、移动新增面、Agent / MCP 工具面）；第三方报告归档 `docs/security/AUDIT-*.md`；高危项修复 + 回归作为 1.0 发布门禁；预算未批则如实保留 R-7 弹性标记，不伪称已审 | 第三方报告归档；高危项修复 + 回归测试；发布说明披露范围与结论（准备项已就绪，审计本体未执行） |
+| **0.13.6** | 🟢 审计执行与整改闭环完成（维护者 + AI 辅助按运行手册执行，**非第三方认证外审**；报告 `docs/security/AUDIT-2026-12-26.md`，11 项发现全部修复带回归）；独立第三方外审仍未委托（R-7 如实保留，不伪称已审） | 独立外部安全审计（R-7，收尾） | 按 `AUDIT_RUNBOOK_0.13.md` 执行深度审计并整改（B1–B8 全范围）；报告归档 `docs/security/AUDIT-2026-12-26.md`；高危项修复 + 回归作为 1.0 发布门禁；第三方外部机构审计未委托，保留 R-7 弹性标记与发布披露 | 审计执行与整改闭环完成（11 项发现；无开放 Critical/High）；`audit-selfcheck --full` 全绿；全平台 CI 绿；发布说明披露审计性质与范围 |
 
 ## 依赖关系
 
@@ -67,7 +67,7 @@
 0.11.3（强制隔离）
    └─> 0.11.4（多 webview 细粒度，隔离先于扩展面）
 
-0.11.6（1.0 治理）  ← 0.11.0 ~ 0.11.5 全部落地（已完成；1.0 发布暂缓）
+0.11.6（1.0 治理）  ← 0.11.0 ~ 0.11.5 全部落地（已完成；1.0.0 发布准备 2026-12-26 完成）
 
 0.12.0 / 0.12.1 / 0.12.2 / 0.12.3（移动端剩余能力，模拟器/emulator CI 验证）
    └─> 0.12.4（Zig 包 + 插件 SDK）
@@ -80,8 +80,8 @@
    └─> 0.13.2（Agent 生命周期工具面）─> 0.13.3（虚拟输入闭环）
 
 0.12.x ~ 0.13.4 全部新面
-   └─> 0.13.5（外审准备）─> 0.13.6（独立外部安全审计，最后）
-          └─> 1.0 发布准备（暂缓：版本 bump + 发布校验）
+   └─> 0.13.5（外审准备）─> 0.13.6（审计执行与整改；第三方独立外审未委托）
+          └─> 1.0.0 版本 bump + 发布门禁验证（2026-12-26 完成；未打 tag/未发布签名包）
 ```
 
 ## 暂不排期（按约定忽略）
@@ -92,7 +92,7 @@
   远程推送真机验收（0.11.1）。
 - **生态 / 社区运营**：多语言文档、论坛 / 社区、公共插件市场运营、商业支持（`0.13.0/0.13.1` 只做技术基座，
   不做社区运营）。
-- **1.0 发布**：等 0.13.6 收尾后统一 bump（`build.zig.zon` 当前仍为 0.10.9）。
+- **1.0 发布动作**：`1.0.0` 版本号已统一 bump 并完成发布门禁验证（2026-12-26）；release tag 与签名发行包待维护者执行（`docs/RELEASE_1.0_CHECKLIST.md` §4）。
 - 其余"不做"沿用 `ZILT.md` §2.10。
 
 ## 不做（沿用 `ZILT.md` §2.10）
@@ -126,6 +126,6 @@
 | 插件生态数量级差距（官方插件少、无公共市场） | 0.13.0（多源 registry）/ 0.13.1（官方插件精选集） |
 | Agent 驱动缺失（无建项目 / 加页面 / 截图 / 虚拟输入闭环） | 0.13.2 / 0.13.3 |
 | 热重载不保留页面状态；菜单 / 托盘缺 2.13 原生图标集 | 0.13.4 |
-| 独立外部安全审计未执行（R-7 弹性项） | 0.13.5（准备）/ 0.13.6（收尾） |
+| 独立外部安全审计（R-7 弹性项）：深度审计执行与整改完成（非第三方）；第三方独立外审未委托/未执行 | 0.13.5（准备）/ 0.13.6（审计执行完成，第三方外审保留披露） |
 | 需真机验证项：macOS 更新器差分 / `auto_restart`、macOS / Linux 桌面文件关联、macOS / 移动端 WebView profile、跨平台二进制 IPC | 暂缓（无真机验证条件，不排期） |
 | 社区 / 多语言文档 / 公共市场运营 | 不排期（按要求忽略社区搭建） |

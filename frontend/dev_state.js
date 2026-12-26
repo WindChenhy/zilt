@@ -64,6 +64,7 @@
     }
     const drafts = new Map();
     for (const el of doc.querySelectorAll('input, textarea, select')) {
+      if (String(el.type || '').toLowerCase() === 'password') continue; // 不持久化密码字段
       const k = keyOf(el) || el.getAttribute('name');
       if (VALID_KEY.test(k || '')) drafts.set(k, String(el.value ?? ''));
     }
@@ -110,6 +111,7 @@
     }
     const drafts = toMap(state.drafts, MAX_ENTRIES);
     for (const el of doc.querySelectorAll('input, textarea, select')) {
+      if (String(el.type || '').toLowerCase() === 'password') continue;
       const k = keyOf(el) || el.getAttribute('name');
       if (drafts.has(k)) el.value = drafts.get(k);
     }

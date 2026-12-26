@@ -13,8 +13,7 @@
 | 1.x 冻结 | [API_FREEZE.md](API_FREEZE.md) 列出的能力枚举、`window.zilt` 顶层面、CLI 顶层命令、WML 属性、插件 v2 契约与错误/事件名冻结：不删除、不改名、不破坏既有语义；新增按 minor 追加并同 PR 登记 |
 
 版本号唯一来源 `src/zilt/version.zig`；文档数字由 `zig build check-docs` 校验，治理清单由
-`zig build check-governance` 校验。`build.zig.zon` 版本与发布 tag 在发版流程同步（当前仓库仍为 0.10.9
-预发布基线，1.0.0 tag 前完成 bump）。
+`zig build check-governance` 校验。`build.zig.zon` 版本与发布 tag 在发版流程同步（当前仓库已 bump 到 `1.0.0`，2026-12-26 完成发布前门禁验证；tag/签名包待发布执行）。
 
 ## 2. API 冻结流程
 
@@ -41,9 +40,10 @@
 - **漏洞报告与 CVE 流程**：见根目录 [SECURITY.md](../SECURITY.md)（私有报告渠道、响应时限、公告与 CVE 申请、
   支持版本、安全港）。
 - **安全自查与审计档案**：见 [docs/security/AUDIT-2026-12.md](security/AUDIT-2026-12.md)（0.11.6 内部自查）。
-  0.13.x 新增 [THREAT_MODEL_0.13.md](security/THREAT_MODEL_0.13.md)、[EVIDENCE_PACK_0.13.md](security/EVIDENCE_PACK_0.13.md)
-  与 [AUDIT_RUNBOOK_0.13.md](security/AUDIT_RUNBOOK_0.13.md)。
-  **独立外部安全审计尚未执行**（R-7 弹性项，待预算/协调），报告内已明确标注，不冒充外审结论；门禁
+  0.13.x 新增 [THREAT_MODEL_0.13.md](security/THREAT_MODEL_0.13.md)、[EVIDENCE_PACK_0.13.md](security/EVIDENCE_PACK_0.13.md)、
+  [AUDIT_RUNBOOK_0.13.md](security/AUDIT_RUNBOOK_0.13.md) 与深度审计执行报告 [AUDIT-2026-12-26.md](security/AUDIT-2026-12-26.md)
+  （按运行手册执行，11 项发现全部修复带回归；**非第三方认证**）。
+  **独立第三方外部安全审计尚未委托/执行**（R-7 弹性项，待预算/协调），报告内已明确标注，不冒充外审结论；门禁
   `node scripts/check-security-evidence.mjs` 与 `node scripts/audit-selfcheck.mjs` 防止虚假外审声明。
 - **威胁模型与残余风险**：`docs/ZILT.md` §3.2/§3.4/§3.5 是安全设计与自查基线；每次新增能力必须同步
   威胁表与残余风险；R-1..R-8 在审计报告中逐项跟踪。

@@ -75,7 +75,10 @@ function esc(text) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function inline(text, links) {
+const MAX_INLINE_DEPTH = 16;
+
+function inline(text, links, depth = 0) {
+  if (depth >= MAX_INLINE_DEPTH) return esc(text);
   let out = '';
   let i = 0;
   while (i < text.length) {
@@ -96,11 +99,11 @@ function inline(text, links) {
     }
     if (text.startsWith('**', i)) {
       const end = text.indexOf('**', i + 2);
-      if (end > i + 2) { out += `<strong>${inline(text.slice(i + 2, end), links)}</strong>`; i = end + 2; continue; }
+      if (end > i + 2) { out += `<strong>${inline(text.slice(i + 2, end), links, depth + 1)}</strong>`; i = end + 2; continue; }
     }
     if (ch === '*') {
       const end = text.indexOf('*', i + 1);
-      if (end > i + 1) { out += `<em>${inline(text.slice(i + 1, end), links)}</em>`; i = end + 1; continue; }
+      if (end > i + 1) { out += `<em>${inline(text.slice(i + 1, end), links, depth + 1)}</em>`; i = end + 1; continue; }
     }
     if (ch === '`') {
       const end = text.indexOf('`', i + 1);

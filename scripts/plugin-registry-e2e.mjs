@@ -202,6 +202,15 @@ try {
   r = ziltRun(['plugin', 'registry', 'verify', norm(regA), '--pubkey', k1.pubHex, '--prev', norm(prevSnapshot), '--json']);
   check(r.code === 0 && JSON.parse(r.stdout).ok === true, 'verify --prev 合法演进（加版本不改旧）通过', r.text);
 
+  // 审计整改回归：无效签名种子必须在写 registry 之前失败（fail-fast，不留半写状态）
+  const repoBad = makePluginRepo('repo-badkey', 'badkey');
+  repoBad.commitVersion('1.0.0');
+  const regBad = join(base, 'reg-bad', 'registry.json');
+  mkdirSync(dirname(regBad), { recursive: true });
+  r = publishTo(repoBad, regBad, ['--sign-key', 'zz']);
+  check(r.code !== 0 && !existsSync(regBad) && !existsSync(`${regBad}.sig`),
+    '无效签名种子 fail-fast 且不写 registry / .sig', r.text);
+
   console.log('== 2. 多源优先级 / 同名去重 / 拉取失败回退 / 验签失败不回退 ==');
   // 源 B：同名 alpha@2.5.0（来自另一个更高版本的条目或改描述便于区分）+ beta
   const repoB = makePluginRepo('repo-alpha-b', 'alpha');

@@ -78,8 +78,9 @@ async function createZip(args) {
   if (items.length > MAX_FILES) throw new Error(`files supports at most ${MAX_FILES} entries`);
   const name = args?.name === undefined ? 'archive.zip' : String(args.name);
   if (!name.endsWith('.zip') || !SAFE_NAME.test(name)) throw new Error('invalid archive name');
-  const dt = dosDateTime(args?.mtime ? new Date(args.mtime) : new Date());
-  if (Number.isNaN(dt.date)) throw new Error('invalid mtime');
+  const when = args?.mtime !== undefined ? new Date(args.mtime) : new Date();
+  if (Number.isNaN(when.getTime())) throw new Error('invalid mtime');
+  const dt = dosDateTime(when);
   const localParts = [];
   const centralParts = [];
   const seen = new Set();

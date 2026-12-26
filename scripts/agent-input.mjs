@@ -5,6 +5,9 @@ import { connect as netConnect } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 
+const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+
 export class CdpClient {
   constructor(wsUrl) {
     this.wsUrl = wsUrl;
@@ -85,6 +88,10 @@ export class CdpClient {
         len = Number(this.buffer.readBigUInt64BE(2));
         offset = 10;
       }
+      if (!Number.isSafeInteger(len) || len < 0 || len > MAX_FRAME_BYTES) {
+        this.close();
+        return;
+      }
       const maskLen = masked ? 4 : 0;
       if (this.buffer.length < offset + maskLen + len) return;
       let payload = this.buffer.subarray(offset + maskLen, offset + maskLen + len);
@@ -98,6 +105,11 @@ export class CdpClient {
       if (opcode === 0x8) { this.close(); return; }
       if (opcode === 0x1 || opcode === 0x2 || opcode === 0x0) {
         this.fragments.push(payload);
+        const total = this.fragments.reduce((n, b) => n + b.length, 0);
+        if (total > MAX_MESSAGE_BYTES) {
+          this.close();
+          return;
+        }
         if (opcode === 0x1 || (opcode === 0x0 && (b0 & 0x80) === 0)) {
           const text = Buffer.concat(this.fragments).toString('utf8');
           this.fragments = [];
@@ -165,7 +177,10 @@ export class CdpClient {
 
 export async function discoverPage(port = 9223) {
   const url = `http://127.0.0.1:${port}/json/list`;
-  const res = await fetch(url);
+  const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+    ? AbortSignal.timeout(5000)
+    : undefined;
+  const res = await fetch(url, signal ? { signal } : {});
   if (!res.ok) throw new Error(`CDP discovery failed: HTTP ${res.status}`);
   const targets = await res.json();
   const page = (Array.isArray(targets) ? targets : []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);

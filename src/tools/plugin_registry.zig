@@ -33,6 +33,7 @@ pub const Error = error{
     DuplicatePlugin,
     DuplicateVersion,
     InvalidCategories,
+    InvalidPluginName,
     InvalidRepo,
     InvalidChecksum,
     InvalidMinZilt,
@@ -215,6 +216,7 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Registry {
         const name = if (o.get("name")) |v| (if (v == .string) v.string else return error.InvalidJson) else return error.InvalidJson;
         const repo = if (o.get("repo")) |v| (if (v == .string) v.string else return error.InvalidJson) else return error.InvalidJson;
         if (is_v2) {
+            if (!validPluginName(name)) return error.InvalidPluginName;
             if (!validRepo(repo)) return error.InvalidRepo;
             const entry = seen_plugins.getOrPut(alloc, name) catch return error.OutOfMemory;
             if (entry.found_existing) return error.DuplicatePlugin;
@@ -315,6 +317,17 @@ pub fn validChecksum(s: []const u8) bool {
 
 fn validSandbox(s: []const u8) bool {
     return s.len == 0 or std.mem.eql(u8, s, "optional") or std.mem.eql(u8, s, "required");
+}
+
+/// v2 插件名：与 `plugin_manifest.validPluginName` 同规则（`[a-z][a-z0-9-]{0,31}`），
+/// 防止带路径分隔符/控制字符的索引条目进入安装目录名或输出。
+pub fn validPluginName(name: []const u8) bool {
+    if (name.len == 0 or name.len > 32) return false;
+    if (!std.ascii.isLower(name[0])) return false;
+    for (name[1..]) |c| {
+        if (!std.ascii.isLower(c) and !std.ascii.isDigit(c) and c != '-') return false;
+    }
+    return true;
 }
 
 /// v2 `repo`：非空、无空白/控制字符、长度上限（相对路径由 resolveRepo 处理）。
@@ -984,6 +997,8 @@ test "v0.8: registry v2 字段校验" {
     const a = arena.allocator();
     const cases = [_]struct { json: []const u8, want: anyerror }{
         .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"\",\"versions\":[]}]}", .want = error.InvalidRepo },
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"../evil\",\"repo\":\"r\",\"versions\":[]}]}", .want = error.InvalidPluginName },
+        .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"Bad_Name\",\"repo\":\"r\",\"versions\":[]}]}", .want = error.InvalidPluginName },
         .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"categories\":[\"\"],\"versions\":[]}]}", .want = error.InvalidCategories },
         .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"categories\":[\"a\",\"a\"],\"versions\":[]}]}", .want = error.InvalidCategories },
         .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:zz\",\"min_zilt\":\"0.8.0\"}]}]}", .want = error.InvalidChecksum },

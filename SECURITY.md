@@ -10,7 +10,7 @@
 | 版本线 | 状态 | 安全修复 |
 |---|---|---|
 | 1.x（1.0.0 起） | 受支持 | 是（最新 minor 线；严重问题回溯到受支持线） |
-| 0.11.x | 预发布收口线 | 1.0.0 发布前支持；1.0.0 后保留 90 天安全修复窗口 |
+| 0.11.x–0.13.x | 历史预发布线 | 1.0.0 发布后保留 90 天安全修复窗口 |
 | ≤0.10.x | 不受支持 | 否（建议升级到受支持线） |
 
 ## 报告漏洞
@@ -93,7 +93,8 @@
 
 ## 安全资源
 
-- 安全自查与差距报告（当前内部自查，外审未执行）：[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)
+- 安全自查与差距报告：[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)（0.11.6 内部自查）
+- 0.13.x 深度安全审计与整改报告（维护者 + AI 辅助，**非第三方认证**）：[`docs/security/AUDIT-2026-12-26.md`](docs/security/AUDIT-2026-12-26.md)
 - 0.13.x 攻击面与威胁表：[`docs/security/THREAT_MODEL_0.13.md`](docs/security/THREAT_MODEL_0.13.md)
 - 0.13.x 外审准备证据包：[`docs/security/EVIDENCE_PACK_0.13.md`](docs/security/EVIDENCE_PACK_0.13.md)
 - 外部安全审计运行手册（**R-7 独立外部审计未执行**，弹性项待预算/委托）：[`docs/security/AUDIT_RUNBOOK_0.13.md`](docs/security/AUDIT_RUNBOOK_0.13.md)

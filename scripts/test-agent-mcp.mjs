@@ -157,10 +157,14 @@ async function e2eTests() {
     check(doctor.ok && typeof doctor.data.exitCode === 'number' && doctor.data.command.includes('doctor --json'),
       'project.doctor 调用 zilt doctor --json', JSON.stringify(doctor).slice(0, 300));
 
-    const shot = await client.call('shot', { project: 'demo', dry_run: true });
-    if (process.platform === 'win32') check(shot.ok && shot.data.dry_run === true && shot.data.command.includes('shot'),
-      'shot dry_run 返回可执行命令');
-    else check(!shot.ok && shot.error.code === 'NotImplemented', '非 Windows 平台 shot 明确返回 NotImplemented');
+    const shot = await client.call('shot', { project: 'demo', app: 'zig-out/bin/zilt-app.exe', dry_run: true });
+    if (process.platform === 'win32') {
+      check(shot.ok && shot.data.dry_run === true && shot.data.command.includes('shot') &&
+        shot.data.command.includes('zig-out') && !shot.data.command.includes('--app'),
+        'shot dry_run 以位置参数传递 app 路径（与 zilt shot 契约一致）', JSON.stringify(shot));
+    } else {
+      check(!shot.ok && shot.error.code === 'NotImplemented', '非 Windows 平台 shot 明确返回 NotImplemented');
+    }
 
     const neg1 = await client.call('project.new', { name: 'escape', dir: '../escape' });
     check(!neg1.ok && neg1.error.code === 'InvalidPath', '越界建项目被拒', JSON.stringify(neg1));
@@ -170,6 +174,8 @@ async function e2eTests() {
     check(!neg3.ok && neg3.error.code === 'AlreadyExists', '禁止覆盖已有项目', JSON.stringify(neg3));
     const neg4 = await client.call('shot', { project: 'demo', out: '../escape.png', dry_run: true });
     check(!neg4.ok && neg4.error.code === 'InvalidPath', 'shot 输出越界被拒', JSON.stringify(neg4));
+    const neg5 = await client.call('shot', { project: 'demo', app: '../escape.exe', dry_run: true });
+    check(!neg5.ok && neg5.error.code === 'InvalidPath', 'shot app 路径越界被拒', JSON.stringify(neg5));
 
     const logs = await client.call('logs', { source: 'audit', lines: 50 });
     check(logs.ok && logs.data.lines.length >= 10 &&

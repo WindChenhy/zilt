@@ -89,10 +89,12 @@ function diffLines(args) {
   }
   const renderHunk = (h) => {
     const slice = ops.slice(h.start, h.end);
-    const aStart = slice.find((o) => o.a !== undefined)?.a ?? 1;
-    const bStart = slice.find((o) => o.b !== undefined)?.b ?? 1;
     const aCount = slice.filter((o) => o.kind !== 'add').length;
     const bCount = slice.filter((o) => o.kind !== 'del').length;
+    const consumedA = ops.slice(0, h.start).filter((o) => o.kind !== 'add').length;
+    const consumedB = ops.slice(0, h.start).filter((o) => o.kind !== 'del').length;
+    const aStart = aCount === 0 ? consumedA : consumedA + 1;
+    const bStart = bCount === 0 ? consumedB : consumedB + 1;
     const body = slice.map((o) => `${o.kind === 'add' ? '+' : o.kind === 'del' ? '-' : ' '}${o.text}`);
     return [`@@ -${aStart},${aCount} +${bStart},${bCount} @@`, ...body].join('\n');
   };

@@ -192,7 +192,10 @@ export function validateCall(tool, args, allow = DEFAULT_ALLOW, virtualEnabled =
         const o = validateRelative(a.out);
         if (!o.ok) return errResult(tool, 'InvalidPath', o.reason);
       }
-      if (a.app !== undefined && !SAFE_IDENT.test(a.app)) return errResult(tool, 'InvalidArgument', 'invalid app name');
+      if (a.app !== undefined) {
+        const ap = validateRelative(a.app);
+        if (!ap.ok) return errResult(tool, 'InvalidPath', ap.reason);
+      }
       return null;
     }
     case 'input.connect': {

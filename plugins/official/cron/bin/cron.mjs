@@ -62,9 +62,9 @@ function parseField(raw, min, max, names) {
     let start, end;
     if (rangePart === '*') { start = min; end = max; }
     else if (rangePart.includes('-')) {
-      const [a, b] = rangePart.split('-');
-      if (b === undefined) throw new Error('invalid cron range');
-      start = resolve(a); end = resolve(b);
+      const bounds = rangePart.split('-');
+      if (bounds.length !== 2 || bounds[0] === '' || bounds[1] === '') throw new Error('invalid cron range');
+      start = resolve(bounds[0]); end = resolve(bounds[1]);
       if (start > end) throw new Error('cron range start greater than end');
     } else {
       start = resolve(rangePart);

@@ -1,6 +1,6 @@
 # Zilt Plugin API
 
-> 由 `zig build gen-plugin-api` 生成（框架版本 **0.10.9**）——不要手改。
+> 由 `zig build gen-plugin-api` 生成（框架版本 **1.0.0**）——不要手改。
 > 漂移检查：`zig build check-plugin-api`。
 
 ## 1. 生命周期与 MCP stdio 分帧
@@ -162,8 +162,9 @@ Windows / Linux（GTK3+GTK4）/ macOS 均支持。未知 id 忽略；禁用插�
 ## 8. registry v2 与 publish
 
 registry 仍兼容 v1 读取；渲染始终输出 v2：插件按名字、版本按 semver 降序。
-v2 校验：重复插件/版本、categories 空项或重复、repo、`sha256:`+64 hex checksum、
-严格 `min_zilt`、`sandbox=optional|required`、权限数组类型。
+v2 校验：插件名（`[a-z][a-z0-9-]{0,31}`，防路径分隔符/控制字符）、重复插件/版本、
+categories 空项或重复、repo、`sha256:`+64 hex checksum、严格 `min_zilt`、
+`sandbox=optional|required`、权限数组类型（v0.13.6 审计加固插件名）。
 
 `min_zilt` 是硬门槛：`supportsZilt(current, minimum)` 不满足时 `plugin add/update`
 直接拒绝。相对 `repo` 以 registry 位置为基准解析（本地目录 / URL 路径）。
@@ -182,7 +183,8 @@ checksum = `lock_mod.treeHashPath`；`repo` 依次取既有 registry 条目、`g
 `-c core.autocrlf=false`（v0.13.0 修复二次 checkout 漏带导致非 HEAD 版本 CRLF 哈希漂移）。
 `--sign-key`（或 `ZILT_REGISTRY_SIGN_KEY` / `ZILT_SIGN_KEY`）自动写 `<registry>.sig`；未签名但
 存在旧 `.sig` 时输出过期警告。可选 `sequence` 单调递增（非零时 publish 自动 +1）。不联网、不推送、
-不修改插件目录。
+不修改插件目录。审计加固（v0.13.6）：签名在写 registry 之前预计算，种子非法 fail-fast，
+不留下「新索引 + 旧签名」的半写状态。
 
 多源与验签（v0.13.0 纯追加，向后兼容 v0.7.7 单源）：
 - `ZILT_PLUGIN_REGISTRIES`：`;` 或换行分隔多源（`loc|pubkey` 可钉源公钥），按顺序定优先级；

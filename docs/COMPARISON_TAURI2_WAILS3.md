@@ -11,7 +11,7 @@
 |---|---|---|
 | Tauri | **2.13.1**（2026-12-12 稳定线；2.13.0 于 2026-11-28） | 2.13.1 仅 bugfix；v3 仍为 alpha（CLI 3.0.0-alpha.7，运行时解耦 wry / 可选 CEF、Linux 迁 GTK4），未列入对照 |
 | Wails | **v3.1.0**（2026-11-01 稳定线） | v3.0.0 于 2026-10-26 发布；v3.2.0 目前仅 nightly，不列入对照；移动端官方标注「实验性」，不在稳定承诺内 |
-| Zilt | **main @ 0fae455（2026-12-24）+ 0.13.6 收尾准备** | 0.11.6 治理已落地；0.12.x 移动端 SQL / WebSocket / dialog / 原生插件上下文 / Zig 包与 SQL 驱动已闭环（iOS/Android 模拟器 CI 绿）；**0.13.0–0.13.5 已落地**（多源 registry 与发布链、10 个官方插件精选集、Agent 生命周期 MCP 与虚拟输入闭环、热重载状态保留 + 菜单/托盘模板图标、外审威胁表与证据包）；`0.13.6` 独立外审（R-7）仍未执行、运行手册与自检就绪；1.0 发布暂缓；`build.zig.zon` 仍为 0.10.9（未 bump）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 28 / 28；测试数与门禁以 README / CI 为准 |
+| Zilt | **main @ 1.0.0（2026-12-26 发布准备）** | 0.11.6 治理已落地；0.12.x 移动端 SQL / WebSocket / dialog / 原生插件上下文 / Zig 包与 SQL 驱动已闭环；**0.13.0–0.13.5 已落地**（多源 registry 与发布链、10 个官方插件精选集、Agent 生命周期 MCP 与虚拟输入闭环、热重载状态保留 + 菜单/托盘模板图标、外审威胁表与证据包）；**0.13.6 完成深度审计执行与整改（11 项修复，非第三方认证）**；`build.zig.zon` 已 bump **1.0.0**；独立第三方认证外审仍未委托（R-7 如实披露）；`interface.zig` **77 项**能力枚举，平台清单 63 / 54 / 41 / 28 / 28；测试数与门禁以 README / CI 为准 |
 
 ---
 
@@ -55,7 +55,7 @@
 | 强制隔离 | **已实装** isolation 模式（opt-in）：随机 origin 隔离 iframe + HMAC-SHA256 签名 + 512 槽 nonce 防重放，明文 invoke 拒绝（`src/zilt/isolation.zig`）；仅密封 invoke，事件不密封；插件宿主 IPC 代理仍是协作式边界（OS 沙箱见下行） | **Isolation Pattern**（危险 API 放独立上下文） | 无 | **机制相当**（均为 opt-in）；差异在插件宿主未隔离 | 插件面 0.11.3 |
 | 插件沙箱 | `off` / `auto` / `strict` 三档；Linux `bwrap`、macOS `sandbox-exec`、**Windows AppContainer（0.11.3）**；strict 不可用则拒绝装载（`src/zilt/plugin_sandbox.zig`）；Job Object 仍施加资源限制 | IPC 隔离 + capability 约束 | 无插件体系（Go 包直接编入） | **基本对齐**：三平台 OS 沙箱均落地；平台沙箱不可用时 `auto` 仍降级 `cooperative`，能力级 IPC 隔离弱于 Tauri | Windows AppContainer 已落地（0.11.3）；强制默认待评估 |
 | 供应链 | registry v2 + lock + verify（树哈希 / 清单哈希 + ed25519 registry 验签） | 无内置（靠 crates/npm 生态） | 无内置 | **领先** | — |
-| 安全流程 | `SECURITY.md`：GitHub 私有 advisory → 分级响应时限 → 协调披露 → GHSA/CVE 申请 + 安全港；内部自查报告归档（`docs/security/AUDIT-2026-12.md`）；**独立外审未执行（R-7 弹性项）** | 安全公告 + GHSA 流程 | 跟随 Go 安全流程 | **机制基本对齐（独立外审 R-7 排到 0.13.6 收尾）** | 0.13.6（收尾） |
+| 安全流程 | `SECURITY.md`：GitHub 私有 advisory → 分级响应时限 → 协调披露 → GHSA/CVE 申请 + 安全港；内部自查（`AUDIT-2026-12.md`）+ 0.13.x 深度审计与整改（`AUDIT-2026-12-26.md`，11 项修复，非第三方）；**独立第三方外审未委托（R-7 如实披露）** | 安全公告 + GHSA 流程 | 跟随 Go 安全流程 | **机制对齐；第三方独立外审仍为可选弹性项** | 0.13.6 审计执行完成 |
 
 ---
 
@@ -100,7 +100,7 @@
 | 插件分发 | 自建 registry v2 | crates.io + npm | Go modules | 无公共市场；0.13.0 已支持多源 registry 与验签轮换（无社区市场运营） |
 | 可复用库 | 需自写 C/Zig 绑定或走进程外插件（已提供 6 个独立 Zig 包 `http_shared`/`ws_std`/`sqlite_ffi`/`plugin-kit`/`mysql_driver`/`postgres_driver` 与官方 TS/Zig 插件 SDK） | 任意 crate | 任意 Go 包 | **语言选择的固有代价**（Zig 包 + 插件 SDK + SQL 驱动抽象已本地落地；不消除生态规模差） |
 | 社区 / 文档 | 中文单语，solo 维护 | 多语言文档 + 大量教程 + 商业支持 | 中等社区 + 双周 minor / nightly 构建 | 采用门槛差距；不排期（按要求忽略社区搭建） |
-| 版本治理 | **0.11.6**：API 冻结清单（`docs/API_FREEZE.md` + `check-governance` 双向校验）、弃用矩阵（≥2 minor，`docs/DEPRECATIONS.md`）、CVE/安全策略、内部自查归档；独立外审未执行（R-7） | 1.x → 2.x 迁移路径 + 3.0 alpha 迁移指南 + 安全公告 | v2 → v3 迁移指南；v2 已进入维护期 | **治理机制已落地（外审/生态/社区仍落后）** | 0.11.6 已关闭治理机制；独立外审 0.13.6（收尾） |
+| 版本治理 | **1.0.0**：API 冻结清单（`docs/API_FREEZE.md` + `check-governance` 双向校验）、弃用矩阵（≥2 minor，`docs/DEPRECATIONS.md`）、CVE/安全策略、内部自查 + 0.13.x 深度审计整改；独立第三方外审未委托（R-7 如实披露） | 1.x → 2.x 迁移路径 + 3.0 alpha 迁移指南 + 安全公告 | v2 → v3 迁移指南；v2 已进入维护期 | **治理机制与 1.0 版本就绪；第三方外审/生态/社区仍落后** | 1.0.0 发布准备完成 |
 
 ---
 

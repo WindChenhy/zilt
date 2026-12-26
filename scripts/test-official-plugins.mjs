@@ -357,6 +357,10 @@ async function testV0131Plugins() {
       check(stripped.text === 'bold and code', 'markdown stripMarkdown');
       const lint = toolText(await client.call('lintMarkdown', { text: '```js\nunclosed' }));
       check(lint.ok === false && lint.issues.some((i) => i.code === 'unclosed-fence'), 'markdown lint 未闭合代码块');
+      const deep = await client.call('renderMarkdown', { text: '**'.repeat(8000) + 'x' + '**'.repeat(8000) });
+      const deepText = toolText(deep);
+      check(typeof deepText.html === 'string' && deepText.html.includes('x') && deepText.html.length < 40000,
+        '审计：markdown 深层嵌套有递归上限，不栈溢出', deepText.html.length);
     } finally { client.close(); }
   }
 
@@ -405,6 +409,11 @@ async function testV0131Plugins() {
         rejected = String(err.message).includes('out of range');
       }
       check(rejected, 'cron 拒绝越界字段');
+      let badRange = false;
+      try { await client.call('parseExpression', { expression: '1-2-3 * * * *' }); } catch (err) {
+        badRange = String(err.message).includes('invalid cron range');
+      }
+      check(badRange, '审计：cron 拒绝 1-2-3 三段范围');
     } finally { client.close(); }
   }
 
@@ -445,6 +454,11 @@ async function testV0131Plugins() {
         rejected = String(err.message).includes('invalid path');
       }
       check(rejected, 'archive 拒绝越界路径');
+      let badTime = false;
+      try { await client.call('createZip', { files: [{ path: 'a.txt', text: 'x' }], mtime: 'not-a-date' }); } catch (err) {
+        badTime = String(err.message).includes('invalid mtime');
+      }
+      check(badTime, '审计：archive 拒绝非法 mtime（不触发 RangeError）');
     } finally { client.close(); }
   }
 
@@ -461,6 +475,8 @@ async function testV0131Plugins() {
       const j = toolText(await client.call('diffJson', { left: { a: 1, b: 2 }, right: { a: 1, b: 3 } }));
       check(j.equal === false && j.changes.length === 1 && j.changes[0].path === 'b' &&
         j.changes[0].before === 2 && j.changes[0].after === 3, 'diffJson 变更路径');
+      const ins = toolText(await client.call('diffLines', { left: 'a\n', right: 'x\na\n', context: 0 }));
+      check(ins.unified === '@@ -0,0 +1,1 @@\n+x', '审计：diff 纯插入 hunk 起始行为 -0,0 +1,1', ins.unified);
     } finally { client.close(); }
   }
 
@@ -494,6 +510,11 @@ async function testV0131Plugins() {
         rejected = String(err.message).includes('https');
       }
       check(rejected, 'upload 拒绝非 HTTPS');
+      let credsRejected = false;
+      try { await client.call('uploadFile', { url: 'https://user:pass@upload.test/x', path: 'data/a.bin' }); } catch (err) {
+        credsRejected = String(err.message).includes('credentials');
+      }
+      check(credsRejected, '审计：upload 拒绝 URL 内嵌凭据');
     } finally { client.close(); }
   }
 }

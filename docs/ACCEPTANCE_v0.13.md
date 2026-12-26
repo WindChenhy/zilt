@@ -117,9 +117,11 @@
 
 **收尾准备（已落地）**
 - [x] 审计运行手册 `docs/security/AUDIT_RUNBOOK_0.13.md`：启动条件、B1–B8 范围、可复现自检命令、证据索引、发现受理/修复/归档规范、0.13.6 退出标准与「禁止虚假外审声明」红线。
-- [x] `scripts/audit-selfcheck.mjs`（默认 static / `--json` / `--full`）：校验证据文档存在性、禁止「已通过外部审计」类虚假表述（含否定语境豁免）、`agent-input.mjs` / `agent-mcp.mjs` / `dev_state.js` 静态安全约束、R-7 未执行标注；输出 `external_audit: "not_executed"`、`r7_status: "open"` 与 1.0 阻塞项 R-7/V-1/G-1。本地 static 22/22、`--full` 27/27 全过，已接入 Windows / Linux GTK4 CI（`Audit readiness self-check (v0.13.6)`）。
+- [x] `scripts/audit-selfcheck.mjs`（默认 static / `--json` / `--full`）：校验证据文档存在性、禁止「已通过外部审计」类虚假表述（含否定语境豁免）、`agent-input.mjs` / `agent-mcp.mjs` / `dev_state.js` 静态安全约束、R-7 未执行标注；输出 `external_audit: "not_executed"` 与 1.0 阻塞项 R-7/V-1/G-1（2026-12-26 审计执行后扩展为 `r7_audit_execution: "completed_internal"`、`r7_status: "third_party_not_commissioned"`、`version: "1.0.0"` 与整改回归守卫）。本地全过（当前 static 46 项 / `--full` 51 项，均 0 失败），已接入 Windows / Linux GTK4 CI（`Audit readiness self-check (v0.13.6)`）。
 - [x] 1.0 发布就绪清单草案 `docs/RELEASE_1.0_CHECKLIST.md`：R-7 / V-1 / G-1 阻塞项与版本 bump、全量门禁、产物与公告清单（**未 bump，`build.zig.zon` 仍为 0.10.9**）；`SECURITY.md` / `docs/GOVERNANCE.md` / `docs/ZILT.md` 文档索引同步。
 
-**审计本体**
-- [ ] 第三方独立安全审计与报告归档：**未执行**。按 `ROADMAP.md` 明示为弹性项（预算/外部委托未批），不伪称已审；待预算批准后按运行手册启动并归档 `docs/security/AUDIT-*.md`，高危项修复 + 回归作为 1.0 发布门禁。
-- [x] 远端 CI 取证：提交 `bf52391` 的主 CI `51804533362`（Windows / Linux GTK4 的 `Audit readiness self-check (v0.13.6)`、`Pre-audit security evidence check (v0.13.5)`、`Unit tests` 均 success）与 macOS `51804533351` 均 **success**（attempt 1）。
+**审计执行（2026-12-26 按运行手册执行）**
+- [x] 深度安全审计执行与整改闭环：`docs/security/AUDIT-2026-12-26.md` 记录 11 项发现（1 项功能契约、4 Medium、6 Low）全部修复并带回归断言；无开放 Critical/High；`audit-selfcheck --full` 静态 22 项/全量 27 项均通过（详见 `docs/ACCEPTANCE_v1.0.md`）。
+- [x] 1.0.0 版本 bump 与发布门禁验证完成（`build.zig.zon` / `src/project.zig` / `npm` → 1.0.0；`PLUGIN_API.md` 重建；详见 `docs/RELEASE_1.0_CHECKLIST.md` 与 `docs/ACCEPTANCE_v1.0.md`；**未打 tag / 未生成签名发行包**）。
+- [ ] 独立第三方认证外审与报告归档：**未委托 / 未执行**（R-7 如实保留；本次为非第三方深度审计，不虚称外审；第三方报告 `docs/security/AUDIT-*.md` 待后续委托）。
+- [x] 远端 CI 取证：提交 `bf52391` 的主 CI `51804533362`（Windows / Linux GTK4 的 `Audit readiness self-check (v0.13.6)`、`Pre-audit security evidence check (v0.13.5)`、`Unit tests` 均 success）与 macOS `51804533351` 均 **success**（attempt 1）；最终 1.0.0 提交 CI 证据见 `docs/ACCEPTANCE_v1.0.md`。

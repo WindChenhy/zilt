@@ -61,6 +61,7 @@ function requireHttps(url) {
   let parsed;
   try { parsed = new URL(url); } catch { throw new Error('invalid url'); }
   if (parsed.protocol !== 'https:') throw new Error('https url is required');
+  if (parsed.username || parsed.password) throw new Error('url credentials are not allowed');
   return parsed;
 }
 
