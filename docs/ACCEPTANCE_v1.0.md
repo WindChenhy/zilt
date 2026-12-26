@@ -34,4 +34,4 @@
 
 ## 远端 CI 取证（推送后回填）
 
-- [ ] 本次 1.0.0 提交的主 CI（Windows / Linux GTK4 / GTK3 legacy / ARM64 / QEMU）、macOS 与（如触发）iOS/Android：run ID 与结论待推送后回填；当前不虚勾。
+- [x] 提交 `4035f0b`（1.0.0）远端 CI：主 CI `51968487031` **success**（attempt 1，Windows / Linux GTK4 / GTK3 legacy / ARM64 / QEMU 全部步骤含 v0.13.x 与 `Audit readiness self-check` 绿）；Android `51968487059` **success**（attempt 1）；iOS `51968486982` **success**（attempt 2，首次纯队列超时重跑）；macOS `51968487097` **success**（attempt 5，x86_64 首跑成功，arm64 经 4 次纯队列超时重跑后成功）。

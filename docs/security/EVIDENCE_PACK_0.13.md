@@ -78,6 +78,8 @@
 
 远端 CI 证据：最终 HEAD `260588c` 的主 CI `51606239089` 与 macOS `51606239185` 均 **success**（attempt 1，Windows / Linux GTK4 的 0.13.0–0.13.5 全部步骤 + `Unit tests` + `check-plugin-api` 绿）；`e0038b1` 的主 CI `51598925897` **success**，macOS `51598925871` 经 3 次纯队列超时重试后 attempt 4 **success**；0.13.4 代码 HEAD `fa9e628` 的 iOS `51598316832`、Android `51598316796`、macOS `51598316792` 与主 CI `51598316798` 均 **success**；0.13.2/0.13.3 HEAD `05f1579` 的 CI `51595623371` 与 macOS `51595623484`（attempt 3，队列重试后）均 **success**；0.13.0 HEAD `0bd2091` 的 CI `51351149813` / iOS `51351150073` / macOS `51351149868` 全 success。详见 `docs/ACCEPTANCE_v0.13.md`。
 
+1.0.0 发布准备提交 `4035f0b`（含深度审计整改与版本 bump）：主 CI `51968487031`、Android `51968487059`、iOS `51968486982`、macOS `51968487097` 均 **success**（macOS 经 4 次 arm64 纯队列超时重跑后 attempt 5 成功；iOS attempt 2；详见 `docs/ACCEPTANCE_v1.0.md`）。
+
 ## 6. 对外开放状态
 
 - R-7 独立外部安全审计：**第三方机构未委托 / 未执行**；2026-12-26 已按运行手册完成非第三方深度审计与整改闭环（`docs/security/AUDIT-2026-12-26.md`，11 项发现全部修复带回归），第三方外审保留为可选弹性增强并如实披露。
