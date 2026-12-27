@@ -1,7 +1,8 @@
 # Zilt vs Tauri 2 / Wails 3：差距登记
 
 > 状态：2026-12-14 复核（静态代码取证 + 对方官方 release / 插件表核对；未重跑全量测试）；
-> 2026-12-21 将剩余差距排入 v0.12.x ~ v0.13.x（见 [`ROADMAP.md`](ROADMAP.md)）：忽略需真机验证项与社区搭建，独立外审留到最后（0.13.6）。
+> 2026-12-21 将剩余差距排入 v0.12.x ~ v0.13.x（见 [`ROADMAP.md`](ROADMAP.md)）：忽略需真机验证项与社区搭建，独立外审留到最后（0.13.6）；
+> 2026-12-27 1.0.0 已发布，剩余差距排入 v1.0.1 切片（见 ROADMAP `1.0.1-a` ~ `1.0.1-j`；真机验证与第三方外审不纳入，见 §10）；修正 0.12.3 原生插件窗口上下文状态（已落地）。
 > 用途：把「Zilt 还差什么」写成可追溯的清单，每条都对应 [`ROADMAP.md`](ROADMAP.md) 的版本切片。
 > 纪律：只记**可验证的差异**；不写「更好/更快」这类无法证伪的结论；对方版本的变更以官方 release 为准。
 
@@ -68,7 +69,7 @@
 | 系统能力 | share / haptics / picker / geolocation / biometrics（含设备密码回退）/ notification / clipboard / deeplink / sysinfo；**barcode（0.11.0a）/ nfc（0.11.0b）/ push（0.11.1）已落地** | 官方插件集另有 upload / stronghold 等；biometric 设备凭据 Zilt v0.10.9 已对齐 | 依赖 Go 包，移动面薄 | **基本对齐**（条码 / NFC / 推送已关闭；stronghold / upload 由加密 `store` 与 `http`（含上传进度）部分覆盖） | 已关闭（0.11.0a/b / 0.11.1） |
 | 数据与实时（SQL / WebSocket） | 移动端 SQL（0.12.0）与 WebSocket（0.12.1：iOS NSURLSessionWebSocketTask / Android OkHttp，回环 echo CI 验证）均已落地；`http` 五端可用 | `sql`（SQLite/MySQL/PostgreSQL）与 `websocket` 插件五端可用 | 实验性，靠 Go 包 | **基本对齐（移动端 SQL / WS 已落地；0.12.5 本地补 MySQL/PG 纯协议驱动，CI 待回填）** | 0.12.0 / 0.12.1 / 0.12.5 |
 | 消息对话框 | 同步 `dialog` 仍不桥接（同步模态与异步 picker 会死锁）；0.12.2 新增**异步** `window.zilt.mobile.dialog.message / confirm / ask`（Promise + `mobileDialog` 事件；iOS `UIAlertController` / Android `AlertDialog`；不登记 `.dialog`） | `dialog` 插件五端支持文件 + message / ask / confirm | 实验性 | **基本对齐（异步面已补；同步面有意不下沉）** | 0.12.2（已实现，CI 待跑） |
-| 原生插件窗口上下文 | 全局注册表，命令同步返回 JSON；未把调用方 `UIViewController` / `Activity` 传给插件（`platform/ios/native_plugins.zig` C ABI 只有 command/args/request_id） | 2.13 `run_mobile_plugin_with_webview`：按调用 webview 传 controller/activity，支持上下文 UI | — | **落后（小）** | 0.12.3 |
+| 原生插件窗口上下文 | **已实装（0.12.3）**：iOS C ABI `InvokeContext` 携带 `window_id` / `is_main_thread` / `view_controller`，Android 携带 `activity`/`webview`，旧 ABI 保留兼容 shim；CI 断言 `[ios]/[android] nativeCtx ok=true legacyOk=true` | 2.13 `run_mobile_plugin_with_webview`：按调用 webview 传 controller/activity，支持上下文 UI | — | **已关闭（0.12.3）** | 0.12.3 |
 | 远程推送 | `window.zilt.mobile.push.register({foreground})`：APNs / FCM token + 权限状态 + 前台展示策略（0.11.1；真机待验证） | 需第三方/自接 APNs-FCM（亦无官方推送插件） | 同左 | **领先（可选）**：两家均无官方内置推送 | 已落地（0.11.1） |
 | 真机开发 | `zilt mobile run`（0.11.2）：构建 → 设备发现 → 安装 → 启动 → 日志流；`--dev-url` 热重载，`--dry-run` 可测 | `tauri android dev` 直连真机（含权限申请、日志） | 实验性 | 基本对齐（iOS 真机安装仍需外部签名） | 已关闭（0.11.2） |
 | 真机自动化 | 无（WebDriver 限桌面） | 移动端亦无官方 WebDriver | 无 | 持平 | 观察 |
@@ -146,3 +147,20 @@
 - Tauri stronghold / upload 插件（五端平台表）：<https://github.com/tauri-apps/plugins-workspace/tree/v2/plugins/stronghold>、<https://github.com/tauri-apps/plugins-workspace/tree/v2/plugins/upload>
 - Wails 最新稳定 release（v3.1.0；v3.2.0 仅 nightly）：<https://github.com/wailsapp/wails/releases>
 - Wails v3.1 发布公告：<https://wails.io/blog/wails-v3-1-released/>
+
+## 10. v1.0.1 规划映射（2026-12-27）
+
+按维护者决策：真机验证（V-1，当前无真机）与第三方独立外审（R-7，外部委托）不纳入 1.0.1；社区/生态类差距不列入工程切片。
+
+| 剩余差距 | 1.0.1 切片 | 验收边界 |
+|---|---|---|
+| 发布产物清单 / 校验和 / 签名状态可验证 | 1.0.1-a（已实施）/ 1.0.1-b（签名公证接入） | 脚本单测 + CI 主流程 + tag 发布作业；无凭据时如实标记 unsigned |
+| 桌面文件关联仅 Windows | 1.0.1-c | 打包元数据断言 + 文件打开事件（macOS/Linux CI，无真机） |
+| macOS 缺 autostart / 窗口按键与行为 / fs_watch rename | 1.0.1-d | macOS CI 单测/冒烟 + 能力清单同步 |
+| macOS 缺 tray attach / mask / proxy / child webview；macOS/iOS 缺 profile 隔离 | 1.0.1-e | macOS CI + iOS 模拟器 CI |
+| `window.open` 策略仅 Windows/Linux | 1.0.1-f | macOS CI + iOS/Android 模拟器 CI |
+| 插件宿主 IPC 强制隔离深度 | 1.0.1-g | 负向拒绝测试 + Linux/Windows 插件 E2E |
+| `zilt shot` / Agent 虚拟输入仅 Windows | 1.0.1-h | 单测 + Linux Xvfb / macOS runner 冒烟 |
+| 跨平台二进制 IPC；macOS 更新器差分 / auto_restart | 1.0.1-i | 协议/更新器单测 + CI（真机验收暂缓） |
+| 1.0.1 收口与发布 | 1.0.1-j | 全量门禁 + 全平台 CI + Release 清单可复验 |
+| 真机验证（V-1）/ 第三方独立外审（R-7）/ 社区生态 | 不纳入 | 如实披露，不伪称已完成 |

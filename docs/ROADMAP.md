@@ -1,4 +1,4 @@
-# Zilt 版本规划（v0.10.x ~ v0.13.x）
+# Zilt 版本规划（v0.10.x ~ v1.0.x）
 
 > 本文件承接 2026-12 的对标结论（见 [`COMPARISON_TAURI2_WAILS3.md`](COMPARISON_TAURI2_WAILS3.md)），
 > 把 P0–P2 差距落到具体版本切片。
@@ -11,7 +11,8 @@
 >   （仅追加式扩展，遵守冻结语义与弃用窗口；独立第三方认证外审仍未委托，如实披露为 R-7 残余；Windows 附件未签名、macOS/Linux 公证包未随附件分发）。
 > - **只排可验证项**：需要 macOS / Linux / iOS **真机验证**的能力本阶段不排期（模拟器 / emulator CI
 >   可验证的移动端能力正常排期）；**社区运营 / 多语言翻译**不排期。
-> - 规划日期：2026-12-21。
+> - **v1.0.x 为 1.0 之后的补丁线**：只做平台一致性、发布链硬化、自动化与安全强制力补齐，遵循 1.0.0 冻结面（仅追加式/补齐平台实现，不破坏冻结 API）；**真机验证（V-1，当前无真机）与第三方独立外审（R-7，需外部委托）不纳入实施**，社区/生态类差距按约定忽略。
+- 规划日期：2026-12-21（2026-12-27 新增 v1.0.1 切片）。
 
 ## v0.10.x（收口）
 
@@ -58,6 +59,26 @@
 | **0.13.5** | ✅ 已落地（最终 CI `51598925897` success，Windows + Linux GTK4 `Pre-audit security evidence check` 绿） | 外审准备（R-7 前置） | 新增 `docs/security/THREAT_MODEL_0.13.md`（8 条信任边界 B1–B8、14 项威胁 T-01–T-14、3 项预审整改）与 `docs/security/EVIDENCE_PACK_0.13.md`（范围、产物签名校验清单、能力/官方插件/Agent 权限矩阵、依赖与 SBOM、残余风险）；`scripts/check-security-evidence.mjs` 确定性门禁；预审整改关闭嵌套 `input.sequence`、Windows CRLF 漂移与 PowerShell 静默吞错 | 威胁表 / 残余风险与实现对齐；预审问题清零；证据包归档；CI `Pre-audit security evidence check (v0.13.5)` 绿 |
 | **0.13.6** | 🟢 审计执行与整改闭环完成（维护者 + AI 辅助按运行手册执行，**非第三方认证外审**；报告 `docs/security/AUDIT-2026-12-26.md`，11 项发现全部修复带回归）；独立第三方外审仍未委托（R-7 如实保留，不伪称已审） | 独立外部安全审计（R-7，收尾） | 按 `AUDIT_RUNBOOK_0.13.md` 执行深度审计并整改（B1–B8 全范围）；报告归档 `docs/security/AUDIT-2026-12-26.md`；高危项修复 + 回归作为 1.0 发布门禁；第三方外部机构审计未委托，保留 R-7 弹性标记与发布披露 | 审计执行与整改闭环完成（11 项发现；无开放 Critical/High）；`audit-selfcheck --full` 全绿；全平台 CI 绿；发布说明披露审计性质与范围 |
 
+## v1.0.x（1.0 后平台一致性、发布链与安全硬化）
+
+> 来源：`COMPARISON_TAURI2_WAILS3.md` 剩余差距中的 P1/P2；**不纳入**：真机验证（V-1，当前无真机）、第三方独立外审（R-7，外部委托）、社区/生态运营。
+> 每切片沿用「接口先定 → 两端对等 → CI 断言 → 清单/文档同步」；补登平台能力必须同步 `interface.zig` 平台清单、文档计数与 `zig build check-docs` / `check-governance` / `check-plugin-api`。1.0.1 线不破坏 1.0.0 冻结面。
+
+| 版本 | 状态 | 主题 | 内容 | 验收 |
+|---|---|---|---|---|
+| **1.0.1-a** | 🟡 已落地（本地单测通过；远端 CI 待回填） | 发布链 I：发布产物清单与校验 | 新增 `scripts/release-assets.mjs`：按平台目录收集 Windows/Linux x64/arm64/macOS 资产、规范命名、生成 `SHA256SUMS.txt` + `release-manifest.json`（版本/commit/大小/sha256/签名与公证状态），`verify` 校验防篡改；CI Windows 与 Linux GTK4 接入单测；tag `release` 作业聚合 Windows + Linux x64/arm64 artifacts，运行 stage/verify 并把资产与清单一起发布；补 secret-gated 签名工具构建步骤 | `scripts/test-release-assets.mjs` 25 项断言全过（清单/哈希/篡改/重复名/缺失平台/未知平台/非法版本或 commit/空资产/符号链接/`--require-signed`）；CI 主流程绿；tag 发布作业生成可复验的 `SHA256SUMS.txt` + `release-manifest.json` |
+| **1.0.1-b** | 计划 | 发布链 II：签名/公证与 macOS 发行接入 | tag 流水线增加 macOS DMG + MAS pkg 构建（macos runner，复用 `scripts/macos/bundle.sh` / `bundle-mas.sh`）；接入 secret-gated 的 macOS `codesign` + `notarytool` 公证、Linux GPG（`sign-packages.sh` deb/rpm）签名、Windows Authenticode（既有）；login/secret 缺失时在 manifest 与 Release 说明显式标记 `unsigned/not_configured`；`--require-signed` 严格门禁 | 本地/CI 脚本检查；macOS/Linux 工作流构建成功；签名状态在 manifest 与发布说明一致（无凭据时不得伪称已签名） |
+| **1.0.1-c** | 计划 | 桌面文件关联（macOS / Linux） | 复用/扩展 Windows `file_exts` 配置：macOS Info.plist 增 `CFBundleDocumentTypes` 与 `openFiles` 事件；Linux `.desktop` 增加 `MimeType=application/x-<ext>` + `%U` 与运行时命令行文件参数/打开文件事件；能力清单与文档同步 | 打包产物元数据断言（macOS/Linux CI）；文件打开事件路由单测/冒烟；`check-docs`/`check-governance` 通过 |
+| **1.0.1-d** | 计划 | macOS 平台一致性 I：autostart / 窗口行为 / fs_watch | macOS 实现并登记 `autostart`（LaunchAgent）、`window_key_bindings`、`resize_dragging`、`prevent_overflow`、`hide_on_focus_lost`；`fs_watch` 对 rename 事件做前后快照合成 `renamed_old/renamed_new`；平台清单与文档计数同步 | macOS CI 单测/冒烟断言；能力清单双向防漂移测试；`zig build test` 无新增失败 |
+| **1.0.1-e** | 计划 | macOS 平台一致性 II 与 WebView profile | macOS 补齐 `tray_attach_window`、`window_mask`、`per_window_proxy`、`child_webview` 等已登记于 Windows/Linux 的桌面项；macOS / iOS `data_partition`/profile 隔离与删除（WKWebsiteDataStore）；移动端 profile 语义与桌面文档对齐 | macOS CI 与 iOS 模拟器 CI 回归（无真机）；能力清单/文档同步 |
+| **1.0.1-f** | 计划 | `window.open` 新窗口策略扩展（macOS / 移动端） | macOS `WKUIDelegate` 新窗口四态 + hook（`webview.new_window` / `onNewWindow` / `newWindowDecision`，fail-closed 语义与 Windows/Linux 一致）；iOS/Android WebView 等价策略与平台能力边界登记；现有 Windows/Linux 测试回归 | macOS CI + iOS/Android 模拟器 CI 断言；决策映射/超时 fail-closed 单测；文档同步 |
+| **1.0.1-g** | 计划 | 插件宿主 IPC 强制隔离 | 插件宿主代理仅放行 manifest/lock 声明权限范围内的反向 RPC（未声明默认拒绝、scope 逐项强制），补齐事件/命令隔离边界与拒绝审计；插件 E2E 增越权拒绝回归；`sandboxMode` 与能力边界文档同步 | 负向测试（越权 fs/http/RPC 被拒）；`plugin-registry-e2e`/`plugin-v2-e2e` 回归；Windows/Linux CI 绿 |
+| **1.0.1-h** | 计划 | 跨平台自动化：`zilt shot` macOS/Linux + Agent 非 Windows 输入 | `zilt shot` 在 macOS/Linux 复用既有截图路径（settle/timeout/PNG 校验一致，移除 Windows-only 限制）；Agent `input.*` 在无 CDP 平台提供安全 DOM 事件注入/断言降级路径或保持显式 `NotImplemented` 边界并文档化；MCP 虚拟输入平台矩阵更新 | 单测 + Linux Xvfb / macOS runner 截图冒烟；Agent E2E 平台门控断言；文档同步 |
+| **1.0.1-i** | 计划 | 跨平台二进制 IPC 与 macOS 更新器补齐 | macOS/Linux 二进制 IPC 帧化通道（保持旧 base64 回退兼容，文档说明非零拷贝边界）；macOS 更新器差分补丁 + `auto_restart` 与 Windows/Linux 对齐（CI/编译验证，真机验收暂缓） | 协议/更新器单测；macOS/Linux CI；文档与能力边界同步 |
+| **1.0.1-j** | 计划 | 1.0.1 收口、文档与发布 | 全量门禁与本机/CI 证据回填；`COMPARISON_TAURI2_WAILS3.md` 关闭行更新；`RELEASE_NOTES_1.0.1.md` / `ACCEPTANCE_v1.0.1.md` 完成；打 tag `v1.0.1` 并由发布流水线产出带清单/校验和的 Release | 全量本地门禁 + 全平台 CI 绿；Release 资产清单/校验可复验；文档状态一致 |
+| 外部/不纳入 | — | 真机验证 / 第三方外审 / 社区生态 | 真机验证（V-1，无真机条件，按用户确认暂缓）；第三方独立安全审计（R-7，外部委托）；Tauri v3 / Wails GPU UI 观察；社区/多语言/插件市场 | 不纳入 1.0.1 实施与验收 |
+
+
 ## 依赖关系
 
 ```
@@ -82,14 +103,19 @@
 0.12.x ~ 0.13.4 全部新面
    └─> 0.13.5（外审准备）─> 0.13.6（审计执行与整改；第三方独立外审未委托）
           └─> 1.0.0 发布（2026-12-27：tag v1.0.0 + GitHub Release，Windows x64 未签名 setup.exe/zip 附件）
+                 └─> 1.0.1-a 发布清单/校验 ─> 1.0.1-b 签名/公证接入 ─> 1.0.1-j 收口发布
+                        ├─ 1.0.1-c 文件关联（macOS/Linux）
+                        ├─ 1.0.1-d macOS 一致性 I ─> 1.0.1-e macOS 一致性 II / profile
+                        ├─ 1.0.1-f window.open 策略扩展
+                        ├─ 1.0.1-g 插件宿主 IPC 强制隔离
+                        ├─ 1.0.1-h 跨平台自动化（zilt shot / Agent input）
+                        └─ 1.0.1-i 跨平台二进制 IPC / macOS 更新器补齐
 ```
 
 ## 暂不排期（按约定忽略）
 
-- **需真机验证（macOS / Linux / iOS）**：macOS 更新器差分 / `auto_restart`；macOS / Linux 桌面文件关联；
-  macOS 与移动端 WebView profile 隔离（Android 无多 profile API）；跨平台二进制 IPC（macOS / Linux 零拷贝）；
-  `window.open` hook / 子 webview / CDP / `zilt shot` 在 macOS / Linux / iOS 的真机行为验收；
-  远程推送真机验收（0.11.1）。
+- **真机行为验收（V-1）**：1.0.1 中实现的 macOS/Linux 平台能力与自动化以 CI（macOS runner / Linux Xvfb / 模拟器）与编译对齐为验证边界；真机行为验收（远程推送真机、真机输入/菜单/托盘/更新器/文件关联等）暂缓，当前无真机条件。
+- **第三方独立安全审计（R-7）**：需预算与外部机构委托，保持开放披露，不纳入 1.0.1 实施。
 - **生态 / 社区运营**：多语言文档、论坛 / 社区、公共插件市场运营、商业支持（`0.13.0/0.13.1` 只做技术基座，
   不做社区运营）。
 - **1.0 发布动作**：`1.0.0` 已于 2026-12-27 发布（tag `v1.0.0` + GitHub Release，Windows x64 未签名 `setup.exe`/`zip` 附件；签名/公证的 macOS/Linux 安装包未随附件分发，见 `docs/RELEASE_1.0_CHECKLIST.md` §4）。
@@ -127,5 +153,13 @@
 | Agent 驱动缺失（无建项目 / 加页面 / 截图 / 虚拟输入闭环） | 0.13.2 / 0.13.3 |
 | 热重载不保留页面状态；菜单 / 托盘缺 2.13 原生图标集 | 0.13.4 |
 | 独立外部安全审计（R-7 弹性项）：深度审计执行与整改完成（非第三方）；第三方独立外审未委托/未执行 | 0.13.5（准备）/ 0.13.6（审计执行完成，第三方外审保留披露） |
-| 需真机验证项：macOS 更新器差分 / `auto_restart`、macOS / Linux 桌面文件关联、macOS / 移动端 WebView profile、跨平台二进制 IPC | 暂缓（无真机验证条件，不排期） |
-| 社区 / 多语言文档 / 公共市场运营 | 不排期（按要求忽略社区搭建） |
+| 发布签名 / 公证与多平台发行清单 | 1.0.1-a（清单/校验）/ 1.0.1-b（签名/公证接入） |
+| macOS / Linux 桌面文件关联 | 1.0.1-c |
+| macOS 平台一致性 I（autostart / 窗口行为 / fs_watch rename） | 1.0.1-d |
+| macOS 平台一致性 II 与 WebView profile（tray attach / mask / proxy / child webview / data_partition） | 1.0.1-e |
+| `window.open` 新窗口策略 macOS / 移动端 | 1.0.1-f |
+| 插件宿主 IPC 强制隔离 | 1.0.1-g |
+| `zilt shot` / Agent 虚拟输入跨平台（macOS / Linux） | 1.0.1-h |
+| 跨平台二进制 IPC / macOS 更新器差分与 `auto_restart` | 1.0.1-i |
+| 1.0.1 收口与发布 | 1.0.1-j |
+| 真机验证（V-1）/ 第三方独立外审（R-7）/ 社区生态 | 不纳入 1.0.1（当前无真机 / 外部委托 / 非工程差距） |

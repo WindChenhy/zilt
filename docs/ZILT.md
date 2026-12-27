@@ -1648,6 +1648,7 @@ CLI 只做语法糖：`zilt build --flavor beta --config ci.json` → `zig build
 | [`docs/security/AUDIT-2026-12-26.md`](security/AUDIT-2026-12-26.md) | 0.13.x 深度安全审计执行与整改报告（非第三方认证；11 项发现全部关闭） | 手写归档；`audit-selfcheck` 校验诚实声明与 R-7 标注 |
 | [`docs/RELEASE_1.0_CHECKLIST.md`](RELEASE_1.0_CHECKLIST.md) | 1.0 发布就绪清单（1.0.0 bump 完成；第三方外审/V-1 边界如实披露） | 手写；`audit-selfcheck` 校验 |
 | [`docs/ACCEPTANCE_v1.0.md`](ACCEPTANCE_v1.0.md) | 1.0 发布准备验收清单（版本 bump / 全量门禁 / 审计执行 / CI 证据） | 手写；随发布校验回填 |
+| [`docs/ACCEPTANCE_v1.0.1.md`](ACCEPTANCE_v1.0.1.md) | v1.0.1 验收清单（1.0.1-a ~ 1.0.1-j 切片；真机验证与第三方外审不纳入） | 手写；随切片实施回填 |
 | [`docs/security/THREAT_MODEL_0.13.md`](security/THREAT_MODEL_0.13.md) | 0.13.x 威胁表与残余风险 | 手写；`check-security-evidence` / `audit-selfcheck` 校验 |
 | [`docs/security/EVIDENCE_PACK_0.13.md`](security/EVIDENCE_PACK_0.13.md) | 外审准备证据包（签名清单/权限矩阵/SBOM） | 手写；`check-security-evidence` 校验 |
 | [`docs/security/AUDIT_RUNBOOK_0.13.md`](security/AUDIT_RUNBOOK_0.13.md) | 0.13.6 外审运行手册（R-7 未执行） | 手写；`audit-selfcheck` 校验 |
