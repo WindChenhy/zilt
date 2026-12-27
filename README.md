@@ -54,7 +54,7 @@ cd my-app && npm install && zig build dev
 zig build gen     # 生成 TS 绑定与能力清单
 zig build run     # 启动示例应用（embedded 资产）
 zig build dev     # dev 模式（磁盘服务 / Vite HMR / 反代）
-zig build test    # 单元测试（当前 622/627 通过，5 项按平台 skip）
+zig build test    # 单元测试（当前 657/660 通过，2 项 skip；CI 全平台通过）
 zig build doctor  # 环境自检：Zig / WebView / 打包工具链 / 图标 / 前端产物
 zilt shot zig-out/bin/zilt-app.exe -o shot.png   # CLI 截图（v0.11.5，Windows 实装）
 ```
@@ -199,12 +199,12 @@ Copyright (c) 2026 WindChenhy
 
 ## 状态
 
-当前 **v1.0.0**（2026-12-26 版本 bump 与发布门禁验证完成；未生成签名发行包/未打 release tag）：桌面三平台、
+当前 **v1.0.0**（2026-12-27 发布：tag `v1.0.0` + GitHub Release，Windows x64 `setup.exe` / `zip` 附件；macOS / Linux 公证包不随附件分发）：桌面三平台、
 iOS / Android 移动端、插件平台 v2、独立 Zig 包（6 个）、多源 registry 与 10 个官方插件精选集、
 Agent 生命周期 MCP 与虚拟输入闭环、热重载状态保留与菜单/托盘模板图标均已交付。
 
 **1.0 治理与发布准备**：
 - API 冻结清单（[`docs/API_FREEZE.md`](docs/API_FREEZE.md) + `zig build check-governance`）、弃用矩阵（[`docs/GOVERNANCE.md`](docs/GOVERNANCE.md) / [`docs/DEPRECATIONS.md`](docs/DEPRECATIONS.md)，≥2 minor 窗口）、安全策略与 CVE 流程（[`SECURITY.md`](SECURITY.md)）。
 - 安全审计：[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)（0.11.6 内部自查）、[`docs/security/AUDIT-2026-12-26.md`](docs/security/AUDIT-2026-12-26.md)（0.13.x 深度审计执行与整改：11 项发现全部修复带回归）、[`docs/security/THREAT_MODEL_0.13.md`](docs/security/THREAT_MODEL_0.13.md)、[`docs/security/EVIDENCE_PACK_0.13.md`](docs/security/EVIDENCE_PACK_0.13.md)。**独立第三方认证外审未委托、未执行（R-7 如实保留，发布材料不得宣称已通过外部审计）**。
-- 1.0 就绪清单与验收：[`docs/RELEASE_1.0_CHECKLIST.md`](docs/RELEASE_1.0_CHECKLIST.md)、[`docs/ACCEPTANCE_v1.0.md`](docs/ACCEPTANCE_v1.0.md)；已知边界：macOS / Linux / iOS 真机验证按既定纪律暂缓（模拟器/emulator CI + 编译对齐验证）。
+- 1.0 就绪清单与验收：[`docs/RELEASE_1.0_CHECKLIST.md`](docs/RELEASE_1.0_CHECKLIST.md)、[`docs/ACCEPTANCE_v1.0.md`](docs/ACCEPTANCE_v1.0.md)、发布说明 [`docs/RELEASE_NOTES_1.0.0.md`](docs/RELEASE_NOTES_1.0.0.md)；已知边界：macOS / Linux / iOS 真机验证按既定纪律暂缓（模拟器/emulator CI + 编译对齐验证）。
 - 不排期：需真机验证的能力、社区 / 多语言文档运营

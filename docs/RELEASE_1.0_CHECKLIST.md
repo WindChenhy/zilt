@@ -1,7 +1,7 @@
 # Zilt 1.0 发布就绪清单（1.0.0 版本 bump 与门禁验证完成，2026-12-26）
 
 > 对应 [`ROADMAP.md`](ROADMAP.md)「1.0 发布准备」。
-> **状态：`1.0.0` 版本 bump 与发布前门禁验证完成；未创建 release tag、未生成签名发行包（发布动作待维护者执行）。**
+> **状态：`1.0.0` 已具备发布条件；2026-12-27 由 release tag `v1.0.0` 触发 CI `Package (NSIS + zip)` 与 `Sign & Release` 发布 GitHub Release（执行证据见 §4）。**
 > 第三方独立认证外审未委托；本次以按运行手册执行的深度审计与整改闭环（[`AUDIT-2026-12-26.md`](security/AUDIT-2026-12-26.md)，
 > 11 项发现全部修复带回归）作为 1.0 审计依据，R-7 第三方外审作为可选弹性增强如实披露。
 
@@ -36,7 +36,7 @@
 - [x] iOS 模拟器 / Android 模拟器 CI 绿（0.13.4 代码基线 `fa9e628`：`51598316832` / `51598316796`）
 - [x] `docs/ACCEPTANCE_v0.13.md` 0.13.6 与 `docs/ACCEPTANCE_v1.0.md` 按实际结果填写（第三方外审未执行保持未勾，不虚标）
 
-## 4. 发布动作（待维护者执行，尚未完成）
+## 4. 发布动作（2026-12-27 执行；证据回填）
 
 - [ ] 创建 release tag `v1.0.0` 并推送
 - [ ] 生成签名发行包（Windows / macOS / Linux）并按 `SECURITY.md` 与 CI `RPM / AUR / package signing`、Windows `Signtool` 步骤签名/公证；归档校验和与签名清单

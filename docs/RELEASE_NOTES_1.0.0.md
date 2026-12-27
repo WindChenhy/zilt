@@ -1,7 +1,7 @@
-# Zilt 1.0.0 发布说明（草稿，待打 tag / 发布）
+# Zilt 1.0.0 发布说明
 
-> 状态：`1.0.0` 版本 bump 与发布门禁验证完成（2026-12-26）；**尚未创建 release tag / 签名安装包**。
-> 本文件为发布说明草稿，发布动作见 [`RELEASE_1.0_CHECKLIST.md`](RELEASE_1.0_CHECKLIST.md) §4。
+> 发布日期：**2026-12-27**。release tag `v1.0.0` 触发 CI `Package (NSIS + zip)` 与 `Sign & Release`，发布 GitHub Release（Windows x64 `setup.exe` + 便携 `zip` 附件）。
+> 发布清单与执行记录见 [`RELEASE_1.0_CHECKLIST.md`](RELEASE_1.0_CHECKLIST.md) §4。
 
 ## 亮点
 
@@ -16,13 +16,14 @@
 - 0.11.6 内部自查（`docs/security/AUDIT-2026-12.md`）关闭 3 项缺陷；0.13.5 威胁表（`THREAT_MODEL_0.13.md`）与证据包（`EVIDENCE_PACK_0.13.md`）。
 - 0.13.6 按 `AUDIT_RUNBOOK_0.13.md` 执行深度审计（`AUDIT-2026-12-26.md`）：**11 项发现全部修复并带回归**（1 项功能契约、4 Medium、6 Low），无开放 Critical/High。
 - **审计性质如实披露**：本次审计由维护者 + AI 辅助执行，**不是独立第三方认证外审**；独立第三方外审尚未委托/执行（R-7 可选弹性增强）。本发布不得声称已通过外部审计。
+- 2026-12-27 复审（OCR delegation 代码审查）修复 14 项低/中问题（CDP WS 分片重组、日志尾部读取对齐、审计门禁收紧、registry v1/v2 插件名校验、publish 写盘去重与失败提示等）；AUD-R7-03 经实测复核更正为无效项（解析器嵌套天然 ≤2）并移除不可达守卫。
 
 ## 已知边界
 
 - 真机验证缺口（V-1）：macOS / Linux / iOS 真机行为验证按项目纪律暂缓；以模拟器 / emulator CI 与编译对齐为验证边界。
 - 插件沙箱 `auto` 在 OS 沙箱不可用时降级 `cooperative`（`sandboxMode` 如实上报，高安全场景建议 `strict`）。
 - 社区运营、多语言文档、公共插件市场不排期。
-- 发布前需完成 `RELEASE_1.0_CHECKLIST.md` §4：tag、签名/公证发行包、校验和归档与 GitHub Release 发布。
+- 发行包边界：GitHub Release 由 CI 构建并附带 Windows x64 `setup.exe` + `zip`；Windows 签名步骤仅在配置仓库证书 secrets 时自动执行；macOS / Linux 原生安装包与公证不随本次 Release 附件分发，不宣称已完成公证。
 
 ## 升级提示
 
