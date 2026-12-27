@@ -44,3 +44,22 @@ test {
         _ = @import("win_res.zig");
     }
 }
+
+test "v0.13.6: registry 插件名规则与 plugin_manifest 保持一致（防重复实现漂移）" {
+    const zilt = @import("zilt");
+    const registry = @import("plugin_registry.zig");
+    const names = [_][]const u8{
+        "a",                                "alpha",                             "my-plugin-1",
+        "",                                 "A",                                 "Bad_Name",
+        "../evil",                          "a/b",                               "a.b",
+        "1abc",                             "-a",                                "a-",
+        "插件",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    };
+    for (names) |n| {
+        try @import("std").testing.expectEqual(
+            zilt.plugin_manifest.validPluginName(n),
+            registry.validPluginName(n),
+        );
+    }
+}

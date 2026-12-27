@@ -55,6 +55,14 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+function parseMtime(raw) {
+  if (raw === undefined || raw === null) return new Date();
+  if (typeof raw !== 'string' && typeof raw !== 'number') throw new Error('invalid mtime');
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) throw new Error('invalid mtime');
+  return d;
+}
+
 function validRelative(path) {
   if (typeof path !== 'string' || path.length === 0 || path.length > 1024) return false;
   if (path.includes('\0') || path.includes('\\')) return false;
@@ -78,9 +86,7 @@ async function createZip(args) {
   if (items.length > MAX_FILES) throw new Error(`files supports at most ${MAX_FILES} entries`);
   const name = args?.name === undefined ? 'archive.zip' : String(args.name);
   if (!name.endsWith('.zip') || !SAFE_NAME.test(name)) throw new Error('invalid archive name');
-  const when = args?.mtime !== undefined ? new Date(args.mtime) : new Date();
-  if (Number.isNaN(when.getTime())) throw new Error('invalid mtime');
-  const dt = dosDateTime(when);
+  const dt = dosDateTime(parseMtime(args?.mtime));
   const localParts = [];
   const centralParts = [];
   const seen = new Set();

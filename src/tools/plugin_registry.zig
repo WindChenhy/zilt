@@ -215,8 +215,8 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Registry {
         const o = item.object;
         const name = if (o.get("name")) |v| (if (v == .string) v.string else return error.InvalidJson) else return error.InvalidJson;
         const repo = if (o.get("repo")) |v| (if (v == .string) v.string else return error.InvalidJson) else return error.InvalidJson;
+        if (!validPluginName(name)) return error.InvalidPluginName;
         if (is_v2) {
-            if (!validPluginName(name)) return error.InvalidPluginName;
             if (!validRepo(repo)) return error.InvalidRepo;
             const entry = seen_plugins.getOrPut(alloc, name) catch return error.OutOfMemory;
             if (entry.found_existing) return error.DuplicatePlugin;
@@ -319,8 +319,9 @@ fn validSandbox(s: []const u8) bool {
     return s.len == 0 or std.mem.eql(u8, s, "optional") or std.mem.eql(u8, s, "required");
 }
 
-/// v2 插件名：与 `plugin_manifest.validPluginName` 同规则（`[a-z][a-z0-9-]{0,31}`），
-/// 防止带路径分隔符/控制字符的索引条目进入安装目录名或输出。
+/// 插件名（v1 / v2 解析统一校验）：与 `plugin_manifest.validPluginName` 同规则
+/// （`[a-z][a-z0-9-]{0,31}`），防止带路径分隔符/控制字符的索引条目进入查询或输出；
+/// 两处实现的一致性由 `src/tools/tests.zig` 的对等测试锁定。
 pub fn validPluginName(name: []const u8) bool {
     if (name.len == 0 or name.len > 32) return false;
     if (!std.ascii.isLower(name[0])) return false;
@@ -1007,10 +1008,16 @@ test "v0.8: registry v2 字段校验" {
         .{ .json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:" ++ hex64 ++ "\",\"min_zilt\":\"0.8.0\",\"permissions\":{\"fs\":\"appData/**\"}}]}]}", .want = error.InvalidPermissions },
     };
     for (cases) |case| try testing.expectError(case.want, parse(a, case.json));
-    // v1 仍为宽松：缺 checksum/min_zilt/sandbox 合法
+    // v1 仍为宽松（缺 checksum/min_zilt/sandbox 合法），但插件名与 v2 同规则校验
     _ = try parse(a,
         \\{"version":1,"plugins":[{"name":"p","repo":"r","versions":[{"version":"1.0.0"}]}]}
     );
+    try testing.expectError(error.InvalidPluginName, parse(a,
+        \\{"version":1,"plugins":[{"name":"../evil","repo":"r","versions":[{"version":"1.0.0"}]}]}
+    ));
+    try testing.expectError(error.InvalidPluginName, parse(a,
+        \\{"version":1,"plugins":[{"name":"Evil Name","repo":"r","versions":[{"version":"1.0.0"}]}]}
+    ));
 }
 
 test "v0.8: supportsZilt 硬门槛" {

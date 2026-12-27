@@ -97,7 +97,7 @@
 - [x] 菜单 / 托盘对齐 Tauri 2.13：`src/zilt/menu_icons.zig` 8 个 `zilt:<name>` 模板图标（app/file/folder/info/warning/error/help/shield）映射 Windows `IDI_*`、macOS `NSImageName`、Linux GTK 图标名；Windows `loadMenuBitmap` 实装原生加载；`menu.show_menu` 别名、`menu.set` 支持图标 / `template_icon` / `role` 运行时更新，`menu.list` 输出 `icon` / `template_icon`；macOS / Linux 仅编译对齐（真机验证暂缓）。
 
 **验证**
-- [x] `zig test src/tools/dev_state.zig` 4/4 通过；`zig build test` 656/659 通过 / 2 skip / 仅 1 个既有 AppContainer D: ACL 失败（无新增失败）；`zig build check-docs` / `check-governance` / `check-plugin-api` 全绿。
+- [x] `zig test src/tools/dev_state.zig` 4/4 通过；`zig build test` 657/660 通过 / 2 skip / 仅 1 个既有 AppContainer D: ACL 失败（无新增失败）；`zig build check-docs` / `check-governance` / `check-plugin-api` 全绿。
 - [x] `node scripts/test-dev-state.mjs` DOM 桩 E2E 全过（生产惰性、dev 保存→重建恢复 tab/滚动/草稿/焦点/光标、超大草稿拒绝收录、未知版本拒绝），已接入 Windows / Linux GTK4 CI。
 - [x] 远端 CI 取证：CI `51598316798`（`fa9e628`）与最终 HEAD CI `51598925897`（`e0038b1`）中 Windows / Linux GTK4 的 `Dev hot-reload state E2E (v0.13.4)`、`Unit tests` 与 `check-docs`/`check-governance` 均 **success**；同批 iOS `51598316832`、Android `51598316796`、macOS `51598316792` 均 **success**（attempt 1）。
 
@@ -117,7 +117,7 @@
 
 **收尾准备（已落地）**
 - [x] 审计运行手册 `docs/security/AUDIT_RUNBOOK_0.13.md`：启动条件、B1–B8 范围、可复现自检命令、证据索引、发现受理/修复/归档规范、0.13.6 退出标准与「禁止虚假外审声明」红线。
-- [x] `scripts/audit-selfcheck.mjs`（默认 static / `--json` / `--full`）：校验证据文档存在性、禁止「已通过外部审计」类虚假表述（含否定语境豁免）、`agent-input.mjs` / `agent-mcp.mjs` / `dev_state.js` 静态安全约束、R-7 未执行标注；输出 `external_audit: "not_executed"` 与 1.0 阻塞项 R-7/V-1/G-1（2026-12-26 审计执行后扩展为 `r7_audit_execution: "completed_internal"`、`r7_status: "third_party_not_commissioned"`、`version: "1.0.0"` 与整改回归守卫）。本地全过（当前 static 46 项 / `--full` 51 项，均 0 失败），已接入 Windows / Linux GTK4 CI（`Audit readiness self-check (v0.13.6)`）。
+- [x] `scripts/audit-selfcheck.mjs`（默认 static / `--json` / `--full`）：校验证据文档存在性、禁止「已通过外部审计」类虚假表述（含否定语境豁免）、`agent-input.mjs` / `agent-mcp.mjs` / `dev_state.js` 静态安全约束、R-7 未执行标注；输出 `external_audit: "not_executed"` 与 1.0 阻塞项 R-7/V-1/G-1（2026-12-26 审计执行后扩展为 `r7_audit_execution: "completed_internal"`、`r7_status: "third_party_not_commissioned"`、`version: "1.0.0"` 与整改回归守卫）。本地全过（当前 static 47 项 / `--full` 52 项，均 0 失败），已接入 Windows / Linux GTK4 CI（`Audit readiness self-check (v0.13.6)`）。
 - [x] 1.0 发布就绪清单草案 `docs/RELEASE_1.0_CHECKLIST.md`：R-7 / V-1 / G-1 阻塞项与版本 bump、全量门禁、产物与公告清单（**未 bump，`build.zig.zon` 仍为 0.10.9**）；`SECURITY.md` / `docs/GOVERNANCE.md` / `docs/ZILT.md` 文档索引同步。
 
 **审计执行（2026-12-26 按运行手册执行）**

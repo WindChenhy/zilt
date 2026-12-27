@@ -26,7 +26,7 @@
 ## 3. 发布前门禁（本地全绿；远端 CI 证据见 `ACCEPTANCE_v1.0.md`）
 
 - [x] `zig build` / `zig build -Doptimize=ReleaseFast`、`zig build check-docs` / `check-governance` / `check-plugin-api`
-- [x] `zig build test`（656/659 通过 / 2 skip / 仅 1 个既有 AppContainer D: 盘 ACL 环境失败；CI 全平台通过）
+- [x] `zig build test`（657/660 通过 / 2 skip / 仅 1 个既有 AppContainer D: 盘 ACL 环境失败；CI 全平台通过）
 - [x] `zig build test-packages`（9 模块测试）与 `node scripts/test-plugin-sdks.mjs`
 - [x] `node scripts/gen-official-index.mjs --check`、`node scripts/test-official-plugins.mjs`
 - [x] `node scripts/plugin-registry-e2e.mjs`（含审计新增 fail-fast 回归）

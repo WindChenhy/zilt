@@ -87,15 +87,24 @@ function diffLines(args) {
     active = { start, end };
     hunks.push(active);
   }
+  const prefixA = new Uint32Array(ops.length + 1);
+  const prefixB = new Uint32Array(ops.length + 1);
+  for (let i = 0; i < ops.length; i++) {
+    prefixA[i + 1] = prefixA[i] + (ops[i].kind !== 'add' ? 1 : 0);
+    prefixB[i + 1] = prefixB[i] + (ops[i].kind !== 'del' ? 1 : 0);
+  }
   const renderHunk = (h) => {
-    const slice = ops.slice(h.start, h.end);
-    const aCount = slice.filter((o) => o.kind !== 'add').length;
-    const bCount = slice.filter((o) => o.kind !== 'del').length;
-    const consumedA = ops.slice(0, h.start).filter((o) => o.kind !== 'add').length;
-    const consumedB = ops.slice(0, h.start).filter((o) => o.kind !== 'del').length;
+    const aCount = prefixA[h.end] - prefixA[h.start];
+    const bCount = prefixB[h.end] - prefixB[h.start];
+    const consumedA = prefixA[h.start];
+    const consumedB = prefixB[h.start];
     const aStart = aCount === 0 ? consumedA : consumedA + 1;
     const bStart = bCount === 0 ? consumedB : consumedB + 1;
-    const body = slice.map((o) => `${o.kind === 'add' ? '+' : o.kind === 'del' ? '-' : ' '}${o.text}`);
+    const body = [];
+    for (let i = h.start; i < h.end; i++) {
+      const o = ops[i];
+      body.push(`${o.kind === 'add' ? '+' : o.kind === 'del' ? '-' : ' '}${o.text}`);
+    }
     return [`@@ -${aStart},${aCount} +${bStart},${bCount} @@`, ...body].join('\n');
   };
   return {

@@ -23,10 +23,10 @@ const PNG = Buffer.from(
   'base64',
 );
 
-function frame(opcode, payload) {
+function frame(opcode, payload, fin = true) {
   const data = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8');
   const head = Buffer.alloc(data.length < 126 ? 2 : 4);
-  head[0] = 0x80 | opcode;
+  head[0] = (fin ? 0x80 : 0x00) | opcode;
   if (data.length < 126) head[1] = data.length;
   else { head[1] = 126; head.writeUInt16BE(data.length, 2); }
   return Buffer.concat([head, data]);
@@ -35,6 +35,7 @@ function frame(opcode, payload) {
 class MockCdp {
   constructor() {
     this.methods = [];
+    this.fragment = false;
     this.state = { text: 'Zilt Mock', selector: '#app', clicks: [], keys: [], scrolls: [] };
     this.server = createServer((req, res) => {
       if (req.url === '/json/list') {
@@ -66,7 +67,16 @@ class MockCdp {
           let msg;
           try { msg = JSON.parse(data.toString('utf8')); } catch { continue; }
           const result = this.handle(msg);
-          socket.write(frame(0x1, JSON.stringify({ id: msg.id, result })));
+          const out = Buffer.from(JSON.stringify({ id: msg.id, result }), 'utf8');
+          if (this.fragment) {
+            const cut = Math.max(1, Math.floor(out.length / 2));
+            socket.write(Buffer.concat([
+              frame(0x1, out.subarray(0, cut), false),
+              frame(0x0, out.subarray(cut), true),
+            ]));
+          } else {
+            socket.write(frame(0x1, out));
+          }
         }
       });
     });
@@ -173,6 +183,11 @@ async function main() {
     check((await client.call('input.keyboardKey', { key: 'Enter' })).ok && cdp.state.keys.includes('Enter'),
       'input.keyboardKey 派发 rawKeyDown/keyUp');
     check((await client.call('input.scroll', { x: 5, y: 6, deltaY: 120 })).ok, 'input.scroll 派发滚轮事件');
+    cdp.fragment = true;
+    const fragScroll = await client.call('input.scroll', { x: 7, y: 8, deltaY: 60 });
+    cdp.fragment = false;
+    check(fragScroll.ok && fragScroll.data.deltaY === 60,
+      'WS 分片响应（FIN=0 文本 + FIN=1 续帧）正确重组', JSON.stringify(fragScroll));
     const wait = await client.call('input.waitFor', { text: 'clicked', timeout_ms: 1000 });
     check(wait.ok && wait.data.matched === true, 'input.waitFor 等待页面文本出现');
     check((await client.call('input.assert', { selector: '#app', text: 'Hi', visible: true })).ok,

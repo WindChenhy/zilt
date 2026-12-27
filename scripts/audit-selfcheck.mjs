@@ -51,16 +51,23 @@ const docFiles = [
   'docs/security/AUDIT-2026-12-26.md', 'docs/security/THREAT_MODEL_0.13.md',
   'docs/security/EVIDENCE_PACK_0.13.md', 'docs/security/AUDIT_RUNBOOK_0.13.md',
 ];
-const claimRe = /已通过外部审计|已通过第三方审计|外部审计已通过|已通过独立安全审计|已通过外部安全审计/;
-const negatedRe = /不得|不能|不可|不将|不冒充|禁止|不是|并非|未执行|未获|不得将|不伪称|不能据此|未被否定|无未|没有/;
+const claimRe = /已通过外部审计|已通过第三方审计|外部审计已通过|已通过独立安全审计|已通过外部安全审计/g;
+const negatedRe = /不得|禁止|不冒充|不伪称|不能据此|未执行|未委托|未被否定|虚假表述/;
+const missingDocs = docFiles.filter((rel) => !exists(rel));
+record('诚实声明扫描：全部声明文档存在', missingDocs.length === 0, missingDocs.join(', '));
 let falseClaim = null;
 for (const rel of docFiles) {
   if (!exists(rel)) continue;
   for (const line of read(rel).split(/\r?\n/)) {
-    if (claimRe.test(line) && !negatedRe.test(line)) {
-      falseClaim = `${rel}: ${line.trim().slice(0, 120)}`;
-      break;
+    for (const m of line.matchAll(claimRe)) {
+      // 仅当否定/引用语境出现在 claim 邻近窗口内才豁免，避免同行无关词（如“没有”）掩盖虚假声明
+      const context = line.slice(Math.max(0, m.index - 40), m.index + m[0].length + 12);
+      if (!negatedRe.test(context)) {
+        falseClaim = `${rel}: ${line.trim().slice(0, 120)}`;
+        break;
+      }
     }
+    if (falseClaim) break;
   }
   if (falseClaim) break;
 }
@@ -101,7 +108,8 @@ const fixGuards = [
   ['scripts/agent-mcp.mjs', 'isSymbolicLink', 'AUD-R7-07 模板复制跳过符号链接'],
   ['scripts/agent-mcp.mjs', 'argv.push(appPath.path)', 'AUD-R7-02 shot 位置参数路径'],
   ['scripts/agent-mcp-core.mjs', "validateRelative(a.app)", 'AUD-R7-02 shot app 根内校验'],
-  ['plugins/official/markdown/bin/markdown.mjs', 'MAX_INLINE_DEPTH', 'AUD-R7-03 markdown 递归深度上限'],
+  // 复审修正：markdown 解析器嵌套天然 ≤2，原深度守卫为不可达死代码已移除；守卫改为回归用例断言
+  ['scripts/test-official-plugins.mjs', 'markdown 嵌套强调最多两层', 'AUD-R7-03 markdown 嵌套边界回归'],
   ['src/tools/plugin_registry.zig', 'InvalidPluginName', 'AUD-R7-04 registry v2 插件名校验'],
   ['src/tools/plugin_cli.zig', 'computeSigText', 'AUD-R7-05 publish 签名预计算 fail-fast'],
   ['frontend/dev_state.js', "'password'", 'AUD-R7-06 密码字段不落快照'],
@@ -110,7 +118,7 @@ const fixGuards = [
   ['plugins/official/diff/bin/diff.mjs', 'consumedA', 'AUD-R7-10 diff hunk 起始行修复'],
   ['plugins/official/upload/bin/upload.mjs', 'url credentials are not allowed', 'AUD-R7-11 upload 拒绝 URL 凭据'],
 ];
-for (const [file, token, label] of fixGuards) record(`整改守卫：${label}`, read(file).includes(token));
+for (const [file, token, label] of fixGuards) record(`整改守卫：${label}`, exists(file) && read(file).includes(token));
 
 // 6. 确定性证据门禁 + 官方索引检查
 runNode('check-security-evidence.mjs', 'scripts/check-security-evidence.mjs', ['--json']);

@@ -27,11 +27,30 @@ const MAX_LOG_BYTES = 8 * 1024 * 1024;
 function readTextTail(file, maxBytes) {
   const st = statSync(file);
   if (st.size <= maxBytes) return { text: readFileSync(file, 'utf8'), truncated: false };
+  const start = st.size - maxBytes;
+  const readStart = start > 0 ? start - 1 : 0; // 多读前一个字节以判断截断点是否在行首
+  const want = st.size - readStart;
   const fd = openSync(file, 'r');
   try {
-    const buf = Buffer.alloc(maxBytes);
-    const got = readSync(fd, buf, 0, maxBytes, st.size - maxBytes);
-    return { text: buf.subarray(0, got).toString('utf8'), truncated: true };
+    const buf = Buffer.alloc(want);
+    let got = 0;
+    while (got < want) {
+      const n = readSync(fd, buf, got, want - got, readStart + got);
+      if (n <= 0) break; // 短读或并发截断：保留已读部分
+      got += n;
+    }
+    let view = buf.subarray(0, got);
+    if (start > 0) {
+      if (view[0] !== 0x0a) {
+        // 截断点位于行中：丢弃首个残行（含半个 UTF-8 序列/不完整行）
+        const nl = view.indexOf(0x0a);
+        view = nl >= 0 && nl + 1 < view.length ? view.subarray(nl + 1) : Buffer.alloc(0);
+      } else {
+        view = view.subarray(1);
+      }
+    }
+    while (view.length > 0 && (view[0] & 0xc0) === 0x80) view = view.subarray(1);
+    return { text: view.toString('utf8'), truncated: true };
   } finally {
     closeSync(fd);
   }
@@ -290,6 +309,7 @@ function escapeHtml(s) {
 function countFiles(dir) {
   let n = 0;
   for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isSymbolicLink()) continue; // 与 copyTree 保持一致：不复制符号链接
     if (e.isDirectory()) n += countFiles(join(dir, e.name));
     else n += 1;
   }

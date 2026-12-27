@@ -7,6 +7,7 @@ import { writeFileSync } from 'node:fs';
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+const DISCOVERY_TIMEOUT_MS = 5000;
 
 export class CdpClient {
   constructor(wsUrl) {
@@ -17,6 +18,8 @@ export class CdpClient {
     this.nextId = 1;
     this.pending = new Map();
     this.fragments = [];
+    this.fragmentOpcode = null;
+    this.fragmentBytes = 0;
     this.closed = false;
   }
 
@@ -72,9 +75,10 @@ export class CdpClient {
   }
 
   drainFrames() {
-    while (this.buffer.length >= 2) {
+    while (!this.closed && this.buffer.length >= 2) {
       const b0 = this.buffer[0];
       const b1 = this.buffer[1];
+      const fin = (b0 & 0x80) !== 0;
       const opcode = b0 & 0x0f;
       const masked = (b1 & 0x80) !== 0;
       let len = b1 & 0x7f;
@@ -88,7 +92,7 @@ export class CdpClient {
         len = Number(this.buffer.readBigUInt64BE(2));
         offset = 10;
       }
-      if (!Number.isSafeInteger(len) || len < 0 || len > MAX_FRAME_BYTES) {
+      if (!Number.isSafeInteger(len) || len > MAX_FRAME_BYTES) {
         this.close();
         return;
       }
@@ -103,29 +107,46 @@ export class CdpClient {
       this.buffer = this.buffer.subarray(offset + maskLen + len);
       if (opcode === 0x9) { this.sendFrame(0xa, payload); continue; }
       if (opcode === 0x8) { this.close(); return; }
-      if (opcode === 0x1 || opcode === 0x2 || opcode === 0x0) {
+      if (opcode === 0xa) continue;
+      if (opcode === 0x1 || opcode === 0x2) {
+        if (this.fragmentOpcode !== null) { this.close(); return; }
+        if (fin) {
+          this.handleMessage(opcode, payload);
+          continue;
+        }
+        this.fragmentOpcode = opcode;
+        this.fragments = [payload];
+        this.fragmentBytes = payload.length;
+        if (this.fragmentBytes > MAX_MESSAGE_BYTES) { this.close(); return; }
+        continue;
+      }
+      if (opcode === 0x0) {
+        if (this.fragmentOpcode === null) { this.close(); return; }
         this.fragments.push(payload);
-        const total = this.fragments.reduce((n, b) => n + b.length, 0);
-        if (total > MAX_MESSAGE_BYTES) {
-          this.close();
-          return;
-        }
-        if (opcode === 0x1 || (opcode === 0x0 && (b0 & 0x80) === 0)) {
-          const text = Buffer.concat(this.fragments).toString('utf8');
-          this.fragments = [];
-          let msg;
-          try { msg = JSON.parse(text); } catch { continue; }
-          if (msg.id !== undefined) {
-            const waiter = this.pending.get(msg.id);
-            if (!waiter) continue;
-            this.pending.delete(msg.id);
-            clearTimeout(waiter.timer);
-            if (msg.error) waiter.reject(new Error(msg.error.message || 'CDP error'));
-            else waiter.resolve(msg.result);
-          }
-        }
+        this.fragmentBytes += payload.length;
+        if (this.fragmentBytes > MAX_MESSAGE_BYTES) { this.close(); return; }
+        if (!fin) continue;
+        const startOpcode = this.fragmentOpcode;
+        const data = Buffer.concat(this.fragments);
+        this.fragments = [];
+        this.fragmentOpcode = null;
+        this.fragmentBytes = 0;
+        this.handleMessage(startOpcode, data);
       }
     }
+  }
+
+  handleMessage(opcode, payload) {
+    if (opcode !== 0x1) return; // CDP 为 JSON-RPC 文本消息；二进制帧忽略
+    let msg;
+    try { msg = JSON.parse(payload.toString('utf8')); } catch { return; }
+    if (msg.id === undefined) return;
+    const waiter = this.pending.get(msg.id);
+    if (!waiter) return;
+    this.pending.delete(msg.id);
+    clearTimeout(waiter.timer);
+    if (msg.error) waiter.reject(new Error(msg.error.message || 'CDP error'));
+    else waiter.resolve(msg.result);
   }
 
   sendFrame(opcode, payload) {
@@ -177,10 +198,7 @@ export class CdpClient {
 
 export async function discoverPage(port = 9223) {
   const url = `http://127.0.0.1:${port}/json/list`;
-  const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-    ? AbortSignal.timeout(5000)
-    : undefined;
-  const res = await fetch(url, signal ? { signal } : {});
+  const res = await fetch(url, { signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`CDP discovery failed: HTTP ${res.status}`);
   const targets = await res.json();
   const page = (Array.isArray(targets) ? targets : []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);

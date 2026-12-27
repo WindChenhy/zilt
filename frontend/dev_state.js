@@ -29,6 +29,10 @@
     if (!el || !VALID_KEY.test(el.id || '')) return null;
     return el.id;
   }
+  // 密码字段不持久化（save/restore 共用同一判断）
+  function isPasswordField(el) {
+    return String(el?.type || '').toLowerCase() === 'password';
+  }
   function entries(map, limit) {
     const out = [];
     for (const [key, value] of map) {
@@ -64,7 +68,7 @@
     }
     const drafts = new Map();
     for (const el of doc.querySelectorAll('input, textarea, select')) {
-      if (String(el.type || '').toLowerCase() === 'password') continue; // 不持久化密码字段
+      if (isPasswordField(el)) continue; // 不持久化密码字段
       const k = keyOf(el) || el.getAttribute('name');
       if (VALID_KEY.test(k || '')) drafts.set(k, String(el.value ?? ''));
     }
@@ -111,7 +115,7 @@
     }
     const drafts = toMap(state.drafts, MAX_ENTRIES);
     for (const el of doc.querySelectorAll('input, textarea, select')) {
-      if (String(el.type || '').toLowerCase() === 'password') continue;
+      if (isPasswordField(el)) continue;
       const k = keyOf(el) || el.getAttribute('name');
       if (drafts.has(k)) el.value = drafts.get(k);
     }

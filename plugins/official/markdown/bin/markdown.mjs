@@ -75,10 +75,10 @@ function esc(text) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-const MAX_INLINE_DEPTH = 16;
-
-function inline(text, links, depth = 0) {
-  if (depth >= MAX_INLINE_DEPTH) return esc(text);
+// 说明：本解析器的 strong/em 均以「首个闭合定界符」切分内容，
+// strong 内容不含 `**`、em 内容不含 `*`，递归深度天然 ≤ 2，不存在深层递归栈溢出；
+// 不再保留不可达的深度守卫（复审修正 AUD-R7-03）。
+function inline(text, links) {
   let out = '';
   let i = 0;
   while (i < text.length) {
@@ -99,11 +99,11 @@ function inline(text, links, depth = 0) {
     }
     if (text.startsWith('**', i)) {
       const end = text.indexOf('**', i + 2);
-      if (end > i + 2) { out += `<strong>${inline(text.slice(i + 2, end), links, depth + 1)}</strong>`; i = end + 2; continue; }
+      if (end > i + 2) { out += `<strong>${inline(text.slice(i + 2, end), links)}</strong>`; i = end + 2; continue; }
     }
     if (ch === '*') {
       const end = text.indexOf('*', i + 1);
-      if (end > i + 1) { out += `<em>${inline(text.slice(i + 1, end), links, depth + 1)}</em>`; i = end + 1; continue; }
+      if (end > i + 1) { out += `<em>${inline(text.slice(i + 1, end), links)}</em>`; i = end + 1; continue; }
     }
     if (ch === '`') {
       const end = text.indexOf('`', i + 1);

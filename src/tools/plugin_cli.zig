@@ -882,6 +882,30 @@ fn warnStaleSig(alloc: std.mem.Allocator, registry_path: []const u8) void {
     } else |_| {}
 }
 
+/// 写入 registry（原子替换）并按需写 `<registry>.sig`。
+/// 审计整改（AUD-R7-05 补强）：签名内容在写 registry 之前已由调用方算好；
+/// 若 `.sig` 阶段写失败，显式提示「registry 已更新、签名仍是旧的」以便补签，而非静默返回。
+fn writeRegistryAndSig(
+    io: Io,
+    a: std.mem.Allocator,
+    path: []const u8,
+    rendered: []const u8,
+    sig_text: ?[]const u8,
+) !void {
+    if (std.fs.path.dirname(path)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
+    writeTextAtomic(io, a, path, rendered) catch |e| {
+        print("zilt plugin publish: 写 {s} 失败：{s}\n", .{ path, @errorName(e) });
+        return error.RegistryWriteFailed;
+    };
+    if (sig_text) |t| {
+        const sig_path = try std.fmt.allocPrint(a, "{s}.sig", .{path});
+        writeTextAtomic(io, a, sig_path, t) catch |e| {
+            print("zilt plugin publish: registry 已写入 {s}，但签名 {s} 写入失败：{s}——请用 `zilt plugin registry sign` 补签\n", .{ path, sig_path, @errorName(e) });
+            return error.SignatureWriteFailed;
+        };
+    }
+}
+
 fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     if (args.len == 0 or eqlStr(u8, args[0], "--help") or eqlStr(u8, args[0], "-h")) {
         print(
@@ -1065,47 +1089,28 @@ fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     };
 
     // 签名先算后写：密钥/种子错误时在写 registry 之前失败（不留半写状态）。
+    // stdout 模式不落盘 .sig，无需计算签名（避免无用计算，也保持旧版仅提示不报错的行为）。
+    const has_output = o.out != null or o.registry != null;
     var sig_text: ?[]u8 = null;
-    defer if (sig_text) |t| a.free(t);
-    if (sign_key_raw) |sk| {
-        sig_text = computeSigText(a, rendered, sk) catch |e| {
-            print("zilt plugin publish: 签名生成失败：{s}（未写入 registry）\n", .{@errorName(e)});
-            return 1;
-        };
+    if (has_output) {
+        if (sign_key_raw) |sk| {
+            sig_text = computeSigText(a, rendered, sk) catch |e| {
+                print("zilt plugin publish: 签名生成失败：{s}（未写入 registry）\n", .{@errorName(e)});
+                return 1;
+            };
+        }
     }
 
     if (o.out) |path| {
-        if (std.fs.path.dirname(path)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
-        writeTextAtomic(io, a, path, rendered) catch |e| {
-            print("zilt plugin publish: 写 {s} 失败：{s}\n", .{ path, @errorName(e) });
-            return 1;
-        };
+        writeRegistryAndSig(io, a, path, rendered, sig_text) catch return 1;
         print("registry 已写入: {s}（{s} v{s}）\n", .{ path, m.name, m.version });
-        if (sig_text) |t| {
-            const sig_path = std.fmt.allocPrint(a, "{s}.sig", .{path}) catch return 1;
-            writeTextAtomic(io, a, sig_path, t) catch |e| {
-                print("zilt plugin publish: 签名写入失败：{s}\n", .{@errorName(e)});
-                return 1;
-            };
-            print("签名已写入: {s}.sig\n", .{path});
-        } else warnStaleSig(alloc, path);
+        if (sig_text != null) print("签名已写入: {s}.sig\n", .{path}) else warnStaleSig(alloc, path);
         return 0;
     }
     if (o.registry) |path| {
-        if (std.fs.path.dirname(path)) |d| Io.Dir.cwd().createDirPath(io, d) catch {};
-        writeTextAtomic(io, a, path, rendered) catch |e| {
-            print("zilt plugin publish: 写 {s} 失败：{s}\n", .{ path, @errorName(e) });
-            return 1;
-        };
+        writeRegistryAndSig(io, a, path, rendered, sig_text) catch return 1;
         print("registry 已更新: {s}（{s} v{s}）\n", .{ path, m.name, m.version });
-        if (sig_text) |t| {
-            const sig_path = std.fmt.allocPrint(a, "{s}.sig", .{path}) catch return 1;
-            writeTextAtomic(io, a, sig_path, t) catch |e| {
-                print("zilt plugin publish: 签名写入失败：{s}\n", .{@errorName(e)});
-                return 1;
-            };
-            print("签名已写入: {s}.sig\n", .{path});
-        } else warnStaleSig(alloc, path);
+        if (sig_text != null) print("签名已写入: {s}.sig\n", .{path}) else warnStaleSig(alloc, path);
         return 0;
     }
     if (sign_key_raw != null) {

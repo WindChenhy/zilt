@@ -360,7 +360,10 @@ async function testV0131Plugins() {
       const deep = await client.call('renderMarkdown', { text: '**'.repeat(8000) + 'x' + '**'.repeat(8000) });
       const deepText = toolText(deep);
       check(typeof deepText.html === 'string' && deepText.html.includes('x') && deepText.html.length < 40000,
-        '审计：markdown 深层嵌套有递归上限，不栈溢出', deepText.html.length);
+        '审计：markdown 大输入输出有界（32001 字符嵌套标记不失控展开）', deepText.html.length);
+      const nested = toolText(await client.call('renderMarkdown', { text: '**a *b* c**' }));
+      check(nested.html === '<p><strong>a <em>b</em> c</strong></p>',
+        'markdown 嵌套强调最多两层且渲染正确（解析器天然有界，无深层递归）', nested.html);
     } finally { client.close(); }
   }
 
@@ -459,6 +462,16 @@ async function testV0131Plugins() {
         badTime = String(err.message).includes('invalid mtime');
       }
       check(badTime, '审计：archive 拒绝非法 mtime（不触发 RangeError）');
+      let badType = false;
+      try { await client.call('createZip', { files: [{ path: 'a.txt', text: 'x' }], mtime: true }); } catch (err) {
+        badType = String(err.message).includes('invalid mtime');
+      }
+      check(badType, '审计：archive 拒绝非字符串/数字 mtime（不静默变成 1970）');
+      const nullTime = toolText(await client.call('createZip', {
+        files: [{ path: 'null.txt', text: 'n' }], name: 'null.zip', mtime: null,
+      }));
+      check(nullTime.entries === 1 && nullTime.path === 'archives/null.zip',
+        'archive mtime: null 视作未传（使用当前时间）', JSON.stringify(nullTime));
     } finally { client.close(); }
   }
 
