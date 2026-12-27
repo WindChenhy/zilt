@@ -13,7 +13,7 @@
 | 1.x 冻结 | [API_FREEZE.md](API_FREEZE.md) 列出的能力枚举、`window.zilt` 顶层面、CLI 顶层命令、WML 属性、插件 v2 契约与错误/事件名冻结：不删除、不改名、不破坏既有语义；新增按 minor 追加并同 PR 登记 |
 
 版本号唯一来源 `src/zilt/version.zig`；文档数字由 `zig build check-docs` 校验，治理清单由
-`zig build check-governance` 校验。`build.zig.zon` 版本与发布 tag 在发版流程同步（当前仓库已 bump 到 `1.0.0`，2026-12-26 完成发布前门禁验证；tag/签名包待发布执行）。
+`zig build check-governance` 校验。`build.zig.zon` 版本与发布 tag 在发版流程同步（当前仓库为 `1.0.0`；2026-12-26 完成发布前门禁验证，2026-12-27 发布 tag `v1.0.0` 与 GitHub Release；Windows 附件未签名、macOS/Linux 公证包未随附件分发）。
 
 ## 2. API 冻结流程
 

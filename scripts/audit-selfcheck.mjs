@@ -162,6 +162,6 @@ if (asJson) {
     if (!c.ok) console.log(`  FAIL ${c.name}${c.detail ? ` :: ${c.detail}` : ''}`);
   }
   console.log(`audit-selfcheck (${report.mode}): ${report.ok ? 'OK' : `${failures.length} failure(s)`} — ` +
-    `1.0.0；第三方外审未执行（内部深度审计已完成），tag/签名发行包待维护者执行`);
+    `1.0.0；第三方外审未执行（内部深度审计已完成），v1.0.0 已发布（Windows x64 附件未签名，详见 docs/RELEASE_1.0_CHECKLIST.md §4）`);
 }
 process.exit(report.ok ? 0 : 1);

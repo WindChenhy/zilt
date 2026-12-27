@@ -23,7 +23,7 @@
 - 真机验证缺口（V-1）：macOS / Linux / iOS 真机行为验证按项目纪律暂缓；以模拟器 / emulator CI 与编译对齐为验证边界。
 - 插件沙箱 `auto` 在 OS 沙箱不可用时降级 `cooperative`（`sandboxMode` 如实上报，高安全场景建议 `strict`）。
 - 社区运营、多语言文档、公共插件市场不排期。
-- 发行包边界：GitHub Release 由 CI 构建并附带 Windows x64 `setup.exe` + `zip`；Windows 签名步骤仅在配置仓库证书 secrets 时自动执行；macOS / Linux 原生安装包与公证不随本次 Release 附件分发，不宣称已完成公证。
+- 发行包边界：本次 `v1.0.0` GitHub Release 由 CI 构建并附带 Windows x64 `setup.exe` + `zip`（**未签名**：仓库未配置签名证书 secrets，`Sign artifacts (signtool, RFC3161)` 步骤跳过）；macOS / Linux 原生安装包与公证不随本次 Release 附件分发，不宣称已完成公证。
 
 ## 升级提示
 

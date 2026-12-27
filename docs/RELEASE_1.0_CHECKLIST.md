@@ -1,7 +1,7 @@
-# Zilt 1.0 发布就绪清单（1.0.0 版本 bump 与门禁验证完成，2026-12-26）
+# Zilt 1.0 发布清单（1.0.0 已发布，2026-12-27）
 
 > 对应 [`ROADMAP.md`](ROADMAP.md)「1.0 发布准备」。
-> **状态：`1.0.0` 已具备发布条件；2026-12-27 由 release tag `v1.0.0` 触发 CI `Package (NSIS + zip)` 与 `Sign & Release` 发布 GitHub Release（执行证据见 §4）。**
+> **状态：`1.0.0` 已发布（2026-12-27）：tag `v1.0.0`（提交 `1a80642`）触发 CI `52089545400` success 并发布 GitHub Release（Windows x64 `setup.exe` + `zip` 未签名附件）；第三方外审未委托、macOS/Linux 签名公证未执行（见 §4）。**
 > 第三方独立认证外审未委托；本次以按运行手册执行的深度审计与整改闭环（[`AUDIT-2026-12-26.md`](security/AUDIT-2026-12-26.md)，
 > 11 项发现全部修复带回归）作为 1.0 审计依据，R-7 第三方外审作为可选弹性增强如实披露。
 
@@ -36,13 +36,13 @@
 - [x] iOS 模拟器 / Android 模拟器 CI 绿（0.13.4 代码基线 `fa9e628`：`51598316832` / `51598316796`）
 - [x] `docs/ACCEPTANCE_v0.13.md` 0.13.6 与 `docs/ACCEPTANCE_v1.0.md` 按实际结果填写（第三方外审未执行保持未勾，不虚标）
 
-## 4. 发布动作（2026-12-27 执行；证据回填）
+## 4. 发布动作（2026-12-27 已执行）
 
-- [ ] 创建 release tag `v1.0.0` 并推送
-- [ ] 生成签名发行包（Windows / macOS / Linux）并按 `SECURITY.md` 与 CI `RPM / AUR / package signing`、Windows `Signtool` 步骤签名/公证；归档校验和与签名清单
-- [ ] 发布 `RELEASE_NOTES_1.0.0.md` 为 GitHub Release，核对 `SECURITY.md` 支持版本表
+- [x] 创建 annotated release tag `v1.0.0`（指向提交 `1a80642`）并推送；tag CI run `52089545400` **success**（attempt 1，含 `Package (NSIS + zip)` 与 `Sign & Release`）；同提交 main CI `52089545647`、macOS `52089545712`、Android `52089545426` 均 success（attempt 1）；iOS `52089545376` success（attempt 4，前 3 次纯队列超时重跑）
+- [x] GitHub Release 已发布：<https://github.com/WindChenhy/zilt/releases/tag/v1.0.0>（Latest），正文采用 `docs/RELEASE_NOTES_1.0.0.md`（附 `v0.10.8...v1.0.0` compare 链接）；附件为 CI 构建的 `Zilt-1.0.0-x64-setup.exe`（1,373,235 B，sha256 `d455999ee8160a6fcc2b4c3acc2f41b09c5ae695bdca9150611405bdac60d47f`）与 `Zilt-1.0.0-x64.zip`（4,144,522 B，sha256 `4f421513e32622a25925d95f7cb76a7f052733664c9ba2cacbc501c6b32461fa`）
+- [ ] 签名 / 公证发行包：**未执行**——`Sign artifacts (signtool, RFC3161)` 因仓库未配置 `WINDOWS_CERTIFICATE_BASE64` / `WINDOWS_CERTIFICATE_PASSWORD` secrets 被跳过（附件未签名）；macOS / Linux 原生安装包与公证不随本次 Release 附件分发，待配置凭据后补发
 - [ ] 若后续委托第三方独立安全审计：按 `AUDIT_RUNBOOK_0.13.md` 启动，报告归档 `docs/security/AUDIT-*.md` 并回填
-- [ ] **禁止**在未获第三方报告时宣称「已通过外部安全审计」
+- [ ] **禁止**在未获第三方报告时宣称「已通过外部安全审计」（本次发布材料严格按 R-7 如实披露）
 
 ## 5. 已知边界与残余风险（1.0 披露）
 

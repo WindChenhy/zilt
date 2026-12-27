@@ -122,6 +122,6 @@
 
 **审计执行（2026-12-26 按运行手册执行）**
 - [x] 深度安全审计执行与整改闭环：`docs/security/AUDIT-2026-12-26.md` 记录 11 项发现（1 项功能契约、4 Medium、6 Low）全部修复并带回归断言；无开放 Critical/High；`audit-selfcheck --full` 静态 22 项/全量 27 项均通过（详见 `docs/ACCEPTANCE_v1.0.md`）。
-- [x] 1.0.0 版本 bump 与发布门禁验证完成（`build.zig.zon` / `src/project.zig` / `npm` → 1.0.0；`PLUGIN_API.md` 重建；详见 `docs/RELEASE_1.0_CHECKLIST.md` 与 `docs/ACCEPTANCE_v1.0.md`；**未打 tag / 未生成签名发行包**）。
+- [x] 1.0.0 版本 bump 与发布门禁验证完成（`build.zig.zon` / `src/project.zig` / `npm` → 1.0.0；`PLUGIN_API.md` 重建；详见 `docs/RELEASE_1.0_CHECKLIST.md` 与 `docs/ACCEPTANCE_v1.0.md`；**2026-12-27 已发布 tag `v1.0.0` + GitHub Release（Windows x64 未签名 setup.exe/zip 附件；macOS/Linux 公证包未随附件分发）**）。
 - [ ] 独立第三方认证外审与报告归档：**未委托 / 未执行**（R-7 如实保留；本次为非第三方深度审计，不虚称外审；第三方报告 `docs/security/AUDIT-*.md` 待后续委托）。
 - [x] 远端 CI 取证：提交 `bf52391` 的主 CI `51804533362`（Windows / Linux GTK4 的 `Audit readiness self-check (v0.13.6)`、`Pre-audit security evidence check (v0.13.5)`、`Unit tests` 均 success）与 macOS `51804533351` 均 **success**（attempt 1）；最终 1.0.0 提交 CI 证据见 `docs/ACCEPTANCE_v1.0.md`。

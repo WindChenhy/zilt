@@ -1,4 +1,4 @@
-# v1.0.0 发布准备验收清单（2026-12-26）
+# v1.0.0 发布验收清单（2026-12-26 准备 / 2026-12-27 发布）
 
 > 对应 [`ROADMAP.md`](ROADMAP.md)「1.0 发布准备」与 [`RELEASE_1.0_CHECKLIST.md`](RELEASE_1.0_CHECKLIST.md)。
 > 纪律：只勾选有**命令输出 / CI 断言 / 单测**证据的项；第三方独立外审未执行保持未勾，不虚标；真机验证按既定边界如实标注。
@@ -22,7 +22,7 @@
 
 - [x] V-1 真机验证：macOS / Linux / iOS 真机项按既定纪律暂缓，验证边界为模拟器 / emulator CI + 编译对齐；相关能力文档逐项标注（不虚勾真机验证）。
 - [x] R-8 等残余风险在 `docs/RELEASE_1.0_CHECKLIST.md` §5 与 `AUDIT-2026-12-26.md` §4 如实披露。
-- [x] 未创建 release tag、未生成签名发行包：发布动作保留在 `RELEASE_1.0_CHECKLIST.md` §4 待维护者执行。
+- [x] 发布执行（2026-12-27）：annotated tag `v1.0.0`（提交 `1a80642`）推送后 tag CI `52089545400` **success**（含 `Package (NSIS + zip)` / `Sign & Release`），GitHub Release 已发布 <https://github.com/WindChenhy/zilt/releases/tag/v1.0.0>，附件 `Zilt-1.0.0-x64-setup.exe` / `Zilt-1.0.0-x64.zip`（Windows x64，**未签名**：`Sign artifacts (signtool, RFC3161)` 因未配置证书 secrets 跳过）；同提交 main CI `52089545647`、macOS `52089545712`、Android `52089545426` success（attempt 1）、iOS `52089545376` success（attempt 4，前 3 次纯队列超时重跑）；签名/公证安装包与第三方外审未执行保持未勾（见 `RELEASE_1.0_CHECKLIST.md` §4）。
 
 ## 全量门禁（本地）
 
