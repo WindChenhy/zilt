@@ -984,7 +984,10 @@ jobs:
   macos-release:
     name: Package macOS (Universal DMG + MAS pkg)
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-15
+    # v1.0.1：macos-15（arm64）runner 队列饥饿常被 15 分钟队列超时取消（v1.0.1 tag 首跑
+    # 连续 3 次 attempt 仅此 job 被 cancelled）；bundle.sh 显式交叉构建 x86_64+arm64
+    # 双 slice（不依赖宿主架构），改在 macos-15-intel 构建同一 Universal 产物。
+    runs-on: macos-15-intel
     timeout-minutes: 40
     # secrets 不能直接出现在 step 级 if：统一提升到 job env，条件判断走 env.*
     env:
