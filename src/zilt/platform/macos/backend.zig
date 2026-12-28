@@ -25,6 +25,7 @@ const keychain = @import("keychain.zig");
 const store_mod = @import("../../store.zig");
 const system_api = @import("../../system_api.zig");
 const updater = @import("../../updater.zig");
+const patch_mod = @import("../../patch.zig");
 const power = @import("../../power.zig");
 const shell_mod = @import("../../shell.zig");
 const sysinfo_mod = @import("../../sysinfo.zig");
@@ -47,6 +48,7 @@ const geom = @import("../../window_geometry.zig");
 const ws_std = @import("../../ws_std.zig");
 const net = @import("../../net.zig");
 const profile = @import("../../webview_profile.zig");
+const binary_frame = @import("../../binary_frame.zig");
 const builtin = @import("builtin");
 
 const Id = objc.Id;
@@ -86,11 +88,16 @@ const probe_js =
     \\      new Promise(function(resolve) { setTimeout(function() { resolve(false); }, 2000); }),
     \\    ]);
     \\  } catch (e) { chOk = false; }
+    \\  let binOk = false;
+    \\  try {
+    \\    const b = await window.zilt.binary.request(16 * 1024);
+    \\    binOk = !!b && b.match === true && b.size === 16 * 1024;
+    \\  } catch (e) { binOk = false; }
     \\  window.webkit.messageHandlers.zilt.postMessage({zilt:1,kind:"event",
     \\    name:"__zilt.macosProbe",
     \\    payload:{hasZilt: typeof window.zilt !== "undefined", greet: greet && greet.message || null,
     \\             err: err, eval2: eval2, evalErr: evalErr, protoOk: protoOk, protoErr: protoErr,
-    \\             chOk: chOk, title: document.title, href: location.href}});
+    \\             chOk: chOk, binOk: binOk, title: document.title, href: location.href}});
     \\})();
 ;
 
@@ -175,6 +182,8 @@ fn Backend(comptime config: Config) type {
         updater_env: ?updater.Env = null,
         updater_url_override: ?[]u8 = null,
         updater_ok: bool = false,
+        /// v1.0.1-i：Config.Update.auto_restart（暂存成功后自动拉起重启接力 helper）
+        updater_auto_restart: bool = false,
         /// v0.5.8：系统事件观察者（NSWorkspace 电源/会话 + 分布式主题通知）
         system_observer: ?Id = null,
         workspace_notes: u32 = 0,
@@ -196,6 +205,8 @@ fn Backend(comptime config: Config) type {
         /// 决策回传后 spawn/external；缺省/超时 fail-closed deny）
         pending_new_windows: std.ArrayListUnmanaged(PendingNewWindow) = .empty,
         next_new_window_id: i64 = 1,
+        /// v1.0.1-i：二进制 IPC 帧化通道待发脚本队列（postBinary → drain 逐帧 evaluate）
+        bin_queue: std.ArrayListUnmanaged(BinItem) = .empty,
         /// v1.0.1-h：CLI 截图模式（ZILT_SHOT_OUT；与 Windows zilt shot 同一环境契约）
         shot_out: ?[]u8 = null,
         shot_settle_ms: u32 = 500,
@@ -218,6 +229,16 @@ fn Backend(comptime config: Config) type {
         fn main() !void {
             inst.smoke_ms = parseSmokeMs(env("ZILT_SMOKE_TEST_MS"));
             log.initFileLog("zilt.log");
+            // v1.0.1-i：重启接力拦截（`<exe> --zilt-restart <target>`）——与 Windows/Linux 同语义：
+            // helper 等旧实例退出 → 拉起新版观察 3s → 失败回滚后退出，不进入 GUI 主流程。
+            if (restartHelperTarget()) |target| {
+                const t = inst.alloc.dupe(u8, target) catch null;
+                if (t) |owned| {
+                    defer inst.alloc.free(owned);
+                    runRestartHelperMacos(owned);
+                }
+                std.process.exit(0);
+            }
             log.print("[macos] platform=macos smoke_ms={d}", .{inst.smoke_ms});
 
             // v0.8.4：headless/server 模式（与 Windows/Linux 同一份实现）——在
@@ -368,6 +389,12 @@ fn Backend(comptime config: Config) type {
         const OutItem = struct {
             window_id: u32,
             json: []u8,
+        };
+
+        /// v1.0.1-i：二进制帧待发脚本（每条 = `window.__ziltBinaryFrame(ad, '<b64>')`）
+        const BinItem = struct {
+            window_id: u32,
+            script: []u8,
         };
 
         /// v0.4.5 外观：标题栏三态 + 透明（config 驱动）
@@ -2312,7 +2339,8 @@ fn Backend(comptime config: Config) type {
                 log.print("[updater] env build failed: {s}", .{@errorName(err)});
                 return;
             };
-            log.print("[updater] ready (channel={s})", .{@tagName(self.updater_env.?.channel)});
+            self.updater_auto_restart = uc.auto_restart;
+            log.print("[updater] ready (channel={s} auto_restart={})", .{ @tagName(self.updater_env.?.channel), uc.auto_restart });
         }
 
         /// v0.11.5：更新健康确认（对齐 Windows / Linux）——新版本跑满 10s 才清理
@@ -2382,15 +2410,91 @@ fn Backend(comptime config: Config) type {
             }
         }
 
-        /// 后台更新流：检查 → 下载验签 → staging（.app 束整树替换 / 裸二进制单文件）。
-        /// v0.5.7 仅全量下载；差分/补丁与 auto_restart 仍为缺口（健康确认 v0.11.5 已对齐）。
+        /// 读取二进制文件全部字节（NSData；更新差分基线用）。
+        fn readFileBytesAlloc(self: *Self, path: []const u8, max: usize) ?[]u8 {
+            const data = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) ?Id)(
+                objc.cls("NSData"), objc.sel("dataWithContentsOfFile:"), objc.nsString(path.ptr, path.len),
+            ) orelse return null;
+            const len: c_ulong = msg0(c_ulong, data, "length");
+            if (len == 0 or len > max) return null;
+            const raw = msg0(?*const anyopaque, data, "bytes") orelse return null;
+            const bytes: []const u8 = @as([*]const u8, @ptrCast(raw))[0..@intCast(len)];
+            return self.alloc.dupe(u8, bytes) catch null;
+        }
+
+        /// v1.0.1-i：差分更新（裸二进制路径，对齐 Linux v0.3.1 / Windows v0.1.5）：
+        /// 基线 sha 校验 → 下载补丁 → 补丁 sha256+ed25519 验签 → applyPatch →
+        /// 结果 sha256+ed25519 复核 → stageBytes。任一步失败返回 false（回退全量）。
+        /// `.app` 束不走差分（代码签名/公证覆盖整束，单文件替换会使签名失效）。
+        fn tryPatchUpdateMacos(self: *Self, p: *const updater.PatchInfo, m: *const updater.Manifest, uenv: *const updater.Env) bool {
+            const alloc = self.alloc;
+            log.print("[updater] patch path: {s} -> {s}", .{ p.from, m.version });
+
+            const current = self.readFileBytesAlloc(uenv.exe_path, 512 * 1024 * 1024) orelse {
+                log.print("[updater] patch: read current exe failed", .{});
+                return false;
+            };
+            defer alloc.free(current);
+            log.print("[updater] patch: current exe {d} bytes", .{current.len});
+
+            const cur_hex = updater.sha256Hex(alloc, current) catch return false;
+            defer alloc.free(cur_hex);
+            if (!std.ascii.eqlIgnoreCase(cur_hex, p.from_sha256)) {
+                log.print("[updater] patch base mismatch (current {s} != from {s}) -> full download", .{ cur_hex, p.from_sha256 });
+                return false;
+            }
+
+            const patch_bytes = uenv.fetcher.fetchFn(uenv.fetcher.ctx, alloc, p.url) catch |e| {
+                log.print("[updater] patch fetch failed ({s}): {s}", .{ p.url, @errorName(e) });
+                return false;
+            };
+            defer alloc.free(patch_bytes);
+            log.print("[updater] patch: downloaded {d} bytes", .{patch_bytes.len});
+            const patch_hex = updater.sha256Hex(alloc, patch_bytes) catch return false;
+            defer alloc.free(patch_hex);
+            if (!std.ascii.eqlIgnoreCase(patch_hex, p.sha256)) {
+                log.print("[updater] patch sha256 mismatch ({s} != {s})", .{ patch_hex, p.sha256 });
+                return false;
+            }
+            updater.verifyArtifact(patch_bytes, p.signature, uenv.public_key) catch {
+                log.print("[updater] patch signature invalid", .{});
+                return false;
+            };
+
+            const new_bytes = patch_mod.applyPatch(alloc, current, patch_bytes) catch |e| {
+                log.print("[updater] patch apply failed: {s}", .{@errorName(e)});
+                return false;
+            };
+            defer alloc.free(new_bytes);
+
+            const new_hex = updater.sha256Hex(alloc, new_bytes) catch return false;
+            defer alloc.free(new_hex);
+            if (!std.ascii.eqlIgnoreCase(new_hex, m.sha256)) {
+                log.print("[updater] patched result sha256 != manifest -> full download", .{});
+                return false;
+            }
+            updater.verifyArtifact(new_bytes, m.signature, uenv.public_key) catch {
+                log.print("[updater] patched result signature invalid", .{});
+                return false;
+            };
+            updater.stageBytes(alloc, uenv.exe_path, new_bytes) catch |e| {
+                log.print("[updater] patch stage failed: {s}", .{@errorName(e)});
+                return false;
+            };
+            log.print("[updater] patched & staged ok ({d} -> {d} bytes)", .{ current.len, new_bytes.len });
+            return true;
+        }
+
+        /// 后台更新流：检查 → 差分优先（裸二进制）/全量回退 → 验签 → staging
+        /// （.app 束整树替换 / 裸二进制单文件）→ auto_restart 可配置重启接力。
         fn updaterFlow(self: *Self) void {
-            const uenv = self.updater_env orelse return;
+            if (self.updater_env == null) return;
+            const uenv = &self.updater_env.?;
             const ctx = self.context(self.alloc, 0);
             var arena = std.heap.ArenaAllocator.init(self.alloc);
             defer arena.deinit();
 
-            const m = updater.checkForUpdateEnv(arena.allocator(), uenv) catch |err| {
+            const m = updater.checkForUpdateEnv(arena.allocator(), uenv.*) catch |err| {
                 log.print("[updater] check failed: {s}", .{@errorName(err)});
                 ctx.emit("updaterFailed", .{ .stage = "check", .err = @errorName(err) });
                 return;
@@ -2401,52 +2505,82 @@ fn Backend(comptime config: Config) type {
             log.print("[updater] update available: {s} (current {s})", .{ m.version, uenv.current_version });
             ctx.emit("updateInfo", .{ .version = m.version, .notes = m.notes });
 
-            const artifact = updater.downloadAndVerify(self.alloc, uenv.fetcher, m, uenv.public_key) catch |err| {
-                log.print("[updater] download/verify failed: {s}", .{@errorName(err)});
-                ctx.emit("updaterFailed", .{ .stage = "download", .err = @errorName(err) });
-                return;
-            };
-            defer self.alloc.free(artifact);
-            log.print("[updater] artifact verified ({d} bytes, sha256+ed25519)", .{artifact.len});
+            var staged = false;
+            if (m.patch) |*p| {
+                if (std.mem.eql(u8, p.from, uenv.current_version)) {
+                    if (updater.appBundleRoot(uenv.exe_path) != null) {
+                        log.print("[updater] patch skipped: .app bundle signature covers whole bundle -> full download", .{});
+                    } else {
+                        staged = self.tryPatchUpdateMacos(p, &m, uenv);
+                        if (!staged) log.print("[updater] patch path failed -> full download fallback", .{});
+                    }
+                } else {
+                    log.print("[updater] patch base {s} != current {s} -> full download", .{ p.from, uenv.current_version });
+                }
+            }
 
-            var threaded: std.Io.Threaded = .init(self.alloc, .{});
-            defer threaded.deinit();
-            const io = threaded.io();
+            if (!staged) {
+                const artifact = updater.downloadAndVerify(self.alloc, uenv.fetcher, m, uenv.public_key) catch |err| {
+                    log.print("[updater] download/verify failed: {s}", .{@errorName(err)});
+                    ctx.emit("updaterFailed", .{ .stage = "download", .err = @errorName(err) });
+                    return;
+                };
+                defer self.alloc.free(artifact);
+                log.print("[updater] artifact verified ({d} bytes, sha256+ed25519)", .{artifact.len});
 
-            if (updater.appBundleRoot(uenv.exe_path)) |bundle| {
-                // .app 束：解压新束到同级临时目录 → 整束原子替换（codesign 封整束）
-                const tmp = std.fmt.allocPrint(self.alloc, "{s}.zilt-new", .{bundle}) catch {
-                    ctx.emit("updaterFailed", .{ .stage = "stage", .err = "OutOfMemory" });
-                    return;
-                };
-                defer self.alloc.free(tmp);
-                const cwd = std.Io.Dir.cwd();
-                cwd.deleteTree(io, tmp) catch {};
-                defer cwd.deleteTree(io, tmp) catch {};
-                updater.extractZipTree(io, self.alloc, artifact, tmp) catch |err| {
-                    log.print("[updater] extract failed: {s}", .{@errorName(err)});
-                    ctx.emit("updaterFailed", .{ .stage = "stage", .err = @errorName(err) });
-                    return;
-                };
-                const new_app = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ tmp, std.fs.path.basename(bundle) }) catch {
-                    ctx.emit("updaterFailed", .{ .stage = "stage", .err = "OutOfMemory" });
-                    return;
-                };
-                defer self.alloc.free(new_app);
-                updater.stageAppBundle(io, self.alloc, bundle, new_app) catch |err| {
-                    log.print("[updater] bundle stage failed: {s}", .{@errorName(err)});
-                    ctx.emit("updaterFailed", .{ .stage = "stage", .err = @errorName(err) });
-                    return;
-                };
-            } else {
-                updater.stageUpdate(self.alloc, uenv.exe_path, uenv.exe_name, artifact) catch |err| {
-                    log.print("[updater] stage failed: {s}", .{@errorName(err)});
-                    ctx.emit("updaterFailed", .{ .stage = "stage", .err = @errorName(err) });
-                    return;
-                };
+                var threaded: std.Io.Threaded = .init(self.alloc, .{});
+                defer threaded.deinit();
+                const io = threaded.io();
+
+                if (updater.appBundleRoot(uenv.exe_path)) |bundle| {
+                    // .app 束：解压新束到同级临时目录 → 整束原子替换（codesign 封整束）
+                    const tmp = std.fmt.allocPrint(self.alloc, "{s}.zilt-new", .{bundle}) catch {
+                        ctx.emit("updaterFailed", .{ .stage = "stage", .err = "OutOfMemory" });
+                        return;
+                    };
+                    defer self.alloc.free(tmp);
+                    const cwd = std.Io.Dir.cwd();
+                    cwd.deleteTree(io, tmp) catch {};
+                    defer cwd.deleteTree(io, tmp) catch {};
+                    updater.extractZipTree(io, self.alloc, artifact, tmp) catch |err| {
+                        log.print("[updater] extract failed: {s}", .{@errorName(err)});
+                        ctx.emit("updaterFailed", .{ .stage = "stage", .err = @errorName(err) });
+                        return;
+                    };
+                    const new_app = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ tmp, std.fs.path.basename(bundle) }) catch {
+                        ctx.emit("updaterFailed", .{ .stage = "stage", .err = "OutOfMemory" });
+                        return;
+                    };
+                    defer self.alloc.free(new_app);
+                    updater.stageAppBundle(io, self.alloc, bundle, new_app) catch |err| {
+                        log.print("[updater] bundle stage failed: {s}", .{@errorName(err)});
+                        ctx.emit("updaterFailed", .{ .stage = "stage", .err = @errorName(err) });
+                        return;
+                    };
+                } else {
+                    updater.stageUpdate(self.alloc, uenv.exe_path, uenv.exe_name, artifact) catch |err| {
+                        log.print("[updater] stage failed: {s}", .{@errorName(err)});
+                        ctx.emit("updaterFailed", .{ .stage = "stage", .err = @errorName(err) });
+                        return;
+                    };
+                }
             }
             log.print("[updater] staged ✓ {s} — restart to apply", .{m.version});
             ctx.emit("updateStaged", .{ .version = m.version });
+            // v1.0.1-i：与 Windows/Linux 对齐——auto_restart 暂存成功即拉起重启接力 helper
+            if (self.updater_auto_restart) self.restartToApply();
+        }
+
+        /// v1.0.1-i：重启接力——分离拉起 `<exe> --zilt-restart <exe>`；helper 等旧实例
+        /// 退出后拉起新版并观察 3s（失败回滚 `.zilt-old`，束/裸二进制同一语义）。
+        fn restartToApply(self: *Self) void {
+            const exe = self.currentExePath(self.alloc) catch |e| {
+                log.print("[updater] restart: exe path failed: {s}", .{@errorName(e)});
+                return;
+            };
+            defer self.alloc.free(exe);
+            const ok = spawnDetachedMacos(&.{ exe, updater.restart_flag, exe });
+            log.print("[updater] restart helper spawned ({})", .{ok});
         }
 
         /// 冒烟探针：.updater info 往返（CI 硬断言 [macos] updater ok=true）。
@@ -3092,7 +3226,8 @@ fn Backend(comptime config: Config) type {
                         self.ipc_ok = std.mem.indexOf(u8, ev.payload_json, "Hello, macos!") != null and
                             std.mem.indexOf(u8, ev.payload_json, "\"eval2\":2") != null and
                             std.mem.indexOf(u8, ev.payload_json, "\"protoOk\":true") != null and
-                            std.mem.indexOf(u8, ev.payload_json, "\"chOk\":true") != null;
+                            std.mem.indexOf(u8, ev.payload_json, "\"chOk\":true") != null and
+                            std.mem.indexOf(u8, ev.payload_json, "\"binOk\":true") != null;
                         log.print("[macos] ipc roundtrip greet={s} {s}", .{
                             boolStr(self.ipc_ok), ev.payload_json,
                         });
@@ -3508,6 +3643,8 @@ fn Backend(comptime config: Config) type {
                 .dialog_fn = dialogEntry,
                 .notify_fn = notifyEntry,
                 .webview_request_fn = webviewRequestEntry,
+                // v1.0.1-i：二进制 IPC（帧化 evaluate 通道；Windows 为 SharedBuffer）
+                .post_binary_fn = postBinaryEntry,
                 // v0.10.7：window.zilt.eval（结果经 __zilt.macosEvalResult 回传）
                 .eval_async_fn = evalAsyncEntry,
                 .system_fn = systemEntry,
@@ -3516,6 +3653,45 @@ fn Backend(comptime config: Config) type {
                 // v0.7.7：window.zilt.plugins.status() / restart()
                 .plugins_key_fn = pluginsApiEntry,
             };
+        }
+
+        /// v1.0.1-i：二进制 IPC 发送——载荷编码为 ZBF1 帧，逐帧 base64 后排队到主线程
+        /// `drain` 用 `window.__ziltBinaryFrame(ad, b64)` 投递（script-message 回调内直接
+        /// evaluate 会被丢弃，统一经 performSelectorOnMainThread 延后）。
+        fn postBinaryEntry(backend: *anyopaque, window_id: u32, bytes: []const u8, additional_json: []const u8) anyerror!void {
+            const self: *Self = @ptrCast(@alignCast(backend));
+            var encoded = try binary_frame.encodeAll(self.alloc, bytes);
+            defer encoded.deinit(self.alloc);
+            var appended: usize = 0;
+            errdefer {
+                lockSpin(&self.out_mutex);
+                while (appended > 0) : (appended -= 1) {
+                    const it = self.bin_queue.pop() orelse break;
+                    self.alloc.free(it.script);
+                }
+                self.out_mutex.unlock();
+            }
+            for (encoded.frames) |frame| {
+                const b64 = try net.base64Alloc(self.alloc, frame);
+                defer self.alloc.free(b64);
+                const script = try std.fmt.allocPrint(self.alloc, "window.__ziltBinaryFrame({s}, '{s}')", .{ additional_json, b64 });
+                lockSpin(&self.out_mutex);
+                self.bin_queue.append(self.alloc, .{ .window_id = window_id, .script = script }) catch {
+                    self.out_mutex.unlock();
+                    self.alloc.free(script);
+                    return error.OutOfMemory;
+                };
+                self.out_mutex.unlock();
+                appended += 1;
+            }
+            _ = objc.msgSend(*const fn (Id, Sel, Sel, ?Id, bool) callconv(.c) void)(
+                mainQueueObject(),
+                objc.sel("performSelectorOnMainThread:withObject:waitUntilDone:"),
+                objc.sel("drain:"),
+                @as(?Id, null),
+                false,
+            );
+            log.print("[binipc] queued {d} bytes in {d} frame(s) (additional={s})", .{ bytes.len, encoded.frames.len, additional_json });
         }
 
         fn deliver(self: *Self, window_id: u32, json: []const u8) void {
@@ -3561,6 +3737,15 @@ fn Backend(comptime config: Config) type {
                 const script = std.fmt.allocPrint(self.alloc, "window.__ziltDeliver({s})", .{it.json}) catch continue;
                 defer self.alloc.free(script);
                 self.evalScript(self.webviewFor(it.window_id), script);
+            }
+            // v1.0.1-i：二进制帧脚本（与事件同一主线程泵，帧序由队列保序）
+            while (true) {
+                lockSpin(&self.out_mutex);
+                const bitem = if (self.bin_queue.items.len > 0) self.bin_queue.orderedRemove(0) else null;
+                self.out_mutex.unlock();
+                const bit = bitem orelse break;
+                defer self.alloc.free(bit.script);
+                self.evalScript(self.webviewFor(bit.window_id), bit.script);
             }
         }
 
@@ -6269,6 +6454,122 @@ fn updaterFetchMacos(backend_ptr: *anyopaque, alloc: std.mem.Allocator, url: []c
         return error.HttpRequestFailed;
     }
     return aw.toOwnedSlice();
+}
+
+/// v1.0.1-i：从 NSProcessInfo.arguments 提取重启 helper 目标（`--zilt-restart <target>`）。
+/// 未命中返回 null（正常启动路径）。
+fn restartHelperTarget() ?[]const u8 {
+    const info = msg0(?Id, objc.cls("NSProcessInfo"), "processInfo") orelse return null;
+    const args_arr = msg0(?Id, info, "arguments") orelse return null;
+    const count: c_ulong = msg0(c_ulong, args_arr, "count");
+    var i: c_ulong = 0;
+    while (i + 1 < count) : (i += 1) {
+        const s = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) Id)(args_arr, objc.sel("objectAtIndex:"), i);
+        const cs = msg0(?[*:0]const u8, s, "UTF8String") orelse continue;
+        if (!std.mem.eql(u8, std.mem.span(cs), updater.restart_flag)) continue;
+        const s2 = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) Id)(args_arr, objc.sel("objectAtIndex:"), i + 1);
+        const cs2 = msg0(?[*:0]const u8, s2, "UTF8String") orelse return null;
+        return std.mem.span(cs2);
+    }
+    return null;
+}
+
+/// v1.0.1-i：分离拉起子进程（重启 helper；stdio 全忽略）。
+fn spawnDetachedMacos(argv: []const []const u8) bool {
+    if (argv.len == 0) return false;
+    var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{});
+    defer threaded.deinit();
+    const child = std.process.spawn(threaded.io(), .{
+        .argv = argv,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    }) catch |err| {
+        log.print("[spawn] {s} failed: {s}", .{ argv[0], @errorName(err) });
+        return false;
+    };
+    _ = child;
+    return true;
+}
+
+/// v1.0.1-i：回滚已暂存的更新——`.app` 束（目录）用 `.zilt-old` 换回；裸二进制走单文件回滚。
+fn rollbackStagedMacos(alloc: std.mem.Allocator, target: []const u8) bool {
+    if (updater.appBundleRoot(target)) |bundle| {
+        const old = std.fmt.allocPrint(alloc, "{s}.zilt-old", .{bundle}) catch return false;
+        defer alloc.free(old);
+        var threaded: std.Io.Threaded = .init(alloc, .{});
+        defer threaded.deinit();
+        const io = threaded.io();
+        const cwd = std.Io.Dir.cwd();
+        cwd.deleteTree(io, bundle) catch {};
+        cwd.rename(old, cwd, bundle, io) catch return false;
+        return true;
+    }
+    return updater.rollbackToBackup(alloc, target);
+}
+
+/// v1.0.1-i：macOS 重启接力 helper（对齐 Linux runRestartHelperLinux / Windows runRestartHelper）：
+/// 等旧实例退出（ppid==1）→ 拉起 target 并观察 3s：
+///   * 3s 内退出码 5（单实例转交滞后）→ 稍候重试，最多 5 次
+///   * 3s 内非 0 退出 → rollbackStagedMacos 回滚并重拉旧版
+///   * 存活 ≥3s → 视为健康退出（子进程由 launchd 收养）
+fn runRestartHelperMacos(target: []const u8) void {
+    log.print("[updater] restart helper: waiting for old instance to exit", .{});
+    var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var waited_ms: u32 = 0;
+    while (waited_ms < 30_000) : (waited_ms += 200) {
+        if (std.c.getppid() == 1) break;
+        std.Io.sleep(io, .fromMilliseconds(200), .awake) catch {};
+    }
+    if (waited_ms >= 30_000) {
+        log.print("[updater] restart helper: timeout waiting for old instance", .{});
+        return;
+    }
+    const alloc = std.heap.page_allocator;
+    var attempt: u32 = 0;
+    while (attempt < 5) : (attempt += 1) {
+        log.print("[updater] restart helper: spawn {s} (attempt {d})", .{ target, attempt + 1 });
+        const child = std.process.spawn(io, .{ .argv = &.{target} }) catch |e| {
+            log.print("[updater] restart helper: spawn failed: {s}", .{@errorName(e)});
+            return;
+        };
+        const id = child.id orelse return;
+        const pid: std.c.pid_t = @intCast(id);
+        var observe_ms: u32 = 0;
+        var exited = false;
+        var code: u32 = 0;
+        while (observe_ms < 3000) : (observe_ms += 100) {
+            var status: c_int = 0;
+            const r = std.c.waitpid(pid, &status, std.c.W.NOHANG);
+            if (r == pid) {
+                exited = true;
+                code = if ((status & 0x7f) == 0) @intCast((status >> 8) & 0xff) else 1;
+                break;
+            }
+            std.Io.sleep(io, .fromMilliseconds(100), .awake) catch {};
+        }
+        if (!exited) {
+            log.print("[updater] target healthy after 3s", .{});
+            return;
+        }
+        if (code == 5) {
+            std.Io.sleep(io, .fromMilliseconds(400), .awake) catch {};
+            continue;
+        }
+        if (code != 0) {
+            if (rollbackStagedMacos(alloc, target)) {
+                log.print("[updater] target exited with {d}, rolled back to backup", .{code});
+                const old_child = std.process.spawn(io, .{ .argv = &.{target} }) catch return;
+                _ = old_child;
+            } else {
+                log.print("[updater] target exited with {d}, no backup available", .{code});
+            }
+        }
+        return;
+    }
+    log.print("[updater] restart helper: exit-5 retry attempts exhausted", .{});
 }
 
 /// 冒烟时长（毫秒）：非数字/0 → 0（正常运行）；上限 10 分钟防 CI 挂死。

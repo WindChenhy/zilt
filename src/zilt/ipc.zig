@@ -2484,6 +2484,52 @@ const runtime_js_tail =
     \\      window.__ziltDeliver({ zilt: 1, kind: 'event', name: '__zilt.sharedBuffer', payload: { rid: 0, error: String(err) } });
     \\    }
     \\  };
+    \\  // v1.0.1-i：帧化二进制通道（macOS/Linux WebKit evaluate 通道）。帧格式 ZBF1：
+    \\  // magic(4)+flags(1)+seq(4 LE)+total(4 LE)+chunk_len(4 LE)+chunk+fnv1a32(4 LE，
+    \\  // 覆盖 header+chunk)。逐帧校验 → 按 rid 累积 → final 帧发射既有
+    \\  // __zilt.sharedBuffer 事件（rid/size/sum/match，契约与 Windows SharedBuffer 一致）。
+    \\  window.__ziltBinRx = window.__ziltBinRx || {};
+    \\  window.__ziltBinaryFrame = (adJson, b64) => {
+    \\    let rid = 0;
+    \\    try {
+    \\      const ad = (typeof adJson === 'string') ? JSON.parse(adJson || '{}') : (adJson || {});
+    \\      rid = ad.rid;
+    \\      const bin = atob(b64);
+    \\      const frame = new Uint8Array(bin.length);
+    \\      for (let i = 0; i < bin.length; i++) frame[i] = bin.charCodeAt(i);
+    \\      if (frame.length < 21) throw new Error('short frame');
+    \\      if (frame[0] !== 0x5a || frame[1] !== 0x42 || frame[2] !== 0x46 || frame[3] !== 0x31) throw new Error('bad magic');
+    \\      const dv = new DataView(frame.buffer);
+    \\      const flags = frame[4];
+    \\      const seq = dv.getUint32(5, true);
+    \\      const total = dv.getUint32(9, true);
+    \\      const clen = dv.getUint32(13, true);
+    \\      if (frame.length !== 17 + clen + 4) throw new Error('length mismatch');
+    \\      const chunk = frame.subarray(17, 17 + clen);
+    \\      let h = 0x811C9DC5;
+    \\      for (let i = 0; i < 17; i++) { h ^= frame[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+    \\      for (let i = 0; i < chunk.length; i++) { h ^= chunk[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+    \\      if ((h >>> 0) !== dv.getUint32(17 + clen, true)) throw new Error('frame checksum');
+    \\      const st = window.__ziltBinRx[rid] || (window.__ziltBinRx[rid] = { seq: 0, total: total, got: 0, sum: 0 });
+    \\      if (seq !== st.seq || total !== st.total) throw new Error('frame order');
+    \\      st.seq += 1;
+    \\      st.got += clen;
+    \\      for (let i = 0; i < chunk.length; i++) st.sum = (st.sum + chunk[i]) >>> 0;
+    \\      if ((flags & 1) === 0) return;
+    \\      delete window.__ziltBinRx[rid];
+    \\      if (st.got !== total) throw new Error('total mismatch');
+    \\      const expected = window['__zilt.expected_' + rid];
+    \\      window['__zilt.expected_' + rid] = undefined;
+    \\      window.__ziltDeliver({ zilt: 1, kind: 'event', name: '__zilt.sharedBuffer', payload: {
+    \\        rid: rid, size: total, sum: st.sum >>> 0,
+    \\        match: !!expected && expected.sum === (st.sum >>> 0) && expected.size === total,
+    \\      } });
+    \\    } catch (err) {
+    \\      try { delete window.__ziltBinRx[rid]; } catch (_) {}
+    \\      try { window.zilt.log('warn', 'binaryFrame error: ' + String(err)); } catch (_) {}
+    \\      window.__ziltDeliver({ zilt: 1, kind: 'event', name: '__zilt.sharedBuffer', payload: { rid: 0, error: String(err) } });
+    \\    }
+    \\  };
     \\  // v0.3.6：SharedBuffer → 统一事件桥。getBuffer() 必须在处理器内同步调用
     \\  //（WebView2 语义：事件返回后缓冲失效），checksum 由 JS 侧重算后回传。
     \\  if (window.chrome && window.chrome.webview) {

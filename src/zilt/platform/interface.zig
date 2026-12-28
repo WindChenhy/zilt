@@ -174,9 +174,9 @@ pub const linux_target_capabilities = [_]Capability{
     // v0.4.0 L8：window_key_bindings 于 v0.3.9 A4L 实装（Linux 清单补齐——
     // 此前清单与实现漂移：有单测有冒烟却未入清单）
     .window_key_bindings,
-    // v0.3.2 平台差异：background_throttling / profile_settings（autofill/password）
-    // v0.3.3 平台差异：tray_attach_window 已随 L6 实装（见上）
-    // v0.3.6 平台差异：binary_ipc（WebView2 SharedBuffer 独占；Linux 走 base64 分块）
+    // v1.0.1-i：二进制 IPC 帧化通道（ZBF1 帧，32 KiB/帧，fnv1a32 逐帧校验，
+    // evaluate 文本通道传输；旧单次 base64 入口保留回退兼容；非零拷贝）
+    .binary_ipc,
 };
 
 /// iOS 目标能力（v0.9.0 起：单窗口 + WKWebView 资产 + IPC 往返；系统集成逐切片补）。
@@ -415,14 +415,15 @@ pub const macos_target_capabilities = [_]Capability{
     .window_mask,
     // v1.0.1-e：托盘挂窗（config.tray.attach_window：左键 toggle 附着窗口、右键弹菜单）
     .tray_attach_window,
+    // v1.0.1-i：二进制 IPC 帧化通道（ZBF1 帧 evaluate 传输；非零拷贝，旧 base64 回退保留）
+    .binary_ipc,
 };
 
 // ---- macOS 刻意不登记项（v0.10.4 审计结论；避免「清单有、实现无」的反向漂移） ----
 //
 // * `.window_material`：macOS 走 `config.vibrancy`（NSVisualEffectView，sidebar/hud/window），
 //   与 Windows 的 `window_material`（Mica/Acrylic）不是同一能力枚举；不混用。
-// * 仍不登记：`.binary_ipc` /
-//   `.cdp` / `.mcp` / `.webdriver` /
+// * 仍不登记：`.cdp` / `.mcp` / `.webdriver` /
 //   `.real_scheme` / `.background_throttling` / `.profile_settings`：
 //   backend.zig 无对应实现（system_fn 接 .store/.updater/.info/.cursor_position/.shell/
 //   .acl/.fs/.http；其余请求降级为 SystemNotAvailable / NotAvailable）。`.mcp` 需经
@@ -433,7 +434,8 @@ pub const macos_target_capabilities = [_]Capability{
 //   v1.0.1-e 起 `.per_window_proxy` / `.data_partition` / `.child_webview` /
 //   `.window_mask` / `.tray_attach_window` 已实装并登记；子 webview 的 `.cdp`
 //   仍返回 NotSupported（与 Linux 同），`.child_webview` 登记口径为能力可用、
-//   cdp 子面由文档与错误码承担。
+//   cdp 子面由文档与错误码承担；v1.0.1-i 起 `.binary_ipc` 以帧化 evaluate 通道
+//   实装并登记（非零拷贝，见 `src/zilt/binary_frame.zig`）。
 //   v1.0.1-d 起 `.autostart` / `.window_key_bindings` / `.resize_dragging` /
 //   `.prevent_overflow` / `.hide_on_focus_lost` 已实装并登记，`.fs_watch` 补齐
 //   `renamed_old` / `renamed_new`（inode 配对）；
@@ -631,6 +633,8 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
         .hide_on_focus_lost,
         // v1.0.1-e：每窗代理 / 数据分区 / 子 WebView / 窗口 mask / 托盘挂窗
         .per_window_proxy, .data_partition, .child_webview, .window_mask, .tray_attach_window,
+        // v1.0.1-i：二进制 IPC 帧化通道（ZBF1 + evaluate）
+        .binary_ipc,
     };
     for (must_have) |cap| {
         if (!check.contains(&macos_target_capabilities, cap)) {
@@ -643,7 +647,7 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
     // cursor_position/shell/acl/fs/http；其余降级为 SystemNotAvailable / NotAvailable），
     // 登记即为反向漂移。新增实装时同步从本列表移除并登记到清单。
     const must_not_have = [_]Capability{
-        .binary_ipc,          .cdp,
+        .cdp,
         .mcp,                 .webdriver,          .real_scheme,        .background_throttling,
         .profile_settings,
         .window_material,     .taskbar,            .pe_resources,       .authenticode,

@@ -86,7 +86,7 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
   流式 `httpChunk` 与 `httpUploadProgress` 事件逐字段同形
 - **进程外插件**：MCP stdio 行协议，语言无关；`zilt/fs` / `zilt/http` 宿主代理收口，沙箱三档，
   附带 lock / verify / registry v2 供应链校验
-- **更新器**：ed25519 清单验签 + 差分补丁 + 健康确认与回滚（Windows / Linux；macOS 当前仅全量 staging）
+- **更新器**：ed25519 清单验签 + 差分补丁 + 健康确认与回滚（Windows / Linux 全量；macOS 裸二进制差分 + `.app` 束全量 staging，auto_restart 三桌面端对齐）
 - **一套打包链**：NSIS / MSI / MSIX / zip、deb / rpm / AppImage / AUR / Flatpak、
   `.app` / DMG / 公证 / Universal / MAS、APK / AAB
 - **绑定与声明式 API**：TS 绑定 codegen、WML 声明式 HTML 绑定（`data-zilt-event` 等）
@@ -98,8 +98,8 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 | 平台 | 最低版本 | WebView 引擎 | 能力项 |
 |---|---|---|---|
 | Windows | 10 / 11 | WebView2（四供应模式：download / embed / offline / skip） | 63 |
-| Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 54 |
-| macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 51 |
+| Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 55 |
+| macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 52 |
 | iOS / iPadOS | 15.0+ | WKWebView | 30 |
 | Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 28 |
 
@@ -112,7 +112,7 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 |---|:-:|:-:|:-:|:-:|:-:|:-:|
 | 窗口与外观 | 11 | 11/11 | 10/11 | 10/11 | 2/11 | 2/11 |
 | WebView / 内容 | 16 | 16/16 | 13/16 | 12/16 | 2/16 | 0/16 |
-| IPC / 资产 | 4 | 4/4 | 3/4 | 3/4 | 2/4 | 2/4 |
+| IPC / 资产 | 4 | 4/4 | 4/4 | 4/4 | 2/4 | 2/4 |
 | 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 6/7 | 6/7 |
 | 系统集成 | 17 | 17/17 | 16/17 | 16/17 | 4/17 | 4/17 |
 | 运行 / 更新 / 分发 | 8 | 8/8 | 5/8 | 3/8 | 0/8 | 0/8 |
@@ -140,7 +140,7 @@ iPad 真多 scene，场景激活经模板自带的 Swift 薄封装走公开 API�
 （同步模态与异步 picker 会死锁），文件选择/保存/文件夹走 `mobile.pick` / `mobile.save` / `mobile.pickFolder`，消息/确认/输入对话框走异步
 `mobile.dialog.message / confirm / ask`（`mobileDialog` 事件，不登记 `.dialog`）；`fs` 仅 app 私有目录；App Links / Universal Links
 需站点文件 + 真机验证；三端 `http` 的 `insecure_tls` 与 `upload_resumable` 一律拒绝，iOS 不支持
-`follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel / 二进制 IPC；
+`follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel（二进制 IPC 为帧化 evaluate 通道，非零拷贝；Windows 为 SharedBuffer）；
 server TLS 由外层反代承担；插件宿主代理是**协作式边界**
 （`sandboxMode` 如实上报，不宣称已隔离）；子 webview 在 Windows / Linux / macOS（1.0.1-e：UA·reparent·eval 实装，加速键仅记录，子 CDP `NotSupported`）落地，iOS / Android 未支持；`window.open` 策略 hook 在 Windows / Linux / macOS（1.0.1-f）落地，移动端未接入（真机验证暂缓）。
 `zilt shot` CLI 截图在 Windows / macOS / Linux 桌面均已实装（1.0.1-h）；元素检查器为纯运行时 JS（Windows 冒烟验证）；Agent 虚拟输入 `input.*` 仍仅 Windows 实装。

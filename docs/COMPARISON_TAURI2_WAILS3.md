@@ -20,7 +20,7 @@
 
 | 类别 | 判定 |
 |---|---|
-| 桌面核心面（窗口 / IPC / 资产 / ACL / 打包 / 更新） | **基本对齐**；更新器在 Windows / Linux 领先，macOS 补上健康确认（仍仅全量 staging）；SQL 驱动广度在 0.12.5 本地补齐（网络驱动明文 TCP 边界已文档化） |
+| 桌面核心面（窗口 / IPC / 资产 / ACL / 打包 / 更新） | **基本对齐**；更新器在 Windows / Linux 领先，macOS 已对齐健康确认、`auto_restart` 与裸二进制差分（`.app` 束因整束签名仍全量 staging，1.0.1-i）；SQL 驱动广度在 0.12.5 本地补齐（网络驱动明文 TCP 边界已文档化） |
 | 移动端 | **功能性基本对齐**：条码 / NFC（0.11.0a/b）、真机回路（0.11.2）、远程推送 API（0.11.1，待真机验证）、SQL（0.12.0）、WebSocket（0.12.1）已落地；0.12.2 异步消息对话框已实现（CI 待跑）；剩余原生插件窗口上下文等局部缺口 |
 | 安全 | **模型齐、强制力弱**：Isolation Pattern 已实装（opt-in，仅 invoke 密封）；插件沙箱强制（Windows AppContainer 0.11.3 / Linux bwrap / macOS sandbox-exec；平台无沙箱时 auto 仍降级 cooperative），能力级 IPC 隔离仍弱于 Tauri 的 capability-scoped IPC；Tauri 官方 `persisted-scope` 已覆盖 fs/asset 落盘，Zilt `acl.json` kind 范围更广但不再独有 |
 | 开发体验 | **部分对齐**：运行时命令内省 + 元素检查器（`window.zilt.inspector`）已实装；`zilt shot` CLI 截图已实装（Windows，macOS/Linux 真机验证暂缓）（0.11.5） |
@@ -37,7 +37,7 @@
 | 菜单 / 托盘 | 菜单 + 托盘 + 托盘挂窗；0.13.4 增 `zilt:<name>` 8 个原生/模板图标集、`menu.show_menu` 与运行时 `menu.set` 图标更新 | 2.13 增 per-item handler、native/template icon、`show_menu` | 菜单 + 托盘 | 已对齐（Windows 原生/模板图标实装；macOS/Linux 编译对齐，真机暂缓） | 0.13.4 |
 | WebView 面 | eval / devtools / downloads / screenshot / find-in-page 三端；**CDP 仅 Windows**（子 webview CDP 仅 Windows；macOS/Linux 子 CDP `NotSupported`）；数据分区 / 子 webview 三桌面端（macOS 1.0.1-e）；窗口级 profile 隔离与删除 macOS / iOS（`WKWebsiteDataStore`，1.0.1-e）；Android 无每窗存储/无痕 API（边界已文档化） | 同类，CEF 可选（v3）；2.13 增 macOS/iOS/Windows profile 隔离与删除 | 同类 | **基本对齐（Android 无每窗 profile API 边界已文档化）** | 1.0.1-e |
 | 资产服务 | 自定义 scheme / AssetLoader，无本地 HTTP | 自定义协议 + `tauri://localhost` | 同类 | 持平 | — |
-| IPC | 事件 + 流 + 二进制（WebView2 SharedBuffer；**macOS/Linux 无零拷贝通道，Linux 走 base64 分块**；移动端仅事件） | 事件 + channel（2.12 修过跨 webview 越权；raw IPC 全平台） | 事件 + bindings（`[]byte` base64） | **小幅落后（跨平台二进制 IPC）** | 暂缓（需 macOS/Linux 真机验证） |
+| IPC | 事件 + 流 + 二进制（Windows：WebView2 SharedBuffer 零拷贝；**macOS/Linux：ZBF1 帧化 evaluate 通道（1.0.1-i，非零拷贝、逐帧 fnv1a32、旧 base64 回退保留）**；移动端仅事件） | 事件 + channel（2.12 修过跨 webview 越权；raw IPC 全平台） | 事件 + bindings（`[]byte` base64） | **基本对齐（WebKit 平台非零拷贝边界已文档化）** | 1.0.1-i |
 | Linux 栈 | **GTK4 + WebKitGTK 6.0** 默认（`-Dgtk=gtk3` 为 legacy；`build.zig` 默认 gtk4） | GTK3 / webkit2gtk-4.1（v3 才迁 GTK4） | GTK4 默认，v3.1 移除 GTK3 | **领先 Tauri 2，与 Wails 持平** | — |
 | 打包 | NSIS/MSI/MSIX、deb/rpm/AppImage/AUR/Flatpak、DMG/公证/MAS、APK/AAB | 同类齐全 | 同类 + Wake 打包签名工具 + MSIX 指南 | 持平 | — |
 | 文件关联 | **桌面仅 Windows**（NSIS `file_exts` / 运行时 `deep_link.file_ext`）；macOS 桌面 `Info.plist` 无 `CFBundleDocumentTypes`，Linux `.desktop` 只注册 scheme；移动模板已自带（iOS `CFBundleDocumentTypes` / Android `intent-filter`） | `bundle.fileAssociations`（Win/macOS） | `fileAssociations`（config.yml + app options） | **落后（小，桌面）** | 暂缓（需 macOS/Linux 真机验证） |
@@ -109,7 +109,7 @@
 
 | 能力 | 依据 |
 |---|---|
-| 差分更新 + 健康确认/回滚（Windows / Linux；macOS 健康确认清理已对齐 0.11.5，仅全量 staging） | `updater` 能力 + Windows WM_TIMER / Linux g_timeout / macOS 10s 健康线程；Tauri 官方为全量包，Wails 无 delta |
+| 差分更新 + 健康确认/回滚 + auto_restart（Windows / Linux；macOS 1.0.1-i 对齐裸二进制差分与 auto_restart，`.app` 束因整束签名仍全量 staging） | `updater` 能力 + Windows WM_TIMER / Linux g_timeout / macOS 10s 健康线程 + 重启接力 helper；Tauri 官方为全量包，Wails 无 delta |
 | Linux GTK4 默认 | `build.zig` 默认 `-Dgtk=gtk4`（gtk4 + webkitgtk-6.0）；Tauri 2 仍 GTK3 |
 | 移动端多窗口 | Android 多 Activity + iOS UIScene；两家均无 |
 | 事件按 window_id 路由 | iPhone 单 scene 门禁 + iPad 第二窗口 `leaked=0` 断言（`.github/workflows/mobile.yml`） |
@@ -161,6 +161,6 @@
 | `window.open` 策略仅 Windows/Linux | 1.0.1-f | macOS CI + iOS/Android 模拟器 CI |
 | 插件宿主 IPC 强制隔离深度 | 1.0.1-g | 负向拒绝测试 + Linux/Windows 插件 E2E |
 | `zilt shot` / Agent 虚拟输入仅 Windows | 1.0.1-h | 单测 + Linux Xvfb / macOS runner 冒烟 |
-| 跨平台二进制 IPC；macOS 更新器差分 / auto_restart | 1.0.1-i | 协议/更新器单测 + CI（真机验收暂缓） |
+| 跨平台二进制 IPC；macOS 更新器差分 / auto_restart | 1.0.1-i（✅ 已落地，CI 取证待回填） | 协议/更新器单测 + CI（真机验收暂缓；`.app` 束差分边界文档化） |
 | 1.0.1 收口与发布 | 1.0.1-j | 全量门禁 + 全平台 CI + Release 清单可复验 |
 | 真机验证（V-1）/ 第三方独立外审（R-7）/ 社区生态 | 不纳入 | 如实披露，不伪称已完成 |

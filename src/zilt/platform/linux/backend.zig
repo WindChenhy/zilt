@@ -124,6 +124,7 @@ const shared_taskbar = @import("../../taskbar.zig");
 const shared_services = @import("../../services.zig");
 const updater = @import("../../updater.zig");
 const patch_mod = @import("../../patch.zig");
+const binary_frame = @import("../../binary_frame.zig");
 const shell_mod = @import("../../shell.zig");
 const headless = @import("../windows/headless.zig");
 const clipboard = @import("../../clipboard.zig");
@@ -2357,16 +2358,22 @@ fn Backend(comptime config: Config) type {
                 self.allocator.destroy(job);
             }
             if (self.windowById(job.win_id)) |w| {
+                // v1.0.1-i：帧化通道（ZBF1 帧，逐帧 fnv1a32 校验；runtime 累积后发既有事件；
+                // 旧的单次 `__ziltSharedBufferArrived` 保留为回退兼容路径）
+                var encoded = binary_frame.encodeAll(self.allocator, job.bytes) catch return G_SOURCE_REMOVE;
+                defer encoded.deinit(self.allocator);
                 const encoder = std.base64.standard.Encoder;
-                const b64 = self.allocator.alloc(u8, encoder.calcSize(job.bytes.len)) catch return G_SOURCE_REMOVE;
-                defer self.allocator.free(b64);
-                _ = encoder.encode(b64, job.bytes);
-                const script = std.fmt.allocPrint(self.allocator, "window.__ziltSharedBufferArrived({s}, '{s}')", .{ job.additional, b64 }) catch return G_SOURCE_REMOVE;
-                defer self.allocator.free(script);
-                // evaluate 的 JS 错误必须显式回显（null 回调会静默吞掉
-                // ReferenceError——smoke.js 超时的排查证据）
-                c.webkit_web_view_evaluate_javascript(w.view, script.ptr, @intCast(script.len), null, null, null, onBinaryEvalDone, self);
-                log.print("[binipc] posted {d} bytes via evaluate channel (additional={s})", .{ job.bytes.len, job.additional });
+                for (encoded.frames) |frame| {
+                    const b64 = self.allocator.alloc(u8, encoder.calcSize(frame.len)) catch return G_SOURCE_REMOVE;
+                    defer self.allocator.free(b64);
+                    _ = encoder.encode(b64, frame);
+                    const script = std.fmt.allocPrint(self.allocator, "window.__ziltBinaryFrame({s}, '{s}')", .{ job.additional, b64 }) catch return G_SOURCE_REMOVE;
+                    defer self.allocator.free(script);
+                    // evaluate 的 JS 错误必须显式回显（null 回调会静默吞掉
+                    // ReferenceError——smoke.js 超时的排查证据）
+                    c.webkit_web_view_evaluate_javascript(w.view, script.ptr, @intCast(script.len), null, null, null, onBinaryEvalDone, self);
+                }
+                log.print("[binipc] posted {d} bytes in {d} frame(s) (framed evaluate channel, additional={s})", .{ job.bytes.len, encoded.frames.len, job.additional });
             } else {
                 log.print("[binipc] dropped (window #{d} gone)", .{job.win_id});
             }

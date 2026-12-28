@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （77 项 × 5 平台；Windows 63 / macOS 51 / Linux 54 / iOS 30 / Android 28）。
+> （77 项 × 5 平台；Windows 63 / macOS 52 / Linux 55 / iOS 30 / Android 28）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -149,9 +149,13 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | `ipc_events` IPC/事件 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `asset_server` 资产服务 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `ipc_stream` 流式 channel | ✅ | ✅ | ✅ | — | — |
-| `binary_ipc` 二进制 IPC（SharedBuffer） | ✅ | — | — | — | — |
+| `binary_ipc` 二进制 IPC（SharedBuffer / 帧化通道） | ✅ | ✅ | ✅ | — | — |
 
-> Linux/iOS/Android 无 SharedBuffer 语义，二进制通道走 evaluate（base64）路径。
+> v1.0.1-i：Windows 走 WebView2 SharedBuffer（共享内存零拷贝）；macOS / Linux 走**帧化 evaluate 通道**
+> （ZBF1 帧：seq/total/chunk_len + 每帧 fnv1a32 校验，32 KiB/帧，JS 侧累积校验后发射同一
+> `__zilt.sharedBuffer` 事件；旧的单次 base64 入口 `__ziltSharedBufferArrived` 保留为回退兼容；
+> 边界：仍是 base64 文本传输、非零拷贝，见 `src/zilt/binary_frame.zig`）。
+> iOS / Android 无二进制 IPC 通道（走一般 evaluate base64 路径/移动端契约）。
 
 ### 2.4 安全与数据（7）
 
@@ -794,6 +798,8 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 - **`window.open` 新窗口策略扩展（1.0.1-f，macOS）**：`ZiltUIDelegate` 实现 `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:`，按 `config.webview.new_window` 四态处理并发送 `webview.new_window {url, policy, request_id?, is_user_initiated}`：`deny` 拒绝；`external` 经 `NSWorkspace` 打开系统浏览器；`new_window` 由框架自建 Zilt 窗口（`spawnWindowEntry`）；`hook` 立即拒绝并登记挂起请求，`__zilt.webview action=newWindowDecision` 回传后执行 `deny`/`external`/`new_window`（缺省/超时 fail-closed）。**移动端（iOS/Android）本轮未接策略钩子**，保持平台 WebView 默认行为（边界见 §2/§6 与 `ACCEPTANCE_v1.0.1.md`）。
 - **跨平台 `zilt shot`（1.0.1-h）**：CLI 环境契约（`ZILT_SHOT_OUT` / `ZILT_SHOT_SETTLE_MS` / `ZILT_SHOT_TIMEOUT_MS`）在 Windows（CDP `Page.captureScreenshot`）、macOS（AppKit `cacheDisplayInRect:toBitmapImageRep:` 快照 + 有界 runloop）、Linux（WebKitGTK 快照 / X11 像素回退）三端一致；Agent MCP `shot` 工具取消 Windows-only 限制；虚拟输入 `input.*` 仍仅 Windows 实装（CDP `Input.*`），其它平台明确返回 `NotImplemented` 并在平台矩阵中文档化。
 
+- **跨平台二进制 IPC 帧化通道与 macOS 更新器补齐（1.0.1-i）**：新增 `src/zilt/binary_frame.zig`（ZBF1 帧：magic/flags/seq/total/chunk_len/chunk/fnv1a32，32 KiB 分帧，`encodeAll`/`decodeFrame` 纯逻辑 + 3 项单测）；runtime 注入 `window.__ziltBinaryFrame`（逐帧校验、按 rid 累积、final 发射既有 `__zilt.sharedBuffer` 事件；旧 `__ziltSharedBufferArrived` 单次 base64 入口保留回退）；macOS / Linux 后端 `post_binary_fn` 切换为帧化发送（macOS 新增 `postBinaryEntry` + `bin_queue` 经主线程 `drain` 逐帧 evaluate，冒烟探针增 `binOk` 断言）；macOS / Linux 能力清单登记 `binary_ipc`（非零拷贝边界见 §2.3）；macOS 更新器增裸二进制差分（`tryPatchUpdateMacos`）与 `auto_restart` / 重启接力 helper（`restartHelperTarget` / `runRestartHelperMacos` / `rollbackStagedMacos`）。
+
 ---
 
 ## 5. 桌面平台专项
@@ -816,16 +822,20 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 ### 5.2 macOS
 
 - **分发**：`.app` 束 + DMG + `codesign` + 公证（notarize）+ Universal（arm64 + x86_64）+ MAS 变体（§5.3）。
-- **能力面**（51 项，见 §2）：窗口/多窗口/窗口状态/透明/覆盖式标题栏/每窗 UA、devtools/下载、
+- **能力面**（52 项，见 §2）：窗口/多窗口/窗口状态/透明/覆盖式标题栏/每窗 UA、devtools/下载、
   Keychain 加密 store、vibrancy（NSVisualEffectView）、traffic light、托盘（含 1.0.1-e `tray_attach_window`）/菜单/对话框/剪贴板/通知、
   PDF/打印/下载、媒体权限、深链、单实例（flock）、全局热键、拖放、系统信息/Shell/电源/主题、
   `headless`、更新器、打包、插件宿主；1.0.1-e 增 `window_mask`（CALayer alpha mask 渲染裁剪）、
-  `per_window_proxy`、`data_partition`、`child_webview`。
+  `per_window_proxy`、`data_partition`、`child_webview`；1.0.1-i 增 `binary_ipc`（帧化 evaluate 通道）。
 - **更新器**（ADR v0.5.7）：复用平台无关的 ed25519 核心（**不引入 Sparkle**）；
   `.app` 是目录束且签名覆盖整束 → 需**整束原子替换**：
   `extractZipTree` 解压到临时目录 → `stageAppBundle`（`X.app` → `X.app.zilt-old` → 新束接管 `X.app`，
-  失败回滚）→ 重启即生效。本切片**只做全量下载**（无差分），`auto_restart` 留后续，
-  更新产物契约为「含 `.app` 树的 zip」。
+  失败回滚）→ 重启即生效；更新产物契约为「含 `.app` 树的 zip」。
+  v1.0.1-i：裸二进制（非 `.app`）支持差分更新（manifest `patch`：基线 sha 校验 → 补丁 sha256+ed25519
+  验签 → `patch.zig` applyPatch → 结果 sha256+ed25519 复核 → `stageBytes`，失败回退全量）；
+  **`.app` 束仍走全量**（单文件替换会使整束 codesign/公证失效，文档化边界）；`auto_restart` 与
+  Windows/Linux 对齐：暂存成功后分离拉起 `<exe> --zilt-restart <exe>`，helper 等旧实例退出（ppid==1）
+  → 拉起新版观察 3s（退出码 5 重试 ≤5 次；非 0 退出回滚 `.app` 束或裸二进制备份后重拉）。
 - **v0.10.6 补齐**（原 P0 缺口）：`sql`（系统自带 `libsqlite3.dylib` 动态加载，与 Linux 共用
   `src/zilt/sqlite_ffi.zig`）、`screenshot`（`webview.cdp('Page.captureScreenshot')` 子集，走 AppKit
   `cacheDisplayInRect:toBitmapImageRep:` + `representationUsingType:properties:`——**无 block 回调**）、
@@ -838,7 +848,7 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
   从 15/42 提升到 35/42（7 项无 AppKit 等价，明确返回 false）。
 - **仍不登记**（无实现证据，降级 `SystemNotAvailable`）：`window_material`（走 `config.vibrancy`，
   不是同一枚举）、`cdp`（除前述截图子集；子 webview CDP 亦 `NotSupported`）、
-  `mcp`/`webdriver`/`real_scheme`/`background_throttling`/`profile_settings`/`binary_ipc`
+  `mcp`/`webdriver`/`real_scheme`/`background_throttling`/`profile_settings`
   （v1.0.1-d 起 `hide_on_focus_lost`/`window_key_bindings`/`resize_dragging`/`prevent_overflow`/
   `autostart` 已实装并登记；v1.0.1-e 起 `window_mask`/`tray_attach_window`/`per_window_proxy`/
   `child_webview`/`data_partition` 已实装并登记）。

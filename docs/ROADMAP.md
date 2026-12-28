@@ -74,7 +74,7 @@
 | **1.0.1-f** | 🟡 部分落地（macOS 已实现并交叉编译通过；iOS/Android 策略钩子未接，边界已文档化；远端 CI 待回填） | `window.open` 新窗口策略扩展（macOS / 移动端） | macOS `ZiltUIDelegate` 实现 `createWebViewWithConfiguration:forNavigationAction:windowFeatures:`：按 `config.webview.new_window` 四态处理并发送 `webview.new_window`（`deny`/`external`→NSWorkspace/`new_window`→自建 Zilt 窗口/`hook`→挂起 + `newWindowDecision` 回传，缺省 fail-closed）；iOS/Android 本轮保持平台默认行为并登记边界 | macOS 交叉编译（`zig build -Dtarget=aarch64-macos`）通过；macOS CI 冒烟；iOS/Android 未接策略钩子保持未勾（见 `ACCEPTANCE_v1.0.1.md`） |
 | **1.0.1-g** | 🟡 已落地（本地单测 665/668，仅既有 AppContainer 失败；远端 CI 待回填） | 插件宿主 IPC 强制隔离 | 复核并固化反向 RPC 白名单（`zilt/fs` / `zilt/http` / `zilt/settings` / `zilt/cancel`，其它 `zilt/*` → `MethodNotFound`）、manifest scope 逐项强制（fs `ScopeDenied` / http `Blocked`）、settings schema 限定与事件 `subscribes`/`provides.events` 白名单；新增拒绝审计（`proxyErrorMessage` 提取错误消息 → 插件日志 `proxy <kind> denied: <msg>` / `reverse RPC denied: <msg>`） | 单测：`v1.0.1-g` 拒绝审计消息提取（ScopeDenied/Blocked/MethodNotFound + 成功不触发）；既有 `plugin-registry-e2e` / `plugin-v2-e2e` 回归；Windows/Linux CI 绿 |
 | **1.0.1-h** | 🟡 已落地（`zig build` / macOS 交叉编译 / agent-mcp 单测通过；Linux 后端 ast-check，实际构建与截图冒烟由 CI 验证） | 跨平台自动化：`zilt shot` macOS/Linux + Agent 非 Windows 输入 | `zilt shot`：Windows CDP 既有路径外，macOS 新增有界 `shotLoop`（页面就绪 + settle → `capturePngBytes` 落盘），Linux 新增 `maybeArmShot` + `SnapshotTask.shot`（WebKitGTK 快照与 GTK4 X11 回退均写文件并退出），CLI 移除 Windows-only 限制并共享同一 `ZILT_SHOT_*` 环境契约/settle/timeout/PNG 校验；Agent MCP `shot` 取消 Windows-only 限制；`input.*` 保持显式 `NotImplemented` 边界（Windows CDP `Input.*`），平台矩阵写入 ZILT §4.12/§4.14 | `zig build`、macOS 交叉编译、`agent-mcp` 测试全过；Linux 后端 ast-check；CI Windows/Linux/macOS 构建与截图冒烟 |
-| **1.0.1-i** | 计划 | 跨平台二进制 IPC 与 macOS 更新器补齐 | macOS/Linux 二进制 IPC 帧化通道（保持旧 base64 回退兼容，文档说明非零拷贝边界）；macOS 更新器差分补丁 + `auto_restart` 与 Windows/Linux 对齐（CI/编译验证，真机验收暂缓） | 协议/更新器单测；macOS/Linux CI；文档与能力边界同步 |
+| **1.0.1-i** | 🟡 已落地（本地 `binary_frame` 3/3、`zig build test` 672/675（仅既有 AppContainer 失败）、`check-docs`/`check-governance`、macOS 交叉编译通过；远端 CI 待回填） | 跨平台二进制 IPC 与 macOS 更新器补齐 | 新增 `src/zilt/binary_frame.zig`（ZBF1 帧：seq/total/chunk_len+fnv1a32 逐帧校验，32 KiB/帧）；runtime 注入 `__ziltBinaryFrame`（累积校验后发射既有 `__zilt.sharedBuffer`；旧 `__ziltSharedBufferArrived` 保留回退）；macOS `postBinaryEntry` + 主线程 `drain` 帧化发送（冒烟 `binOk`）、Linux `binaryPostIdle` 切帧化；能力清单 macOS/Linux 登记 `binary_ipc`（非零拷贝边界文档化）；macOS 更新器裸二进制差分（`tryPatchUpdateMacos`，`.app` 束因整束签名仍全量 staging）+ `auto_restart` / 重启接力 helper（`restartHelperTarget` / `runRestartHelperMacos` / `rollbackStagedMacos`） | `binary_frame` 3 项单测；macOS 交叉编译 + `mobile-ios-lib`；CI macOS 冒烟 `binOk` 与 Windows/Linux 单测；文档/能力边界同步 |
 | **1.0.1-j** | 计划 | 1.0.1 收口、文档与发布 | 全量门禁与本机/CI 证据回填；`COMPARISON_TAURI2_WAILS3.md` 关闭行更新；`RELEASE_NOTES_1.0.1.md` / `ACCEPTANCE_v1.0.1.md` 完成；打 tag `v1.0.1` 并由发布流水线产出带清单/校验和的 Release | 全量本地门禁 + 全平台 CI 绿；Release 资产清单/校验可复验；文档状态一致 |
 | 外部/不纳入 | — | 真机验证 / 第三方外审 / 社区生态 | 真机验证（V-1，无真机条件，按用户确认暂缓）；第三方独立安全审计（R-7，外部委托）；Tauri v3 / Wails GPU UI 观察；社区/多语言/插件市场 | 不纳入 1.0.1 实施与验收 |
 
@@ -160,6 +160,6 @@
 | `window.open` 新窗口策略 macOS / 移动端 | 1.0.1-f |
 | 插件宿主 IPC 强制隔离 | 1.0.1-g |
 | `zilt shot` / Agent 虚拟输入跨平台（macOS / Linux） | 1.0.1-h |
-| 跨平台二进制 IPC / macOS 更新器差分与 `auto_restart` | 1.0.1-i |
+| 跨平台二进制 IPC / macOS 更新器差分与 `auto_restart` | 1.0.1-i（✅ 已落地，CI 取证待回填） |
 | 1.0.1 收口与发布 | 1.0.1-j |
 | 真机验证（V-1）/ 第三方独立外审（R-7）/ 社区生态 | 不纳入 1.0.1（当前无真机 / 外部委托 / 非工程差距） |

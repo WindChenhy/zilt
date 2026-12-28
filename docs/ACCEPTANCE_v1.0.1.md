@@ -94,7 +94,16 @@
 
 ## 1.0.1-i 跨平台二进制 IPC 与 macOS 更新器补齐
 
-- [ ] macOS/Linux 二进制 IPC 帧化通道（保留旧 base64 回退兼容）；macOS 更新器差分补丁 + `auto_restart`（CI/编译验证，真机验收暂缓）。
+- [x] `src/zilt/binary_frame.zig`（新建）：ZBF1 帧格式（magic `ZBF1` + flags + seq/total/chunk_len + chunk + fnv1a32，32 KiB/帧）；`fnv1a32` / `frameCount` / `encodeFrame` / `decodeFrame` / `encodeAll` 纯逻辑；`zig test` **3/3**（已知向量、空/单/多帧往返、篡改/畸形帧拒绝）。
+- [x] runtime（`src/zilt/ipc.zig` 尾部）：注入 `window.__ziltBinaryFrame(adJson, b64)`——逐帧校验 magic/长度/fnv1a32 → 按 rid 累积 → total 核对 → 发射既有 `__zilt.sharedBuffer {rid,size,sum,match}`；**旧 `__ziltSharedBufferArrived` 单次 base64 入口保留回退兼容**。
+- [x] macOS（`src/zilt/platform/macos/backend.zig`）：`context()` 接 `post_binary_fn = postBinaryEntry`；载荷 `binary_frame.encodeAll` → 逐帧 base64 → `bin_queue` 经主线程 `drain` 用 `window.__ziltBinaryFrame` 投递（不重入 evaluate）；冒烟 `probe_js` 增 `window.zilt.binary.request(16 KiB)` 断言 `binOk` 并入 `ipc_ok`。
+- [x] Linux（`src/zilt/platform/linux/backend.zig`）：`binaryPostIdle` 从单次 `__ziltSharedBufferArrived` 切换为逐帧 `__ziltBinaryFrame`（既有 smoke.js `binipc` 断言保持）。
+- [x] 能力清单/文档：`macos_target_capabilities` 51→52、`linux_target_capabilities` 54→55（新增 `binary_ipc`；`must_have`/`must_not_have` 更新）；`ZILT.md` §2.3/§4.14/§5.2、`README.md` 平台表/矩阵/边界、`API_FREEZE.md` 计数同步；非零拷贝边界（仍 base64 文本、32 KiB/帧、帧级校验）明确文档化。
+- [x] macOS 更新器差分：`tryPatchUpdateMacos`（裸二进制：基线 sha 校验 → 补丁下载 → sha256+ed25519 验签 → `patch.applyPatch` → 结果 sha256+ed25519 复核 → `stageBytes`；任一步失败回退全量）；`updaterFlow` 接入 `m.patch` 优先路径；**`.app` 束跳过差分**（codesign/公证覆盖整束，单文件替换会使签名失效 → 日志说明并全量 staging，边界文档化）。
+- [x] macOS 更新器 `auto_restart`：`initUpdater` 记录 `Config.Update.auto_restart`；暂存成功且启用时 `restartToApply` 经 `spawnDetachedMacos` 拉起 `<exe> --zilt-restart <exe>`；`main()` 最早期经 `NSProcessInfo.arguments` 识别 `--zilt-restart` → `runRestartHelperMacos`（等 ppid==1 → 拉起新版观察 3s：退出码 5 重试 ≤5 次、非 0 退出 `rollbackStagedMacos`（`.app` 束或裸二进制）后重拉、存活视为健康）。
+- [x] 本地验证：`zig test src/zilt/binary_frame.zig` 3/3；`zig build test` **672/675**（2 skip，仅既有 AppContainer 环境失败）；`zig build check-docs` / `check-governance`；`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build mobile-ios-lib` 通过。
+- [ ] 远端 CI 取证（推送后回填 run ID）：macOS 冒烟 `binOk` 断言、Windows/Linux GTK4 单测与 `binary.request` 回归；macOS 更新器差分/自动重启的运行期验证因无真机与更新源暂缓（编译 + 纯逻辑单测边界）。
+- [ ] 边界说明：WebKit 平台（macOS/Linux）无 SharedBuffer 零拷贝 API，帧化通道仍经 base64 evaluate 文本传输（非零拷贝，收益为帧级校验/可定位错误/内存峰值受控）；`.app` 束差分因整束签名约束不做（与 1.0 发行模型一致）。
 
 ## 1.0.1-j 1.0.1 收口、文档与发布
 
