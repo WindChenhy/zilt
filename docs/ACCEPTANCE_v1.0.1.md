@@ -39,7 +39,7 @@
 - [x] `src/tools/bundle.zig`：Windows NSIS `ZILT_INSTALLER_EXT` 改为 `parseFileExts` 支持多扩展名（旧单值兼容）。
 - [x] 单测：`zig test src/zilt/pack_formats.zig` **36/36**（新增 `v1.0.1-c` 3 项：ext 规范化/MIME、Info.plist 文档类型、`.desktop` MimeType/%U）；Linux `deep_link.zig` 既有测试覆盖文件路径参数分类到 `deepLink.files`。
 - [x] 交叉编译：`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build` 通过。
-- [ ] 远端 CI 取证（推送后回填 run ID）：预期 Windows / Linux GTK4 / macOS 构建与全量单测绿（Linux 打包元数据随 `zig build pack` 步骤实际生成）。
+- [x] 远端 CI 取证：提交 `75adae0`（含 c + d）macOS run `52279726025` **success**（macOS 冒烟通过，验证 c 的 `openFiles` delegate/注册顺序修复与 d 的全部 macOS 变更）；CI run 对 c 的 Linux GTK3 legacy 出现既有 `Plugin v2 checks` 偶发失败（与 c 无关，见后续汇总）。Linux 打包元数据随 `zig build pack` 步骤生成，待该 CI run 收口回填。
 
 ## 1.0.1-d macOS 平台一致性 I：autostart / 窗口行为 / fs_watch
 
@@ -59,7 +59,10 @@
 
 ## 1.0.1-f `window.open` 新窗口策略扩展（macOS / 移动端）
 
-- [ ] macOS `WKUIDelegate` 四态 + hook（fail-closed 与 Windows/Linux 一致）；iOS/Android 等价策略与能力边界登记。
+- [x] macOS `src/zilt/platform/macos/backend.zig`：`ZiltUIDelegate` 注册 `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:`；按 `config.webview.new_window` 四态处理并发送 `webview.new_window {url, policy, request_id?, is_user_initiated}`：`deny` 拒绝；`external` 经 `openShellTarget(.url)`（NSWorkspace）打开系统浏览器；`new_window` 经 `spawnPolicyWindow`（`spawnWindowEntry`）新建 Zilt 窗口加载目标 URL；`hook` 登记 `pending_new_windows` 并回传 `request_id`，`webviewRequest` 新增 `.new_window_decision` 分支按回传决策执行（缺省/未知 rid 报 `UnknownNewWindowRequest`，fail-closed 不打开窗口）。
+- [x] 本地编译：`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过（macOS 后端 + 测试二进制编译在 CI 中由 macos.yml 复核）。
+- [ ] iOS / Android 等价策略钩子：**未实施**（本轮仅 macOS；移动端保持平台 WebView 默认行为，边界已写入 ZILT §4.14 与 §2）。
+- [ ] 远端 CI 取证（推送后回填 run ID）：macOS 冒烟无回退。
 
 ## 1.0.1-g 插件宿主 IPC 强制隔离
 

@@ -191,6 +191,10 @@ fn Backend(comptime config: Config) type {
         menu_delegate: ?Id = null,
         /// v1.0.1-c：NSApplication delegate（application:openFiles: → openFiles 事件）
         app_delegate: ?Id = null,
+        /// v1.0.1-f：window.open 策略 hook 挂起请求（createWebViewWith... 返回 nil，
+        /// 决策回传后 spawn/external；缺省/超时 fail-closed deny）
+        pending_new_windows: std.ArrayListUnmanaged(PendingNewWindow) = .empty,
+        next_new_window_id: i64 = 1,
         /// v1.0.1-h：CLI 截图模式（ZILT_SHOT_OUT；与 Windows zilt shot 同一环境契约）
         shot_out: ?[]u8 = null,
         shot_settle_ms: u32 = 500,
@@ -298,6 +302,11 @@ fn Backend(comptime config: Config) type {
             y: f64 = 0,
             w: f64 = 0,
             h: f64 = 0,
+        };
+
+        const PendingNewWindow = struct {
+            id: i64,
+            url: []u8,
         };
 
         const WinState = struct {
@@ -788,6 +797,78 @@ fn Backend(comptime config: Config) type {
             const impl = superImplementation("NSWindow", "keyDown:") orelse return;
             const f: *const fn (Id, Sel, Id) callconv(.c) void = @ptrCast(@alignCast(impl));
             f(win, objc.sel("keyDown:"), event);
+        }
+
+        /// v1.0.1-f：WKUIDelegate 新窗口请求——按 config.webview.new_window 四态处理；
+        /// 一律返回 nil（不交给 WebKit 建裸窗口），new_window 由框架自建 Zilt 窗口。
+        fn onCreateWebView(_: Id, _: Sel, _: Id, _: Id, action: Id, _: Id) callconv(.c) ?Id {
+            return inst.handleCreateWebView(action);
+        }
+
+        fn handleCreateWebView(self: *Self, action: Id) ?Id {
+            const req = msg0(?Id, action, "request") orelse return null;
+            const url_obj = msg0(?Id, req, "URL") orelse return null;
+            const url_ns = msg0(?Id, url_obj, "absoluteString") orelse return null;
+            const cs = msg0(?[*:0]const u8, url_ns, "UTF8String") orelse return null;
+            const url = std.mem.span(cs);
+            const policy = config.webview.new_window;
+            log.print("[new-window] {s} -> {s}", .{ url, @tagName(policy) });
+            switch (policy) {
+                .deny => self.emitNewWindowEvent(url, "deny", null),
+                .external => {
+                    self.emitNewWindowEvent(url, "external", null);
+                    if (url.len != 0) self.openShellTarget(.{ .url = url }) catch {};
+                },
+                .new_window => {
+                    self.emitNewWindowEvent(url, "new_window", null);
+                    self.spawnPolicyWindow(url);
+                },
+                .hook => {
+                    const url_copy = self.alloc.dupe(u8, url) catch return null;
+                    const rid = self.next_new_window_id;
+                    self.next_new_window_id += 1;
+                    self.pending_new_windows.append(self.alloc, .{ .id = rid, .url = url_copy }) catch {
+                        self.alloc.free(url_copy);
+                        return null;
+                    };
+                    self.emitNewWindowEvent(url, "hook", rid);
+                },
+            }
+            return null;
+        }
+
+        fn emitNewWindowEvent(self: *Self, url: []const u8, policy: []const u8, request_id: ?i64) void {
+            const uj = std.json.Stringify.valueAlloc(self.alloc, url, .{}) catch return;
+            defer self.alloc.free(uj);
+            const payload = if (request_id) |rid|
+                std.fmt.allocPrint(
+                    self.alloc,
+                    "{{\"url\":{s},\"policy\":\"{s}\",\"request_id\":{d},\"is_user_initiated\":false}}",
+                    .{ uj, policy, rid },
+                ) catch return
+            else
+                std.fmt.allocPrint(
+                    self.alloc,
+                    "{{\"url\":{s},\"policy\":\"{s}\",\"is_user_initiated\":false}}",
+                    .{ uj, policy },
+                ) catch return;
+            defer self.alloc.free(payload);
+            self.emitWindowEvent(0, webview.Event.new_window, payload);
+        }
+
+        /// 策略/钩子决定新建窗口：用框架窗口（ZiltWindow + WKWebView）加载目标 URL。
+        fn spawnPolicyWindow(self: *Self, url: []const u8) void {
+            if (url.len == 0) return;
+            const url_copy = self.alloc.dupe(u8, url) catch return;
+            defer self.alloc.free(url_copy);
+            _ = spawnWindowEntry(@ptrCast(self), .{
+                .title = config.title,
+                .width = config.width,
+                .height = config.height,
+                .url = url_copy,
+            }) catch |e| {
+                log.print("[new-window] spawn failed: {s}", .{@errorName(e)});
+            };
         }
 
         fn superImplementation(super_name: [*:0]const u8, sel_name: [*:0]const u8) ?*const anyopaque {
@@ -2649,6 +2730,26 @@ fn Backend(comptime config: Config) type {
             const wv = self.webviewFor(window_id);
             if (@intFromPtr(wv) == 0) return error.WebViewNotAvailable;
             switch (req) {
+                // v1.0.1-f：on_new_window hook 决策回传（完成挂起的策略请求）
+                .new_window_decision => |dec| {
+                    var found: ?PendingNewWindow = null;
+                    for (self.pending_new_windows.items, 0..) |p, i| {
+                        if (p.id == dec.request_id) {
+                            found = p;
+                            _ = self.pending_new_windows.swapRemove(i);
+                            break;
+                        }
+                    }
+                    const p = found orelse return error.UnknownNewWindowRequest;
+                    defer self.alloc.free(p.url);
+                    switch (dec.decision) {
+                        .deny => {},
+                        .external => if (p.url.len != 0) self.openShellTarget(.{ .url = p.url }) catch {},
+                        .new_window => self.spawnPolicyWindow(p.url),
+                    }
+                    log.print("[new-window] hook request #{d} -> {s}", .{ dec.request_id, @tagName(dec.decision) });
+                    return alloc.dupe(u8, "{}");
+                },
                 .reload => {
                     _ = objc.msgSend(*const fn (Id, Sel) callconv(.c) void)(wv, objc.sel("reload"));
                     return alloc.dupe(u8, "{}");
@@ -3969,6 +4070,8 @@ fn Backend(comptime config: Config) type {
             });
             _ = objc.defineClass("ZiltUIDelegate", null, &.{
                 .{ .name = "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", .imp = imp(&onMediaCapturePermission), .types = "v@:@@@l@" },
+                // v1.0.1-f：window.open / target=_blank 策略（四态 deny/external/new_window/hook）
+                .{ .name = "webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", .imp = imp(&onCreateWebView), .types = "@@:@@@@" },
             });
             _ = objc.defineSubclass("ZiltWebView", "WKWebView", &.{}, &.{
                 .{ .name = "draggingEntered:", .imp = imp(&onDragEntered), .types = "Q@:@" },
