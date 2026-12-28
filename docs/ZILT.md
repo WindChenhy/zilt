@@ -780,6 +780,8 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
   - `prevent_overflow`：窗口 move/resize 后按 `NSScreen.visibleFrame` 夹回工作区；
   - `hide_on_focus_lost`：`windowDidResignKey` 时 `orderOut:`；
   - `fs_watch`：同一次 kqueue 重扫内按 inode（非 0 且类型相同）把消失+新增配对为 `renamed_old` / `renamed_new`，与 Linux inotify 语义对齐。
+- **插件宿主 IPC 强制隔离与拒绝审计（1.0.1-g）**：反向 RPC 仅放行 `zilt/fs` / `zilt/http` / `zilt/settings` / `zilt/cancel`（其它 `zilt/*` 回 `MethodNotFound`）；`zilt/fs` 逐项校验 manifest `permissions.fs` glob（`ScopeDenied`），`zilt/http` 校验完整 URL 命中 `permissions.http` glob（`Blocked`），`zilt/settings` 仅按 manifest `contributes.settings` schema 读写；事件出站仅按 `subscribes` 白名单转发、入站 `zilt/plugin-event` 仅接受 `provides.events`。拒绝结果同时写入插件日志审计（`proxy <fs|http|settings> denied: <ScopeDenied|Blocked|Cancelled|…>` / `reverse RPC denied: MethodNotFound`）。
+- **跨平台 `zilt shot`（1.0.1-h）**：CLI 环境契约（`ZILT_SHOT_OUT` / `ZILT_SHOT_SETTLE_MS` / `ZILT_SHOT_TIMEOUT_MS`）在 Windows（CDP `Page.captureScreenshot`）、macOS（AppKit `cacheDisplayInRect:toBitmapImageRep:` 快照 + 有界 runloop）、Linux（WebKitGTK 快照 / X11 像素回退）三端一致；Agent MCP `shot` 工具取消 Windows-only 限制；虚拟输入 `input.*` 仍仅 Windows 实装（CDP `Input.*`），其它平台明确返回 `NotImplemented` 并在平台矩阵中文档化。
 
 ---
 

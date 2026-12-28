@@ -158,13 +158,9 @@ async function e2eTests() {
       'project.doctor 调用 zilt doctor --json', JSON.stringify(doctor).slice(0, 300));
 
     const shot = await client.call('shot', { project: 'demo', app: 'zig-out/bin/zilt-app.exe', dry_run: true });
-    if (process.platform === 'win32') {
-      check(shot.ok && shot.data.dry_run === true && shot.data.command.includes('shot') &&
-        shot.data.command.includes('zig-out') && !shot.data.command.includes('--app'),
-        'shot dry_run 以位置参数传递 app 路径（与 zilt shot 契约一致）', JSON.stringify(shot));
-    } else {
-      check(!shot.ok && shot.error.code === 'NotImplemented', '非 Windows 平台 shot 明确返回 NotImplemented');
-    }
+    check(shot.ok && shot.data.dry_run === true && shot.data.command.includes('shot') &&
+      shot.data.command.includes('zig-out') && !shot.data.command.includes('--app'),
+      'shot dry_run 以位置参数传递 app 路径（与 zilt shot 契约一致）', JSON.stringify(shot));
 
     const neg1 = await client.call('project.new', { name: 'escape', dir: '../escape' });
     check(!neg1.ok && neg1.error.code === 'InvalidPath', '越界建项目被拒', JSON.stringify(neg1));

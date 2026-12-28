@@ -143,7 +143,7 @@ iPad 真多 scene，场景激活经模板自带的 Swift 薄封装走公开 API�
 `follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel / 二进制 IPC；
 server TLS 由外层反代承担；插件宿主代理是**协作式边界**
 （`sandboxMode` 如实上报，不宣称已隔离）；`window.open` 策略 hook / 子 webview UA·加速键·reparent·独立 CDP 当前在 Windows（Linux 子 webview 实现对齐、加速键仅记录、子 CDP `NotSupported`）落地，macOS / iOS / Android 仅编译对齐（真机验证暂缓）。
-`zilt shot` CLI 截图当前仅 Windows 实装（macOS / Linux 真机验证暂缓）；元素检查器为纯运行时 JS（Windows 冒烟验证）。
+`zilt shot` CLI 截图在 Windows / macOS / Linux 桌面均已实装（1.0.1-h）；元素检查器为纯运行时 JS（Windows 冒烟验证）；Agent 虚拟输入 `input.*` 仍仅 Windows 实装。
 
 ## 写一个命令
 

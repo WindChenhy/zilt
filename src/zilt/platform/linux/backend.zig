@@ -818,6 +818,26 @@ pub fn run(comptime config: Config) !void {
         .smoke = smokeEnabled(),
         .smoke_stay = smokeStaySeconds(),
     };
+    // v1.0.1-h：CLI 截图模式（`zilt shot` 环境契约与 Windows 一致）
+    if (std.c.getenv("ZILT_SHOT_OUT")) |p_raw| {
+        const p = std.mem.span(p_raw);
+        if (p.len > 0) {
+            self.shot_out = alloc.dupe(u8, p) catch null;
+            self.shot_settle_ms = blk: {
+                const raw = std.c.getenv("ZILT_SHOT_SETTLE_MS") orelse break :blk 500;
+                break :blk std.fmt.parseInt(u32, std.mem.span(raw), 10) catch 500;
+            };
+            self.shot_timeout_ms = blk: {
+                const raw = std.c.getenv("ZILT_SHOT_TIMEOUT_MS") orelse break :blk 20000;
+                break :blk std.fmt.parseInt(u32, std.mem.span(raw), 10) catch 20000;
+            };
+            if (self.shot_timeout_ms < 1000) self.shot_timeout_ms = 1000;
+            if (self.shot_timeout_ms > 600_000) self.shot_timeout_ms = 600_000;
+            if (self.shot_settle_ms > 120_000) self.shot_settle_ms = 120_000;
+            log.print("[shot] enabled out={s} settle={d}ms timeout={d}ms", .{ p, self.shot_settle_ms, self.shot_timeout_ms });
+            _ = c.g_timeout_add(self.shot_timeout_ms, Self.shotTimeoutCb, self);
+        }
+    }
     // v0.7.0：进程外插件宿主（config.plugins 非空时装载；manifest/deny 校验在 loadAll）
     if (config.plugins.len > 0) {
         const host = try alloc.create(plugin_host.Host);
@@ -1281,6 +1301,8 @@ fn Backend(comptime config: Config) type {
             backend: *Self,
             win_id: u32,
             rid: i64,
+            /// v1.0.1-h：zilt shot 模式（写 PNG 文件并退出，不发 CDP 事件）
+            shot: bool = false,
         };
 
         /// 剪贴板 HTML/文件列表的异步载荷（GTK 在目标程序粘贴时才调用 get 回调，
@@ -1423,6 +1445,12 @@ fn Backend(comptime config: Config) type {
         partitions: std.ArrayListUnmanaged(PartitionCtx) = .empty,
         /// 冒烟模式（ZILT_LINUX_SMOKE=1）：注入 smoke.js，收到结果后按退出码结束
         smoke: bool = false,
+        // v1.0.1-h：CLI 截图模式（ZILT_SHOT_OUT）——导航完成 + settle 后抓 PNG 落盘并退出
+        shot_out: ?[]u8 = null,
+        shot_settle_ms: u32 = 500,
+        shot_timeout_ms: u32 = 20000,
+        shot_armed: bool = false,
+        shot_started: bool = false,
         /// 冒烟退出码（0 通过 / 1 失败），主循环结束后生效
         smoke_code: u8 = 1,
         /// gzip 资产的解压缓存（UI 线程独占，无锁）
@@ -6661,6 +6689,67 @@ fn Backend(comptime config: Config) type {
         // 截图（v0.2.1）：WebKit 无 CDP → 用 cairo 快照实现 Page.captureScreenshot
         // ------------------------------------------------------------------
 
+        // v1.0.1-h：CLI 截图模式（主窗口 loading 完成后 settle 抓图）
+        fn maybeArmShot(self: *Self, win_id: u32) void {
+            if (self.shot_out == null or self.shot_armed or win_id != 0) return;
+            self.shot_armed = true;
+            _ = c.g_timeout_add(@max(1, self.shot_settle_ms), Self.shotSettleCb, self);
+            log.print("[shot] main navigated; capture in {d} ms", .{self.shot_settle_ms});
+        }
+
+        fn shotSettleCb(data: c.gpointer) callconv(.c) c.gboolean {
+            const self: *Self = @ptrCast(@alignCast(data orelse return G_SOURCE_REMOVE));
+            if (self.shot_started) return G_SOURCE_REMOVE;
+            self.shot_started = true;
+            const w = self.windowById(0) orelse {
+                log.print("[shot] failed: main window missing", .{});
+                std.process.exit(1);
+            };
+            self.startShotSnapshot(w) catch {
+                log.print("[shot] failed: snapshot start", .{});
+                std.process.exit(1);
+            };
+            return G_SOURCE_REMOVE;
+        }
+
+        fn shotTimeoutCb(data: c.gpointer) callconv(.c) c.gboolean {
+            const self: *Self = @ptrCast(@alignCast(data orelse return G_SOURCE_REMOVE));
+            log.print("[shot] failed: timeout after {d} ms", .{self.shot_timeout_ms});
+            std.process.exit(1);
+        }
+
+        fn startShotSnapshot(self: *Self, w: *WinState) !void {
+            const task = try self.allocator.create(SnapshotTask);
+            errdefer self.allocator.destroy(task);
+            task.* = .{ .backend = self, .win_id = w.id, .rid = 0, .shot = true };
+            c.webkit_web_view_get_snapshot(
+                w.view,
+                c.WEBKIT_SNAPSHOT_REGION_VISIBLE,
+                c.WEBKIT_SNAPSHOT_OPTIONS_NONE,
+                null,
+                snapshotDone,
+                task,
+            );
+        }
+
+        fn snapshotFail(self: *Self, task: *SnapshotTask, msg: []const u8) void {
+            if (task.shot) {
+                log.print("[shot] failed: {s}", .{msg});
+                std.process.exit(1);
+            }
+            self.emitCdpError(task.win_id, task.rid, msg);
+        }
+
+        fn writeShotBytes(self: *Self, bytes: []const u8) void {
+            const out = self.shot_out orelse std.process.exit(1);
+            std.Io.Dir.cwd().writeFile(sharedIo(), .{ .sub_path = out, .data = bytes }) catch |e| {
+                log.print("[shot] failed: write {s}: {s}", .{ out, @errorName(e) });
+                std.process.exit(1);
+            };
+            log.print("[shot] saved {s} ({d} bytes)", .{ out, bytes.len });
+            std.process.exit(0);
+        }
+
         fn startSnapshot(self: *Self, w: *WinState, rid: i64) !void {
             const task = try self.allocator.create(SnapshotTask);
             errdefer self.allocator.destroy(task);
@@ -6699,17 +6788,18 @@ fn Backend(comptime config: Config) type {
                     log.print("[snapshot] failed (gtk4): {s}", .{message});
                     // v0.6.1：Xvfb/llvmpipe 无合成器 → GdkTexture 快照失败；
                     // X11 下改抓窗口像素（真机成功时不会走到这里）。
-                    if (self.x11SnapshotFallback(task.win_id, task.rid)) {
+                    if (self.x11SnapshotFallback(task.win_id, task.rid, task.shot)) {
                         if (tex_err != null) c.g_error_free(tex_err);
                         return;
                     }
-                    self.emitCdpError(task.win_id, task.rid, message);
+                    self.snapshotFail(task, message);
                     if (tex_err != null) c.g_error_free(tex_err);
                     return;
                 }
                 defer c.g_object_unref(@ptrCast(texture));
                 const bytes = c.gdk_texture_save_to_png_bytes(texture) orelse {
-                    return self.emitCdpError(task.win_id, task.rid, "png encode failed");
+                    self.snapshotFail(task, "png encode failed");
+                    return;
                 };
                 // GBytes 非 GObject；生命周期交给函数级 keep_bytes
                 keep_bytes = bytes;
@@ -6723,7 +6813,7 @@ fn Backend(comptime config: Config) type {
                     // 同上：先消费 message 再 free
                     const message = if (surf_err != null) std.mem.span(surf_err.*.message) else "snapshot failed";
                     log.print("[snapshot] failed (gtk3): {s}", .{message});
-                    self.emitCdpError(task.win_id, task.rid, message);
+                    self.snapshotFail(task, message);
                     if (surf_err != null) c.g_error_free(surf_err);
                     return;
                 }
@@ -6733,15 +6823,29 @@ fn Backend(comptime config: Config) type {
                 log.print("[snapshot] surface {d}x{d}", .{ sw, sh });
 
                 const stream = c.g_memory_output_stream_new_resizable();
-                if (stream == null) return self.emitCdpError(task.win_id, task.rid, "snapshot stream failed");
+                if (stream == null) {
+                    self.snapshotFail(task, "snapshot stream failed");
+                    return;
+                }
                 defer c.g_object_unref(@ptrCast(stream));
                 const status = c.cairo_surface_write_to_png_stream(surface, pngWrite, stream);
-                if (status != c.CAIRO_STATUS_SUCCESS) return self.emitCdpError(task.win_id, task.rid, "png encode failed");
+                if (status != c.CAIRO_STATUS_SUCCESS) {
+                    self.snapshotFail(task, "png encode failed");
+                    return;
+                }
 
                 raw = @ptrCast(c.g_memory_output_stream_get_data(@ptrCast(stream)));
                 size = @intCast(c.g_memory_output_stream_get_size(@ptrCast(stream)));
             }
-            if (raw == null or size == 0) return self.emitCdpError(task.win_id, task.rid, "empty snapshot");
+            if (raw == null or size == 0) {
+                self.snapshotFail(task, "empty snapshot");
+                return;
+            }
+
+            if (task.shot) {
+                self.writeShotBytes(@as([*]const u8, @ptrCast(raw))[0..size]);
+                return;
+            }
 
             const encoder = std.base64.standard.Encoder;
             const encoded = self.allocator.alloc(u8, encoder.calcSize(size)) catch return;
@@ -6757,7 +6861,7 @@ fn Backend(comptime config: Config) type {
         /// Xvfb/llvmpipe（无合成器）下稳定 FAILED_TO_CREATE；X11 桌面本身有真实
         /// 像素，用 XGetImage 抓客户区后经 cairo 编 PNG。Wayland/无效 surface
         /// 返回 false（调用方报原错误）。
-        fn x11SnapshotFallback(self: *Self, win_id: u32, rid: i64) bool {
+        fn x11SnapshotFallback(self: *Self, win_id: u32, rid: i64, shot: bool) bool {
             const st = self.windowById(win_id) orelse return false;
             // GtkNative 是窗口（WebView 不是 native widget）
             const widget: [*c]c.GtkWidget = @ptrCast(st.win);
@@ -6801,11 +6905,15 @@ fn Backend(comptime config: Config) type {
             const size: usize = @intCast(c.g_memory_output_stream_get_size(@ptrCast(stream)));
             if (raw == null or size == 0) return false;
 
+            log.print("[snapshot] x11 fallback {d}x{d} ({d} bytes)", .{ width, height, size });
+            if (shot) {
+                self.writeShotBytes(@as([*]const u8, @ptrCast(raw))[0..size]);
+                return true;
+            }
             const encoder = std.base64.standard.Encoder;
             const encoded = self.allocator.alloc(u8, encoder.calcSize(size)) catch return false;
             defer self.allocator.free(encoded);
             _ = encoder.encode(encoded, @as([*]const u8, @ptrCast(raw))[0..size]);
-            log.print("[snapshot] x11 fallback {d}x{d} ({d} bytes)", .{ width, height, size });
             self.emitCdpOk(win_id, rid, encoded);
             return true;
         }
@@ -10273,6 +10381,7 @@ fn Backend(comptime config: Config) type {
             const sink: *IpcSink = @ptrCast(@alignCast(user_data orelse return));
             const self = sink.backend;
             if (self.windowById(sink.win_id)) |w| w.loaded = true;
+            self.maybeArmShot(sink.win_id);
             self.diagnoseRuntime(sink.view);
             // 启动深链兜底：页面就绪后补发（窗口未就绪时 handleLaunchArgs 挂起的载荷）
             self.flushPendingLaunch();

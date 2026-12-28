@@ -1707,9 +1707,13 @@ pub const Host = struct {
             return;
         }
         // 其它 zilt/*：MethodNotFound（就地回，避免插件侧 await 悬挂）
+        // v1.0.1-g：未声明/未知反向 RPC 的拒绝写入插件日志（审计）
         const resp = buildProxyResponse(std.heap.page_allocator, inst.manifest.fs_scopes, inst.manifest.http_scopes, self.opts, line);
         if (resp) |r| {
             defer std.heap.page_allocator.free(r);
+            if (proxyErrorMessage(r)) |msg| {
+                inst.logLine(std.fmt.allocPrint(std.heap.page_allocator, "reverse RPC denied: {s}", .{msg}) catch "reverse RPC denied");
+            }
             self.writeLine(inst, r) catch {};
         }
     }
@@ -1739,6 +1743,11 @@ pub const Host = struct {
             .settings_schema = inst.manifest.contributes.settings_schema,
         }, line) orelse return;
         defer std.heap.page_allocator.free(resp);
+        // v1.0.1-g：代理拒绝审计（ScopeDenied / Blocked / Cancelled / MethodNotFound…）
+        // 写入 `<appData>/plugins/<name>.log`（PluginLog 自带自旋锁，多线程安全）
+        if (proxyErrorMessage(resp)) |msg| {
+            inst.logLine(std.fmt.allocPrint(std.heap.page_allocator, "proxy {s} denied: {s}", .{ @tagName(kind), msg }) catch "proxy denied");
+        }
         host.writeLine(inst, resp) catch |e| {
             inst.logLine(std.fmt.allocPrint(std.heap.page_allocator, "proxy response write failed: {s}", .{@errorName(e)}) catch "proxy write failed");
         };
@@ -2389,6 +2398,18 @@ fn wrapResult(alloc: std.mem.Allocator, id: u32, body_json: []const u8) ?[]u8 {
 
 fn errorLine(alloc: std.mem.Allocator, id: u32, name: []const u8) ?[]u8 {
     return plugin_kit.protocol.encodeErrorInt(alloc, id, -32010, name) catch null;
+}
+
+/// v1.0.1-g：从反向 RPC 响应行提取错误消息（`{"error":{...,"message":"<name>"}}`）；
+/// 成功响应（含 `"result"`）返回 null。用于拒绝审计日志（纯字符串扫描，零分配）。
+pub fn proxyErrorMessage(response: []const u8) ?[]const u8 {
+    const e = std.mem.indexOf(u8, response, "\"error\":") orelse return null;
+    const rest = response[e..];
+    const m = std.mem.indexOf(u8, rest, "\"message\":\"") orelse return null;
+    const start = m + "\"message\":\"".len;
+    const end = std.mem.indexOfScalarPos(u8, rest, start, '"') orelse return null;
+    if (end <= start) return null;
+    return rest[start..end];
 }
 
 /// 取走匹配 id 的响应行（在 lines_mutex 保护下调用）。
@@ -3744,4 +3765,29 @@ test "v0.8.2: loadAll notifies menu changes once in the zero-menu case" {
     defer freeMenuEntries(testing.allocator, entries);
     try testing.expectEqual(@as(usize, 0), entries.len);
     try testing.expectEqual(@as(usize, 1), state.calls);
+}
+
+test "v1.0.1-g: 反向 RPC 拒绝审计消息提取（ScopeDenied/Blocked/MethodNotFound）" {
+    const a = testing.allocator;
+    const ctx: ProxyCtx = .{ .fs_scopes = &.{}, .http_scopes = &.{} };
+    var buf: [512]u8 = undefined;
+    const line = try proxyLine(&buf, 71, "{\"op\":\"read\",\"scope\":\"appData\",\"path\":\"x.txt\"}");
+    const fs_resp = buildProxyResponseCtx(a, ctx, line).?;
+    defer a.free(fs_resp);
+    try testing.expectEqualStrings("ScopeDenied", proxyErrorMessage(fs_resp).?);
+
+    const http_line = "{\"jsonrpc\":\"2.0\",\"id\":72,\"method\":\"zilt/http\",\"params\":{\"method\":\"GET\",\"url\":\"https://evil.example/x\"}}";
+    const http_resp = buildProxyResponseCtx(a, ctx, http_line).?;
+    defer a.free(http_resp);
+    try testing.expectEqualStrings("Blocked", proxyErrorMessage(http_resp).?);
+
+    const bad = buildProxyResponseCtx(a, ctx, "{\"jsonrpc\":\"2.0\",\"id\":73,\"method\":\"zilt/shell\",\"params\":{}}").?;
+    defer a.free(bad);
+    try testing.expectEqualStrings("MethodNotFound", proxyErrorMessage(bad).?);
+
+    // 成功响应不触发拒绝审计
+    const ok = "{\"jsonrpc\":\"2.0\",\"id\":74,\"result\":{\"ok\":true}}";
+    try testing.expect(proxyErrorMessage(ok) == null);
+    // 畸形错误行返回 null（不误判）
+    try testing.expect(proxyErrorMessage("{\"error\":\"oops\"}") == null);
 }

@@ -119,7 +119,7 @@ class Session {
     }
     if (VIRTUAL_INPUT_TOOLS.includes(tool) && process.platform !== 'win32' && !this.allowMockCdp) {
       this.writeAudit(tool, false, 'NotImplemented');
-      return errResult(tool, 'NotImplemented', 'virtual input is Windows-only (other platforms compile-aligned)');
+      return errResult(tool, 'NotImplemented', 'virtual input requires Windows CDP (Input.*); macOS/Linux/mobile are explicit NotImplemented');
     }
     const a = args && typeof args === 'object' ? args : {};
     try {
@@ -271,9 +271,7 @@ class Session {
         return { source, path: relativeTo(this.root, file), lines: all.slice(-n), truncated: tail.truncated || all.length > n };
       }
       case 'shot': {
-        if (process.platform !== 'win32') {
-          this.fail('NotImplemented', 'zilt shot is Windows-only (other platforms compile-aligned)');
-        }
+        // v1.0.1-h：zilt shot 已在 Windows / macOS / Linux 实装（同一环境契约）
         const out = a.out ?? '.zilt-agent/shots/shot.png';
         const outPath = this.inside(out);
         if (!outPath.ok) this.fail('InvalidPath', outPath.reason);

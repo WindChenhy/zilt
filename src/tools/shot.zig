@@ -4,8 +4,9 @@
 //! 调用 WebView 截图（Windows: CDP `Page.captureScreenshot`）写文件后退出。
 //! CLI 只负责参数解析、启动、校验产物与退出码，不直接操作 WebView。
 //!
-//! 平台边界：当前仅 Windows 后端实装（macOS / Linux 真机验证暂缓，其他平台
-//! 明确报错而不是空等）；参数/PNG 校验纯逻辑跨平台可单测。
+//! 平台边界（v1.0.1-h）：Windows（CDP `Page.captureScreenshot`）、macOS（AppKit
+//! 快照）、Linux（WebKitGTK 快照 / X11 回退）均已实现同一环境契约；参数/PNG
+//! 校验纯逻辑跨平台可单测。
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -107,7 +108,7 @@ fn printHelp() void {
         \\  -o, --out     输出文件（缺省 zilt-shot.png）
         \\  --settle      导航完成后等待渲染的毫秒数（缺省 500）
         \\  --timeout     应用与截图超时毫秒（缺省 20000，范围 1000..600000）
-        \\  注：当前仅 Windows 实装；macOS / Linux 真机验证暂缓。
+        \\  注：Windows / macOS / Linux 桌面后端均已实装（同一 ZILT_SHOT_* 环境契约）。
         \\
     , .{});
 }
@@ -127,11 +128,6 @@ pub fn run(init: std.process.Init, alloc: std.mem.Allocator, args: anytype) u8 {
         printHelp();
         return 0;
     }
-    if (builtin.os.tag != .windows) {
-        print("zilt shot: 当前版本仅 Windows 实装（macOS / Linux 真机验证暂缓）\n", .{});
-        return 2;
-    }
-
     var owned_app: ?[]u8 = null;
     defer if (owned_app) |p| alloc.free(p);
     const app_path: []const u8 = opts.app orelse blk: {

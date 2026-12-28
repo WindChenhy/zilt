@@ -63,11 +63,20 @@
 
 ## 1.0.1-g 插件宿主 IPC 强制隔离
 
-- [ ] 宿主代理仅放行 manifest/lock 声明范围内的反向 RPC（未知 RPC/越权 scope 默认拒绝），事件/命令隔离边界与拒绝审计；负向 E2E 回归。
+- [x] 复核并固化反向 RPC 白名单：仅 `zilt/fs` / `zilt/http` / `zilt/settings` / `zilt/cancel`；未知 `zilt/*` 回 `MethodNotFound`（`plugin_host.zig` `parseProxyFrame` + `buildProxyResponseCtx`）。
+- [x] manifest scope 逐项强制：`zilt/fs` 资源命中 `permissions.fs` glob 否则 `ScopeDenied`；`zilt/http` 完整 URL 命中 `permissions.http` glob 否则 `Blocked`；`zilt/settings` 仅按 `contributes.settings` schema 读写；事件出站按 `subscribes` 白名单、入站 `zilt/plugin-event` 按 `provides.events` 白名单。
+- [x] 拒绝审计：新增 `proxyErrorMessage()`（零分配提取 `error.message`）；`proxyWorker` 对错误响应写入插件日志 `proxy <fs|http|settings> denied: <msg>`，`handleReverseLine` 对未知方法写 `reverse RPC denied: MethodNotFound`。
+- [x] 单测：新增 `v1.0.1-g: 反向 RPC 拒绝审计消息提取`（ScopeDenied / Blocked / MethodNotFound / 成功响应不触发 / 畸形错误行）；`zig build test` **665/668**（2 skip，仅既有 AppContainer 失败）。
+- [ ] 远端 CI 取证（推送后回填 run ID）：Windows / Linux GTK4 的 `plugin-registry-e2e`、`plugin-v2-e2e` 与 `zig build test` 全绿。
 
 ## 1.0.1-h 跨平台自动化：`zilt shot` macOS/Linux + Agent 非 Windows 输入
 
-- [ ] `zilt shot` macOS/Linux 实装（settle/timeout/PNG 校验一致）；Agent `input.*` 在无 CDP 平台安全 DOM 注入/断言降级或显式 `NotImplemented` 边界；Linux Xvfb / macOS runner 冒烟。
+- [x] `src/tools/shot.zig`：移除 Windows-only 提前返回，帮助文本/注释更新为三桌面平台（共享 `ZILT_SHOT_OUT`/`SETTLE_MS`/`TIMEOUT_MS` 环境契约、settle/timeout/PNG 魔数与尺寸校验不变）。
+- [x] macOS `src/zilt/platform/macos/backend.zig`：读取 `ZILT_SHOT_*`；抽取 `capturePngBytes`（供 CDP 与截图共用）；新增有界 `shotLoop`（泵事件等 `page_loaded` → settle → 抓图 `writeFile` → `exit(0)`；超时/失败 `exit(1)`）；`finishLaunching` 条件包含 shot 模式。
+- [x] Linux `src/zilt/platform/linux/backend.zig`：读取 `ZILT_SHOT_*` 并挂超时定时器；主窗口 `load-finished` 后 `maybeArmShot` → settle 定时器 → `startShotSnapshot`（`SnapshotTask.shot=true`）；`snapshotDone` 成功路径写 PNG 并退出、失败路径 `snapshotFail`；GTK4 X11 像素回退 `x11SnapshotFallback(..., shot)` 同样支持落盘退出。
+- [x] Agent MCP：`shot` 工具取消 `win32` 限制（`scripts/agent-mcp.mjs`、`agent-mcp-core.mjs` 描述、`test-agent-mcp.mjs` 断言）；虚拟输入 `input.*` 保持显式 `NotImplemented`（Windows CDP `Input.*`；其它平台文案与平台矩阵文档化）。
+- [x] 本地验证：`zig build` 通过、`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过、`node scripts/test-agent-mcp.mjs` 全过、`zig ast-check src/zilt/platform/linux/backend.zig` 通过。
+- [ ] 远端 CI 取证（推送后回填 run ID）：Windows / Linux GTK4 / macOS 构建、单测与冒烟；Linux / macOS `zilt shot` 实机冒烟由既有 CI 构建与后续人工验证覆盖。
 
 ## 1.0.1-i 跨平台二进制 IPC 与 macOS 更新器补齐
 

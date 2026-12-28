@@ -36,7 +36,7 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: {
       project: { type: 'string' }, source: { type: 'string', enum: ['app', 'audit'] }, lines: { type: 'integer' },
     } } },
-  { name: 'shot', description: '调用 zilt shot 截图（Windows 实装，其他平台返回 NotImplemented）', default_allowed: false,
+  { name: 'shot', description: '调用 zilt shot 截图（Windows / macOS / Linux 桌面实装）', default_allowed: false,
     inputSchema: { type: 'object', properties: {
       project: { type: 'string' }, app: { type: 'string' }, out: { type: 'string' }, dry_run: { type: 'boolean' },
     } } },

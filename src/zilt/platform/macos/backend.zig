@@ -191,6 +191,12 @@ fn Backend(comptime config: Config) type {
         menu_delegate: ?Id = null,
         /// v1.0.1-c：NSApplication delegate（application:openFiles: → openFiles 事件）
         app_delegate: ?Id = null,
+        /// v1.0.1-h：CLI 截图模式（ZILT_SHOT_OUT；与 Windows zilt shot 同一环境契约）
+        shot_out: ?[]u8 = null,
+        shot_settle_ms: u32 = 500,
+        shot_timeout_ms: u32 = 20000,
+        shot_started: bool = false,
+        shot_deadline: i64 = 0,
         /// 冒烟模式无 config.tray 时仍建立探针托盘菜单
         tray_probe: bool = false,
 
@@ -207,6 +213,25 @@ fn Backend(comptime config: Config) type {
                 }
             }
 
+            // v1.0.1-h：CLI 截图模式（`zilt shot` → ZILT_SHOT_OUT / SETTLE_MS / TIMEOUT_MS）
+            if (env("ZILT_SHOT_OUT")) |p| {
+                if (p.len > 0) {
+                    inst.shot_out = inst.alloc.dupe(u8, p) catch null;
+                    inst.shot_settle_ms = blk: {
+                        const raw = env("ZILT_SHOT_SETTLE_MS") orelse break :blk 500;
+                        break :blk std.fmt.parseInt(u32, raw, 10) catch 500;
+                    };
+                    inst.shot_timeout_ms = blk: {
+                        const raw = env("ZILT_SHOT_TIMEOUT_MS") orelse break :blk 20000;
+                        break :blk std.fmt.parseInt(u32, raw, 10) catch 20000;
+                    };
+                    if (inst.shot_timeout_ms < 1000) inst.shot_timeout_ms = 1000;
+                    if (inst.shot_timeout_ms > 600_000) inst.shot_timeout_ms = 600_000;
+                    if (inst.shot_settle_ms > 120_000) inst.shot_settle_ms = 120_000;
+                    log.print("[shot] enabled out={s} settle={d}ms timeout={d}ms", .{ p, inst.shot_settle_ms, inst.shot_timeout_ms });
+                }
+            }
+
             inst.app = msg0(Id, objc.cls("NSApplication"), "sharedApplication");
             // NSApplicationActivationPolicyRegular = 0：无 .app bundle 也能进 Dock/前台
             _ = msg1(bool, inst.app, "setActivationPolicy:", @as(c_long, 0));
@@ -214,7 +239,7 @@ fn Backend(comptime config: Config) type {
             //（否则窗口不参与显示、截图空白）；正常模式交给 run 自己完成。
             // 注意顺序：finishLaunching 必须先于 registerClasses（否则 WebKit 的
             // WKWebView 类尚未就绪，defineSubclass("ZiltWebView","WKWebView") 失败）。
-            if (inst.smoke_ms != 0) msg0(void, inst.app, "finishLaunching");
+            if (inst.smoke_ms != 0 or inst.shot_out != null) msg0(void, inst.app, "finishLaunching");
             log.print("[macos] NSApplication ready (policy=regular)", .{});
             registerClasses();
             // v1.0.1-c：设置 NSApplication delegate——Finder 双击/拖到 Dock 打开关联文件时
@@ -243,6 +268,11 @@ fn Backend(comptime config: Config) type {
             inst.installSystemObservers();
             inst.last_dark = inst.isDarkAppearance();
 
+            if (inst.shot_out != null) {
+                // v1.0.1-h：CLI 截图模式（有界 runloop 等页面就绪 + settle 后抓图落盘退出）
+                inst.shotLoop();
+                return;
+            }
             if (inst.smoke_ms == 0) {
                 // 正常应用：交给 NSApp runloop（阻塞至退出）
                 msg0(void, inst.app, "run");
@@ -2725,19 +2755,14 @@ fn Backend(comptime config: Config) type {
             return objc.msgSend(*const fn (Id, Sel, NsRect, Id) callconv(.c) R)(obj, objc.sel(name), rect, second);
         }
 
-        /// 捕获 WebView 当前窗口内容为 PNG（base64）→ `webviewCdp {rid,ok,result:{data}}`。
-        /// 失败一律走 `webviewCdp {rid,ok:false,error}`，不伪装成功。
-        fn capturePng(self: *Self, window_id: u32, rid: i64) void {
+        /// v1.0.1-h：捕获 WebView 为 PNG 字节（调用方用 self.alloc 释放）；失败返回 null。
+        fn capturePngBytes(self: *Self, window_id: u32) ?[]u8 {
             const wv = self.webviewFor(window_id);
-            if (@intFromPtr(wv) == 0) return self.cdpFail(window_id, rid, "WebViewNotAvailable");
-
+            if (@intFromPtr(wv) == 0) return null;
             const bounds = structMsg(NsRect, wv, "bounds");
-            if (bounds.size.width <= 0 or bounds.size.height <= 0) return self.cdpFail(window_id, rid, "EmptyBounds");
-
-            const rep: Id = msgRect(?Id, wv, "bitmapImageRepForCachingDisplayInRect:", bounds) orelse
-                return self.cdpFail(window_id, rid, "SnapshotUnavailable");
+            if (bounds.size.width <= 0 or bounds.size.height <= 0) return null;
+            const rep: Id = msgRect(?Id, wv, "bitmapImageRepForCachingDisplayInRect:", bounds) orelse return null;
             msgRectId(void, wv, "cacheDisplayInRect:toBitmapImageRep:", bounds, rep);
-
             const empty: Id = msg0(Id, objc.cls("NSDictionary"), "dictionary");
             // NSBitmapImageFileTypePNG = 4
             const data: Id = objc.msgSend(*const fn (Id, Sel, c_ulong, Id) callconv(.c) ?Id)(
@@ -2745,13 +2770,20 @@ fn Backend(comptime config: Config) type {
                 objc.sel("representationUsingType:properties:"),
                 4,
                 empty,
-            ) orelse return self.cdpFail(window_id, rid, "EncodeFailed");
-
+            ) orelse return null;
             const len: c_ulong = msg0(c_ulong, data, "length");
             const raw: ?*const anyopaque = msg0(?*const anyopaque, data, "bytes");
-            if (raw == null or len == 0) return self.cdpFail(window_id, rid, "EmptyImage");
+            if (raw == null or len == 0) return null;
             const bytes: []const u8 = @as([*]const u8, @ptrCast(raw.?))[0..@intCast(len)];
+            return self.alloc.dupe(u8, bytes) catch null;
+        }
 
+        /// 捕获 WebView 当前窗口内容为 PNG（base64）→ `webviewCdp {rid,ok,result:{data}}`。
+        /// 失败一律走 `webviewCdp {rid,ok:false,error}`，不伪装成功。
+        fn capturePng(self: *Self, window_id: u32, rid: i64) void {
+            const bytes = self.capturePngBytes(window_id) orelse
+                return self.cdpFail(window_id, rid, "SnapshotUnavailable");
+            defer self.alloc.free(bytes);
             const b64 = net.base64Alloc(self.alloc, bytes) catch return self.cdpFail(window_id, rid, "OutOfMemory");
             defer self.alloc.free(b64);
             const payload = std.fmt.allocPrint(
@@ -2761,6 +2793,67 @@ fn Backend(comptime config: Config) type {
             ) catch return self.cdpFail(window_id, rid, "OutOfMemory");
             defer self.alloc.free(payload);
             self.emitWindowEvent(window_id, "webviewCdp", payload);
+        }
+
+        /// v1.0.1-h：CLI 截图模式主循环——有界泵事件，等主窗口页面就绪 → settle 后抓图
+        /// 落盘 → exit(0)；超时/抓图/写盘失败 exit(1)。
+        fn shotLoop(self: *Self) void {
+            const start = std.Io.Timestamp.now(fs_shared.sharedIo(), .real).toMilliseconds();
+            const mode = objc.nsStringZ("kCFRunLoopDefaultMode");
+            while (true) {
+                {
+                    const pool = objc.objc_autoreleasePoolPush();
+                    defer objc.objc_autoreleasePoolPop(pool);
+                    const until = objc.msgSend(*const fn (Class, Sel, f64) callconv(.c) Id)(
+                        objc.cls("NSDate"),
+                        objc.sel("dateWithTimeIntervalSinceNow:"),
+                        0.05,
+                    );
+                    if (objc.msgSend(*const fn (Id, Sel, c_ulong, Id, Id, bool) callconv(.c) ?Id)(
+                        self.app,
+                        objc.sel("nextEventMatchingMask:untilDate:inMode:dequeue:"),
+                        ~@as(c_ulong, 0),
+                        until,
+                        mode,
+                        true,
+                    )) |ev| {
+                        _ = msg1(void, self.app, "sendEvent:", ev);
+                    }
+                }
+                const now = std.Io.Timestamp.now(fs_shared.sharedIo(), .real).toMilliseconds();
+                const elapsed = now - start;
+                if (!self.page_loaded) {
+                    if (elapsed > self.shot_timeout_ms) {
+                        log.print("[shot] failed: timeout waiting for page load ({d}ms)", .{self.shot_timeout_ms});
+                        std.process.exit(1);
+                    }
+                    continue;
+                }
+                if (!self.shot_started) {
+                    self.shot_started = true;
+                    self.shot_deadline = now + self.shot_settle_ms;
+                    log.print("[shot] main navigated; capture in {d} ms", .{self.shot_settle_ms});
+                    continue;
+                }
+                if (now >= self.shot_deadline) {
+                    const out = self.shot_out orelse std.process.exit(1);
+                    const bytes = self.capturePngBytes(0) orelse {
+                        log.print("[shot] failed: capture returned no image", .{});
+                        std.process.exit(1);
+                    };
+                    defer self.alloc.free(bytes);
+                    std.Io.Dir.cwd().writeFile(fs_shared.sharedIo(), .{ .sub_path = out, .data = bytes }) catch |e| {
+                        log.print("[shot] failed: write {s}: {s}", .{ out, @errorName(e) });
+                        std.process.exit(1);
+                    };
+                    log.print("[shot] saved {s} ({d} bytes)", .{ out, bytes.len });
+                    std.process.exit(0);
+                }
+                if (elapsed > self.shot_timeout_ms) {
+                    log.print("[shot] failed: timeout after {d}ms", .{self.shot_timeout_ms});
+                    std.process.exit(1);
+                }
+            }
         }
 
         fn cdpFail(self: *Self, window_id: u32, rid: i64, message: []const u8) void {
