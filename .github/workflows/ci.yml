@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      require_signed:
+        description: "tag 发布时强制要求全部平台已完成签名/公证（缺凭据则 stage 失败）"
+        type: boolean
+        default: false
 
 env:
   ZIG_VERSION: "0.17.1"
@@ -105,6 +110,10 @@ jobs:
       # v1.0.1-a：发布产物清单 / SHA256SUMS / 签名状态校验（release-assets.mjs 单测）
       - name: Release assets manifest tests (v1.0.1)
         run: node scripts/test-release-assets.mjs
+
+      # v1.0.1-b：发布签名状态解析 / 摘要 / --require-signed 联动单测
+      - name: Release signing state tests (v1.0.1)
+        run: node scripts/test-release-signing.mjs
 
       # v0.6.2：runtime 是 ipc.zig 里的巨型字符串，语法错只在页面启动时暴露。
       # 用 Node 按同一拼接规则还原并只做语法编译（不执行、不需要 DOM）。
@@ -474,6 +483,10 @@ jobs:
     runs-on: ubuntu-24.04
     # v0.4.3 L5：新增 rpm/AUR/签名步骤 + AppImage 随包构建，30 min 偏紧
     timeout-minutes: 45
+    env:
+      # v1.0.1-b：发布产物 GPG 签名（deb/rpm）；未配置 secrets 时跳过并如实标记 unsigned
+      LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+      LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID }}
 
     steps:
       - uses: actions/checkout@v4
@@ -538,6 +551,10 @@ jobs:
       # v1.0.1-a：发布产物清单 / SHA256SUMS / 签名状态校验（release-assets.mjs 单测）
       - name: Release assets manifest tests (v1.0.1)
         run: node scripts/test-release-assets.mjs
+
+      # v1.0.1-b：发布签名状态解析 / 摘要 / --require-signed 联动单测
+      - name: Release signing state tests (v1.0.1)
+        run: node scripts/test-release-signing.mjs
 
       # 单测在 CI 上静默崩溃（无 FAIL 摘要）时，直跑测试二进制拿真实栈
       - name: Test crash triage
@@ -783,6 +800,11 @@ jobs:
           bash scripts/linux/pack-aur.sh
           bash scripts/linux/dev-sign-e2e.sh --no-build
 
+      # v1.0.1-b：真实发布产物 GPG 签名（deb `_gpgorigin` / rpm addsign）+ 校验；无 secrets 跳过
+      - name: Sign release packages (GPG, secret-gated)
+        if: ${{ env.LINUX_GPG_PRIVATE_KEY != '' && env.LINUX_GPG_KEY_ID != '' }}
+        run: bash scripts/linux/sign-release-packages.sh dist
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -956,6 +978,72 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
+  # v1.0.1-b：macOS 发布资产（tag 时）：Universal .app + DMG（可选 Developer ID 签名 +
+  # notarytool 公证）与 MAS pkg。证书/Apple secrets 未配置时产出未签名产物并如实标记。
+  # ---------------------------------------------------------------------------
+  macos-release:
+    name: Package macOS (Universal DMG + MAS pkg)
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 40
+    # secrets 不能直接出现在 step 级 if：统一提升到 job env，条件判断走 env.*
+    env:
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      ZILT_MACOS_IDENTITY: ${{ secrets.ZILT_MACOS_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ZILT_MAS_APP_IDENTITY: ${{ secrets.MACOS_MAS_APP_IDENTITY }}
+      ZILT_MAS_INSTALLER_IDENTITY: ${{ secrets.MACOS_MAS_INSTALLER_IDENTITY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Import Developer ID certificate (secret-gated)
+        if: ${{ env.MACOS_CERTIFICATE_P12 != '' && env.MACOS_CERTIFICATE_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$MACOS_CERTIFICATE_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$MACOS_CERTIFICATE_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security list-keychain -d user -s "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MACOS_CERTIFICATE_PASSWORD" "$KEYCHAIN"
+
+      - name: Build Universal .app + DMG (codesign/notarize when secrets present)
+        run: bash scripts/macos/bundle.sh
+
+      - name: Build MAS pkg (sandbox entitlements; signed when identities present)
+        run: bash scripts/macos/bundle-mas.sh
+
+      - name: Collect macOS release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist/macos-release
+          cp .zilt-out/macos-dist/*.dmg dist/macos-release/
+          cp .zilt-out/macos-mas/*.pkg dist/macos-release/
+          ls -la dist/macos-release
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zilt-macos-universal
+          path: dist/macos-release/*
+          if-no-files-found: error
+
+      - name: Cleanup keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true
+
+  # ---------------------------------------------------------------------------
   # 打包（NSIS setup.exe + zip；可选 MSI/MSIX 需要 WiX / Windows SDK）
   # ---------------------------------------------------------------------------
   package:
@@ -1009,7 +1097,7 @@ jobs:
     name: Sign & Release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
-    needs: [package, linux-test, linux-arm64]
+    needs: [package, linux-test, linux-arm64, macos-release]
     permissions:
       contents: write
     timeout-minutes: 30
@@ -1018,6 +1106,15 @@ jobs:
     env:
       WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
       WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      # v1.0.1-b：签名状态判定（与 macos-release / linux-test 的 secrets 对齐）
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      ZILT_MACOS_IDENTITY: ${{ secrets.ZILT_MACOS_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+      LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID }}
 
     steps:
       - uses: actions/checkout@v4
@@ -1038,6 +1135,12 @@ jobs:
         with:
           name: zilt-linux-arm64
           path: dist/release-input/linux-arm64
+
+      # v1.0.1-b：macOS Universal DMG + MAS pkg（macos-release 产出）
+      - uses: actions/download-artifact@v4
+        with:
+          name: zilt-macos-universal
+          path: dist/release-input/macos
 
       - name: Setup Zig
         uses: mlugg/setup-zig@v2
@@ -1064,23 +1167,33 @@ jobs:
           }
           Get-ChildItem dist\release-input\windows -Recurse -Filter *.exe | ForEach-Object { Get-AuthenticodeSignature $_.FullName | Select-Object Status, SignerCertificate }
 
-      - name: Stage release assets & generate checksums/manifest
+      - name: Resolve signing state (secrets presence)
         shell: pwsh
         run: |
-          $winsign = if ($env:WINDOWS_CERTIFICATE_BASE64) { 'signed' } else { 'unsigned' }
+          node scripts/release-signing.mjs args --input dist/release-input --out dist/signing-args.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage release assets & generate checksums/manifest
+        shell: pwsh
+        env:
+          REQUIRE_SIGNED: ${{ inputs.require_signed == true || vars.ZILT_REQUIRE_SIGNED == 'true' }}
+        run: |
           $tag = "${{ github.ref_name }}"
           $ver = $tag.TrimStart('v')
-          node scripts/release-assets.mjs stage `
-            --input dist/release-input `
-            --out dist/release `
-            --version $ver `
-            --commit "$env:GITHUB_SHA" `
-            --tag $tag `
-            --require-platforms windows,linux `
-            --signing-windows $winsign `
-            --signing-macos not_configured `
-            --signing-macos-notarized not_configured `
-            --signing-linux unsigned
+          $stageArgs = @(
+            'scripts/release-assets.mjs', 'stage',
+            '--input', 'dist/release-input',
+            '--out', 'dist/release',
+            '--version', $ver,
+            '--commit', "$env:GITHUB_SHA",
+            '--tag', $tag,
+            '--require-platforms', 'windows,linux,macos'
+          )
+          $signArgs = Get-Content dist/signing-args.txt | Where-Object { $_.Trim() -ne '' }
+          $stageArgs += $signArgs
+          if ($env:REQUIRE_SIGNED -eq 'true') { $stageArgs += '--require-signed' }
+          Write-Host "stage args: $($stageArgs -join ' ')"
+          node @stageArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/release-assets.mjs verify --out dist/release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1092,3 +1205,23 @@ jobs:
             dist/release/*
           draft: false
           generate_release_notes: true
+
+      # v1.0.1-b：把 manifest 里的签名/公证状态追加到 Release 说明（无凭据时明确披露未签名）
+      - name: Append signing status to release notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/release-signing.mjs summary --manifest dist/release/release-manifest.json --out dist/signing-section.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tag = "${{ github.ref_name }}"
+          $body = gh release view $tag --json body -q .body
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($body -notmatch '签名与公证状态') {
+            $section = Get-Content dist/signing-section.md -Raw -Encoding UTF8
+            $text = ($body.TrimEnd() + "`n`n" + $section)
+            $out = Join-Path $env:RUNNER_TEMP 'release-body.md'
+            [IO.File]::WriteAllText($out, $text, [Text.UTF8Encoding]::new($false))
+            gh release edit $tag --notes-file $out
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

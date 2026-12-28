@@ -13,12 +13,22 @@
   - tag `release` 作业改为 `needs: [package, linux-test, linux-arm64]`，下载 Windows/Linux x64/Linux arm64 artifacts 到 `dist/release-input/<platform>/`；
   - Windows 签名步骤改为在该目录递归签名，并补齐 secret-gated 的签名工具构建步骤（`zig build -Doptimize=ReleaseFast`）；
   - 新增 `Stage release assets & generate checksums/manifest` 步骤调用 `release-assets.mjs stage/verify`，`Publish GitHub Release` 上传 `dist/release/*`（资产 + `SHA256SUMS.txt` + `release-manifest.json`）；缺证书/凭据时 `signing-windows=unsigned`、Linux 暂以 `unsigned`、macOS `not_configured` 如实记录。
-- [ ] 远端 CI 取证（推送后回填 run ID）：预期 Windows / Linux GTK4 的 `Release assets manifest tests (v1.0.1)` 步骤绿、其余既有 job 无回退；tag 发布作业的完整验证在 1.0.1 发布时执行。
-- [ ] macOS 资产与签名/公证接入、Linux GPG 签名接入：归入 1.0.1-b（当前 manifest 已预留字段并如实标记未配置/未签名）。
+- [x] 远端 CI 取证：提交 `9b3f89f` 主 CI `52128141507` **success**、macOS `52128141490` **success**（Windows / Linux GTK4 的 `Release assets manifest tests (v1.0.1)` 通过；tag 发布作业的完整验证在 1.0.1 发布时执行）。
+- [x] macOS 资产与签名/公证接入、Linux GPG 签名接入：归入 1.0.1-b（当前 manifest 已预留字段并如实标记未配置/未签名）。
 
 ## 1.0.1-b 发布链 II：签名/公证与 macOS 发行接入
 
-- [ ] tag 流水线增加 macOS DMG + MAS pkg 构建（macos runner）；接入 secret-gated macOS `codesign` + `notarytool`、Linux GPG `sign-packages.sh`、Windows Authenticode；签名状态写入 manifest/Release 说明；`--require-signed` 严格门禁。
+- [x] `scripts/release-signing.mjs`：按环境变量与实际平台目录解析签名状态（Windows Authenticode / macOS Developer ID + 公证 / Linux GPG），输出 `--flag=value` 参数行；`summary` 从 manifest 生成「签名与公证状态」Markdown 段（未全签时明确披露）。半配置 secrets（如缺密码/缺 identity/缺 team id）一律不算 `signed`。
+- [x] `scripts/test-release-signing.mjs`：**23/23 断言全过**（三平台全量/缺失/半配置、`signingArgs`、`detectPlatforms`、`renderSigningSummary`、与 `release-assets` 的 `--require-signed` 联动、CLI args/json/summary）。
+- [x] `scripts/linux/sign-release-packages.sh`：用 `LINUX_GPG_KEY_ID` + `LINUX_GPG_PRIVATE_KEY` 在临时 `GNUPGHOME` 内就地签 `dist/*_amd64.deb`（`_gpgorigin`）与 `dist/*.rpm`（`rpmsign --addsign`），并用 `gpg --verify` / 独立 rpmdb `rpm -K` 校验。
+- [x] `.github/workflows/ci.yml`：
+  - 新增 `macos-release` 作业（`v*` tag，macos-15）：secret-gated 导入 Developer ID 证书到临时 keychain → `bundle.sh`（Universal `.app` + DMG + codesign/公证）→ `bundle-mas.sh`（MAS pkg）→ 上传 `zilt-macos-universal`（`.dmg` + `.pkg`）→ 清理 keychain；
+  - `linux-test` 作业新增 `LINUX_GPG_*` env 与 `Sign release packages (GPG, secret-gated)` 步骤（无 secrets 跳过）；
+  - `release` 作业 `needs` 增加 `macos-release`，下载 `zilt-macos-universal` 到 `dist/release-input/macos`；新增 `Resolve signing state` 步骤；`stage` 增加 `--require-platforms windows,linux,macos`，由 `workflow_dispatch.inputs.require_signed` 或 `vars.ZILT_REQUIRE_SIGNED == 'true'` 控制 `--require-signed`；
+  - `Publish GitHub Release` 后用 `gh release view/edit` 把签名/公证状态段追加到 Release 说明；
+  - Windows `test` 与 Linux GTK4 步骤新增 `Release signing state tests (v1.0.1)`。
+- [x] 文档：新增 [`RELEASE_PIPELINE.md`](RELEASE_PIPELINE.md)（流程、secrets 表、严格门禁、本地验证命令），同步 `ROADMAP.md` 与 `ZILT.md` 文档索引。
+- [ ] 远端 CI 取证（推送后回填 run ID）：预期 Windows / Linux GTK4 的 `Release signing state tests (v1.0.1)` 与全部既有 job 绿；tag 发布作业（`macos-release` 构建 + `release` 聚合/签名状态/Release 说明）在 1.0.1 发布时执行并回填。
 
 ## 1.0.1-c 桌面文件关联（macOS / Linux）
 
