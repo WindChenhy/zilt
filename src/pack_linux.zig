@@ -398,6 +398,21 @@ pub fn main() !void {
     const out_dir = getEnv(alloc, "ZILT_PACK_OUT") orelse "dist";
     mkDirs(alloc, out_dir);
 
+    // v1.0.1-c：文件关联/深链元数据（ZILT_INSTALLER_SCHEME 优先，兼容旧 ZILT_DEB_SCHEME；
+    // ZILT_INSTALLER_EXT 支持逗号/分号/空白分隔的多扩展名）
+    const scheme: []const u8 = blk: {
+        if (getEnv(alloc, "ZILT_INSTALLER_SCHEME")) |v| {
+            if (v.len > 0) break :blk v;
+        }
+        const v = getEnv(alloc, "ZILT_DEB_SCHEME") orelse break :blk "zilt";
+        break :blk if (v.len > 0) v else "zilt";
+    };
+    const file_exts: [][]const u8 = if (getEnv(alloc, "ZILT_INSTALLER_EXT")) |v|
+        try pack_formats.parseFileExts(alloc, v)
+    else
+        &.{};
+    var scheme_buf: [1][]const u8 = .{scheme};
+
     const meta = PackMeta{
         .name = app_meta.app_name,
         .version = app_meta.version,
@@ -409,6 +424,9 @@ pub fn main() !void {
         .arch = @tagName(@import("builtin").cpu.arch),
         // v0.6.1：打包依赖名跟随 -Dgtk（默认 GTK4）
         .gtk4 = app_meta.gtk4,
+        // v1.0.1-c：Info/.desktop 文件关联（见上）
+        .schemes = scheme_buf[0..],
+        .file_exts = file_exts,
     };
     const pkg = try pack_formats.debianName(alloc, meta.app_id);
     const desktop_name = try desktopFileName(alloc, pkg);
@@ -435,11 +453,12 @@ pub fn main() !void {
         std.debug.print("[pack] 缺少 exe 参数（zig build pack 会注入 argv[1]）\n", .{});
         return error.ExeArgRequired;
     }
-    const scheme = blk: {
-        const v = getEnv(alloc, "ZILT_DEB_SCHEME") orelse break :blk "zilt";
-        break :blk v;
-    };
-    const mime_line = try std.fmt.allocPrint(alloc, "xdg-mime default {s} x-scheme-handler/{s} || true", .{ desktop_name, scheme });
+    var postinst: std.ArrayListUnmanaged([]const u8) = .empty;
+    try postinst.append(alloc, try std.fmt.allocPrint(alloc, "xdg-mime default {s} x-scheme-handler/{s} || true", .{ desktop_name, scheme }));
+    for (file_exts) |ext| {
+        const mime = (try pack_formats.fileAssociationMime(alloc, ext)) orelse continue;
+        try postinst.append(alloc, try std.fmt.allocPrint(alloc, "xdg-mime default {s} {s} || true", .{ desktop_name, mime }));
+    }
     // v0.3.11 E1b：external_bin sidecar 收集（源 exe 旁 <name>[.exe]；deb/AppDir 共用）
     const src_dir = std.fs.path.dirname(exe_path orelse "") orelse "";
     var sidecar_bytes: std.ArrayListUnmanaged(pack_formats.ExtraFile) = .empty;
@@ -460,7 +479,7 @@ pub fn main() !void {
 
     const deb = try pack_formats.buildDebOpt(alloc, meta, exe_bytes.?, .{
         .depends = &.{ pack_formats.gtkDebDep(meta), pack_formats.webkitDebDep(meta), "libsqlite3-0" },
-        .postinst_lines = &.{mime_line},
+        .postinst_lines = postinst.items,
         .icon_png = icon_png,
         .extra_files = sidecar_bytes.items,
         .resources = resource_files.items,
@@ -500,12 +519,19 @@ pub fn main() !void {
     }
 
     // 桌面项：与 deb 同一生成器（v0.2.2 的 desktop_entry）
+    // v1.0.1-c：MimeType 含 scheme + 文件关联扩展名，Exec 带 `%U` 接收文件路径参数
+    var appdir_mimes: std.ArrayListUnmanaged([]const u8) = .empty;
+    try appdir_mimes.append(alloc, try std.fmt.allocPrint(alloc, "x-scheme-handler/{s}", .{scheme}));
+    for (file_exts) |ext| {
+        if (try pack_formats.fileAssociationMime(alloc, ext)) |mime| try appdir_mimes.append(alloc, mime);
+    }
+    const appdir_exec = try desktop_entry.formatExec(alloc, exe_base, "%U");
     const desktop_text = try desktop_entry.content(alloc, .{
         .name = meta.name,
-        .exec = exe_base,
+        .exec = appdir_exec,
         .icon = pkg,
         .comment = meta.description,
-        .mime_types = &.{try std.fmt.allocPrint(alloc, "x-scheme-handler/{s}", .{scheme})},
+        .mime_types = appdir_mimes.items,
         .wmclass = meta.app_id,
     });
     const desktop_out = try pathJoin(alloc, app_dir, try std.fmt.allocPrint(alloc, "usr/share/applications/{s}", .{desktop_name}));

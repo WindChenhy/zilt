@@ -766,6 +766,14 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 - **热重载状态保留**：`frontend/dev_state.js` 默认惰性，仅 `?zilt_dev=1`、`window.__ZILT_DEV_STATE__=true` 或已有快照激活；`zig build dev` 自动注入 `ZILT_DEV_STATE=1` 并将 `?zilt_dev=1` 附加到 `ZILT_DEV_URL`。重建后恢复激活 tab、滚动位置、焦点与光标、表单草稿；状态上限 64KB / 100 条 / 单值 4096，非法键拒收。纯逻辑契约见 `src/tools/dev_state.zig`，DOM 桩 E2E 见 `scripts/test-dev-state.mjs`。不改动 `window.zilt` 的 46 项冻结顶层成员。
 - **菜单 / 托盘原生与模板图标（Tauri 2.13 对齐）**：`zilt:<name>` 模板图标集共 8 个（`app` / `file` / `folder` / `info` / `warning` / `error` / `help` / `shield`），映射表见 `src/zilt/menu_icons.zig`（Windows `IDI_*`、macOS `NSImageName`、Linux GTK 图标名）。Windows `loadMenuBitmap` 实装系统原生加载；`menu.add`/`menu.set` 支持 `icon` / `template_icon` / `role`，`menu.list` 输出 `icon` / `template_icon`；新增 `menu.show_menu(x, y)` 别名（与 `popup` 等价）。macOS / Linux 仅编译对齐（真机验证暂缓）。
 
+### 4.14 v1.0.x 平台一致性补丁（1.0.1）
+
+- **发布流水线（1.0.1-a / b）**：`scripts/release-assets.mjs` 收集各平台产物、规范命名并生成 `SHA256SUMS.txt` + `release-manifest.json`（`verify` 防篡改）；`scripts/release-signing.mjs` 按 secrets 存在性解析签名/公证状态并生成 Release 说明摘要；tag 流水线 `macos-release` 构建 Universal DMG + MAS pkg（secret-gated Developer ID codesign + notarytool），`linux-test` secret-gated GPG 签 x64 deb/rpm，`release` 聚合全部产物、`--require-signed` 严格门禁。配置与 secrets 表见 [`RELEASE_PIPELINE.md`](RELEASE_PIPELINE.md)。
+- **桌面文件关联（1.0.1-c）**：打包期通过 `ZILT_INSTALLER_SCHEME`（默认 `zilt`；Linux 兼容旧 `ZILT_DEB_SCHEME`）与 `ZILT_INSTALLER_EXT`（逗号/分号/空白分隔多扩展名，规范化补 `.`、去重、非法字符忽略）注入：
+  - macOS `Info.plist` 写 `CFBundleDocumentTypes`（`CFBundleTypeExtensions` + `LSItemContentTypes` 自定义 UTI `<app_id>.<ext>`）与 `UTExportedTypeDeclarations`；后端 `ZiltAppDelegate` 实现 `application:openFiles:` → `openFiles` 事件 `{files:[绝对路径…]}`；
+  - Linux deb/AppDir/rpm 的 `.desktop` 写 `MimeType=x-scheme-handler/<scheme>;application/x-<ext>;` 与 `Exec=<exe> %U`，deb `postinst` 对每个扩展名执行 `xdg-mime default <desktop> application/x-<ext>`；运行时 `deep_link.parseArgs` 把已存在文件路径放进 `deepLink` 事件的 `files`；
+  - Windows NSIS `ZILT_INSTALLER_EXT` 同步支持多扩展名注册。
+
 ---
 
 ## 5. 桌面平台专项

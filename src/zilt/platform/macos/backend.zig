@@ -186,6 +186,8 @@ fn Backend(comptime config: Config) type {
         plugin_menu_workers: std.atomic.Value(usize) = .init(0),
         /// app/tray 菜单共用的 ObjC target（进程生命周期，避免 NSMenuItem 弱引用悬空）
         menu_delegate: ?Id = null,
+        /// v1.0.1-c：NSApplication delegate（application:openFiles: → openFiles 事件）
+        app_delegate: ?Id = null,
         /// 冒烟模式无 config.tray 时仍建立探针托盘菜单
         tray_probe: bool = false,
 
@@ -205,12 +207,15 @@ fn Backend(comptime config: Config) type {
             inst.app = msg0(Id, objc.cls("NSApplication"), "sharedApplication");
             // NSApplicationActivationPolicyRegular = 0：无 .app bundle 也能进 Dock/前台
             _ = msg1(bool, inst.app, "setActivationPolicy:", @as(c_long, 0));
+            registerClasses();
+            // v1.0.1-c：设置 NSApplication delegate——Finder 双击/拖到 Dock 打开关联文件时
+            // 系统调用 application:openFiles:，后端转发为 openFiles 事件（{files:[...]}）。
+            inst.app_delegate = objc.allocInit(objc.cls("ZiltAppDelegate"));
+            _ = msg1(void, inst.app, "setDelegate:", inst.app_delegate);
             // 冒烟模式手动泵事件、不走 [NSApp run]，必须显式 finishLaunching
             //（否则窗口不参与显示、截图空白）；正常模式交给 run 自己完成。
             if (inst.smoke_ms != 0) msg0(void, inst.app, "finishLaunching");
             log.print("[macos] NSApplication ready (policy=regular)", .{});
-
-            registerClasses();
             // v0.5.8：单实例锁先于菜单/托盘/热键——第二实例不该先建一遍托盘再退出
             if (config.single_instance and !inst.acquireSingleLock()) {
                 log.print("[macos] single instance: lock held, exiting", .{});
@@ -3640,6 +3645,9 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "drain:", .imp = imp(&onDrain), .types = "v@:@" },
                 .{ .name = "rebuildMenus:", .imp = imp(&onMainRebuildMenus), .types = "v@:@" },
             });
+            _ = objc.defineClass("ZiltAppDelegate", null, &.{
+                .{ .name = "application:openFiles:", .imp = imp(&onOpenFiles), .types = "v@:@@" },
+            });
             _ = objc.defineClass("ZiltDownloadDelegate", null, &.{
                 .{ .name = "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", .imp = imp(&onDecideDestination), .types = "v@:@@@@" },
                 .{ .name = "downloadDidFinish:", .imp = imp(&onDownloadFinished), .types = "v@:@" },
@@ -4388,6 +4396,30 @@ fn Backend(comptime config: Config) type {
             if (std.fmt.bufPrint(&payload, "{{\"type\":{d},\"granted\":true}}", .{ty})) |js| {
                 inst.emitWindowEvent(0, "mediaPermission", js);
             } else |_| {}
+        }
+
+        /// v1.0.1-c：application:openFiles: (NSApplication *, NSArray<NSString *> *) →
+        /// `openFiles` 事件 {files:[绝对路径,...]}（与 Linux deepLink.files 语义一致）。
+        fn onOpenFiles(_: Id, _: Sel, _: Id, files: Id) callconv(.c) void {
+            const n: c_ulong = msg0(c_ulong, files, "count");
+            var buf: std.ArrayListUnmanaged(u8) = .empty;
+            defer buf.deinit(inst.alloc);
+            buf.appendSlice(inst.alloc, "{\"files\":[") catch return;
+            var count: usize = 0;
+            var i: c_ulong = 0;
+            while (i < n) : (i += 1) {
+                const f = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) Id)(files, objc.sel("objectAtIndex:"), i);
+                const cs = msg0(?[*:0]const u8, f, "UTF8String") orelse continue;
+                const q = std.json.Stringify.valueAlloc(inst.alloc, std.mem.span(cs), .{}) catch continue;
+                defer inst.alloc.free(q);
+                if (count != 0) buf.append(inst.alloc, ',') catch return;
+                buf.appendSlice(inst.alloc, q) catch return;
+                count += 1;
+            }
+            buf.appendSlice(inst.alloc, "]}") catch return;
+            if (count == 0) return;
+            log.print("[macos] openFiles count={d}", .{count});
+            inst.emitWindowEvent(0, "openFiles", buf.items);
         }
 
         fn onDragEntered(_: Id, _: Sel, _: Id) callconv(.c) c_ulong {

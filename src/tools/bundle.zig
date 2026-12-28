@@ -165,12 +165,11 @@ pub fn main() !void {
         break :blk scheme_buf[0..1];
     } else &.{};
 
-    var ext_buf: [1][]const u8 = undefined;
-    const file_exts: []const []const u8 = if (env_ext) |v| blk: {
-        if (v.len == 0) break :blk &.{};
-        ext_buf[0] = v;
-        break :blk ext_buf[0..1];
-    } else &.{};
+    // v1.0.1-c：ZILT_INSTALLER_EXT 支持逗号/分号/空白分隔的多扩展名（旧单值写法兼容）
+    const file_exts: []const []const u8 = if (env_ext) |v|
+        (zilt.pack_formats.parseFileExts(alloc, v) catch &.{})
+    else
+        &.{};
 
     const script = try bundler.generateNsis(alloc, .{
         .app_name = meta.app_name,

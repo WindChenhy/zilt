@@ -32,7 +32,14 @@
 
 ## 1.0.1-c 桌面文件关联（macOS / Linux）
 
-- [ ] macOS `Info.plist` `CFBundleDocumentTypes` + `openFiles` 事件；Linux `.desktop` `MimeType`/`%U` + 运行时文件参数/打开文件事件；打包产物与事件路由断言。
+- [x] `src/zilt/pack_formats.zig`：新增 `normalizeFileExt` / `parseFileExts` / `fileAssociationMime` / `fileExtBody` 与 `PackMeta.schemes`、`PackMeta.file_exts`；`generateInfoPlistOpt` 在 `file_exts` 非空时生成 `CFBundleDocumentTypes`（`CFBundleTypeExtensions` + `LSItemContentTypes` 自定义 UTI `<app_id>.<ext>`）与 `UTExportedTypeDeclarations`；`generateDesktopFile` 在 `schemes`/`file_exts` 非空时写 `MimeType=`（`x-scheme-handler/<scheme>;application/x-<ext>;`）与 `Exec=... %U`（缺省保持旧输出逐字节不变）。
+- [x] `src/pack_macos.zig`：读取 `ZILT_INSTALLER_SCHEME`（默认 `zilt`）与 `ZILT_INSTALLER_EXT`（多扩展名）注入 `PackMeta` 并传入 `PlistOptions`。
+- [x] `src/zilt/platform/macos/backend.zig`：注册 `ZiltAppDelegate` 并设为 `NSApplication.delegate`，实现 `application:openFiles:` → `openFiles` 事件 `{files:[绝对路径…]}`（JSON 转义，仅在有文件时发送）；`registerClasses()` 提前到 `finishLaunching` 之前。
+- [x] `src/pack_linux.zig`：读取 `ZILT_INSTALLER_SCHEME`（兼容 `ZILT_DEB_SCHEME`）与 `ZILT_INSTALLER_EXT`；deb/AppDir 的 `.desktop` 含 `MimeType` 与 `%U`；deb `postinst` 逐扩展名 `xdg-mime default <desktop> application/x-<ext>`；AppDir/rpm 用 `desktop_entry.formatExec(..., "%U")`。
+- [x] `src/tools/bundle.zig`：Windows NSIS `ZILT_INSTALLER_EXT` 改为 `parseFileExts` 支持多扩展名（旧单值兼容）。
+- [x] 单测：`zig test src/zilt/pack_formats.zig` **36/36**（新增 `v1.0.1-c` 3 项：ext 规范化/MIME、Info.plist 文档类型、`.desktop` MimeType/%U）；Linux `deep_link.zig` 既有测试覆盖文件路径参数分类到 `deepLink.files`。
+- [x] 交叉编译：`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build` 通过。
+- [ ] 远端 CI 取证（推送后回填 run ID）：预期 Windows / Linux GTK4 / macOS 构建与全量单测绿（Linux 打包元数据随 `zig build pack` 步骤实际生成）。
 
 ## 1.0.1-d macOS 平台一致性 I：autostart / 窗口行为 / fs_watch
 

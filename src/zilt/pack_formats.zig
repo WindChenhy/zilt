@@ -26,7 +26,72 @@ pub const PackMeta = struct {
     /// v0.6.1：Linux 打包依赖按 GTK 变体选择（默认 GTK3 以保持既有测试语义，
     /// pack_linux 按构建选项显式赋值）。
     gtk4: bool = false,
+    /// v1.0.1-c：深链 scheme 与文件关联扩展名（打包期从 ZILT_INSTALLER_SCHEME /
+    /// ZILT_INSTALLER_EXT 注入；macOS Info.plist / Linux .desktop 共用）。
+    schemes: []const []const u8 = &.{},
+    file_exts: []const []const u8 = &.{},
 };
+
+/// v1.0.1-c：规范化文件关联扩展名（去空白、补前导 `.`、仅允许 [A-Za-z0-9_+-]，最长 32）。
+/// 非法（空/含路径分隔符/控制字符）返回 null。
+pub fn normalizeFileExt(alloc: std.mem.Allocator, raw: []const u8) ?[]u8 {
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0 or trimmed.len > 33) return null;
+    const body = if (trimmed[0] == '.') trimmed[1..] else trimmed;
+    if (body.len == 0) return null;
+    for (body) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c != '+') return null;
+    }
+    return std.fmt.allocPrint(alloc, ".{s}", .{body}) catch null;
+}
+
+/// v1.0.1-c：解析逗号/分号/空白分隔的扩展名列表（保持出现顺序、大小写不敏感去重）。
+pub fn parseFileExts(alloc: std.mem.Allocator, raw: []const u8) ![][]const u8 {
+    var list: std.ArrayListUnmanaged([]const u8) = .empty;
+    errdefer {
+        for (list.items) |e| alloc.free(e);
+        list.deinit(alloc);
+    }
+    var it = std.mem.tokenizeAny(u8, raw, ",; \t\r\n");
+    while (it.next()) |tok| {
+        const norm = normalizeFileExt(alloc, tok) orelse continue;
+        var dup = false;
+        for (list.items) |e| {
+            if (std.ascii.eqlIgnoreCase(e, norm)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            alloc.free(norm);
+            continue;
+        }
+        try list.append(alloc, norm);
+    }
+    return list.toOwnedSlice(alloc);
+}
+
+/// v1.0.1-c：文件关联 MIME：`.zilt` → `application/x-zilt`（小写；非法扩展名返回 null）。
+pub fn fileAssociationMime(alloc: std.mem.Allocator, ext: []const u8) !?[]u8 {
+    const body = if (ext.len > 0 and ext[0] == '.') ext[1..] else ext;
+    if (body.len == 0) return null;
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try out.appendSlice(alloc, "application/x-");
+    for (body) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_' and c != '+') {
+            out.deinit(alloc);
+            return null;
+        }
+        try out.append(alloc, std.ascii.toLower(c));
+    }
+    return try out.toOwnedSlice(alloc);
+}
+
+/// v1.0.1-c：扩展名主体（去前导 `.`），用于 Info.plist CFBundleTypeExtensions。
+pub fn fileExtBody(ext: []const u8) []const u8 {
+    return if (ext.len > 0 and ext[0] == '.') ext[1..] else ext;
+}
 
 /// deb 的 GTK 运行时包名（GTK4 = libgtk-4-1；GTK3 = libgtk-3-0）。
 pub fn gtkDebDep(meta: PackMeta) []const u8 {
@@ -258,6 +323,8 @@ pub const PlistOptions = struct {
     development_region: []const u8 = "en",
     /// v0.7.4：ITSAppUsesNonExemptEncryption（null = 不写；MAS 提交建议 false）。
     non_exempt_encryption: ?bool = null,
+    /// v1.0.1-c：文件关联扩展名（如 {".zilt"}）→ CFBundleDocumentTypes + UTExportedTypeDeclarations。
+    file_exts: []const []const u8 = &.{},
 };
 
 /// Info.plist（CFBundle* 由 meta 填充；exe 名去 .exe 后缀）。默认 opts 的薄包装。
@@ -315,8 +382,65 @@ pub fn generateInfoPlistOpt(alloc: std.mem.Allocator, meta: PackMeta, opts: Plis
         }
         try buf.appendSlice(alloc, "      </array>\n    </dict>\n  </array>\n");
     }
+    if (opts.file_exts.len > 0) {
+        // v1.0.1-c：文档类型——自定义 UTI（<app_id>.<ext>）+ CFBundleTypeExtensions，
+        // Finder 双击/拖到 Dock 经 application:openFiles: 送达（后端触发 openFiles 事件）。
+        var uti_count: usize = 0;
+        for (opts.file_exts) |ext| {
+            if (fileExtBody(ext).len > 0) uti_count += 1;
+        }
+        if (uti_count > 0) {
+            try buf.appendSlice(alloc, "  <key>CFBundleDocumentTypes</key>\n  <array>\n");
+            for (opts.file_exts) |ext| {
+                const body = fileExtBody(ext);
+                if (body.len == 0) continue;
+                const uti = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ meta.app_id, body });
+                defer alloc.free(uti);
+                const type_name = try std.fmt.allocPrint(alloc, "{s} {s} Document", .{ meta.name, ext });
+                defer alloc.free(type_name);
+                try buf.appendSlice(alloc, "    <dict>\n");
+                try appendKeyStringIndent(&buf, alloc, "      ", "CFBundleTypeName", type_name);
+                try buf.appendSlice(alloc, "      <key>CFBundleTypeRole</key><string>Editor</string>\n");
+                try buf.appendSlice(alloc, "      <key>LSHandlerRank</key><string>Owner</string>\n");
+                try buf.appendSlice(alloc, "      <key>LSItemContentTypes</key>\n      <array>\n        <string>");
+                try appendXmlEscaped(&buf, alloc, uti);
+                try buf.appendSlice(alloc, "</string>\n      </array>\n");
+                try buf.appendSlice(alloc, "      <key>CFBundleTypeExtensions</key>\n      <array>\n        <string>");
+                try appendXmlEscaped(&buf, alloc, body);
+                try buf.appendSlice(alloc, "</string>\n      </array>\n    </dict>\n");
+            }
+            try buf.appendSlice(alloc, "  </array>\n");
+            try buf.appendSlice(alloc, "  <key>UTExportedTypeDeclarations</key>\n  <array>\n");
+            for (opts.file_exts) |ext| {
+                const body = fileExtBody(ext);
+                if (body.len == 0) continue;
+                const uti = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ meta.app_id, body });
+                defer alloc.free(uti);
+                const type_name = try std.fmt.allocPrint(alloc, "{s} {s} Document", .{ meta.name, ext });
+                defer alloc.free(type_name);
+                try buf.appendSlice(alloc, "    <dict>\n");
+                try appendKeyStringIndent(&buf, alloc, "      ", "UTTypeIdentifier", uti);
+                try appendKeyStringIndent(&buf, alloc, "      ", "UTTypeDescription", type_name);
+                try buf.appendSlice(alloc, "      <key>UTTypeConformsTo</key>\n      <array>\n        <string>public.data</string>\n      </array>\n");
+                try buf.appendSlice(alloc, "      <key>UTTypeTagSpecification</key>\n      <dict>\n");
+                try buf.appendSlice(alloc, "        <key>public.filename-extension</key>\n        <array>\n          <string>");
+                try appendXmlEscaped(&buf, alloc, body);
+                try buf.appendSlice(alloc, "</string>\n        </array>\n      </dict>\n    </dict>\n");
+            }
+            try buf.appendSlice(alloc, "  </array>\n");
+        }
+    }
     try buf.appendSlice(alloc, "</dict>\n</plist>\n");
     return buf.toOwnedSlice(alloc);
+}
+
+fn appendKeyStringIndent(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, indent: []const u8, key: []const u8, value: []const u8) !void {
+    try buf.appendSlice(alloc, indent);
+    try buf.appendSlice(alloc, "<key>");
+    try buf.appendSlice(alloc, key);
+    try buf.appendSlice(alloc, "</key><string>");
+    try appendXmlEscaped(buf, alloc, value);
+    try buf.appendSlice(alloc, "</string>\n");
 }
 
 fn appendKeyString(buf: *std.ArrayList(u8), alloc: std.mem.Allocator, key: []const u8, value: []const u8) !void {
@@ -869,22 +993,52 @@ pub fn patchCStringInPlace(buf: []u8, needle: []const u8, replacement: []const u
 }
 
 /// .desktop（AppImage AppDir / deb 共用）。
+/// v1.0.1-c：`meta.schemes` / `meta.file_exts` 非空时写入 `MimeType=` 与 `Exec=... %U`
+/// （让文件管理器把选中的文件路径作为参数传给应用）；为空时保持旧输出逐字节不变。
 pub fn generateDesktopFile(alloc: std.mem.Allocator, meta: PackMeta) ![]u8 {
     const exe_base = if (std.mem.endsWith(u8, meta.exe_name, ".exe"))
         meta.exe_name[0 .. meta.exe_name.len - 4]
     else
         meta.exe_name;
+    var mimes: std.ArrayListUnmanaged(u8) = .empty;
+    defer mimes.deinit(alloc);
+    for (meta.schemes) |scheme| {
+        if (scheme.len == 0) continue;
+        try mimes.appendSlice(alloc, "x-scheme-handler/");
+        try mimes.appendSlice(alloc, scheme);
+        try mimes.append(alloc, ';');
+    }
+    for (meta.file_exts) |ext| {
+        const mime = (try fileAssociationMime(alloc, ext)) orelse continue;
+        defer alloc.free(mime);
+        try mimes.appendSlice(alloc, mime);
+        try mimes.append(alloc, ';');
+    }
+    if (mimes.items.len == 0) {
+        return std.fmt.allocPrint(alloc,
+            \\[Desktop Entry]
+            \\Type=Application
+            \\Name={s}
+            \\Comment={s}
+            \\Exec={s}
+            \\Icon={s}
+            \\Terminal=false
+            \\Categories=Utility;
+            \\
+        , .{ meta.name, meta.description, exe_base, meta.app_id });
+    }
     return std.fmt.allocPrint(alloc,
         \\[Desktop Entry]
         \\Type=Application
         \\Name={s}
         \\Comment={s}
-        \\Exec={s}
+        \\Exec={s} %U
         \\Icon={s}
         \\Terminal=false
         \\Categories=Utility;
+        \\MimeType={s}
         \\
-    , .{ meta.name, meta.description, exe_base, meta.app_id });
+    , .{ meta.name, meta.description, exe_base, meta.app_id, mimes.items });
 }
 
 /// rpm .spec（rpmbuild 可直接构建）。默认不带图标；`generateRpmSpecOpt` 可声明
@@ -1898,4 +2052,80 @@ test "v0.4.3 L3: webkitRuntimeDir 长度受限且确定性" {
     const d3 = try webkitRuntimeDir(testing.allocator, "app.other", "0.4.3");
     defer testing.allocator.free(d3);
     try testing.expect(!std.mem.eql(u8, d1, d3));
+}
+
+test "v1.0.1-c: parseFileExts / normalizeFileExt / fileAssociationMime" {
+    const a = testing.allocator;
+    const exts = try parseFileExts(a, " .zilt, ZILT ; md\t../evil .tar.gz ");
+    defer {
+        for (exts) |e| a.free(e);
+        a.free(exts);
+    }
+    try testing.expectEqual(@as(usize, 2), exts.len);
+    try testing.expectEqualStrings(".zilt", exts[0]);
+    try testing.expectEqualStrings(".md", exts[1]);
+
+    try testing.expect(normalizeFileExt(a, "  ") == null);
+    try testing.expect(normalizeFileExt(a, "../x") == null);
+    try testing.expect(normalizeFileExt(a, "a/b") == null);
+    const norm = normalizeFileExt(a, "ZILT").?;
+    defer a.free(norm);
+    try testing.expectEqualStrings(".ZILT", norm);
+
+    const mime = (try fileAssociationMime(a, ".Zilt")).?;
+    defer a.free(mime);
+    try testing.expectEqualStrings("application/x-zilt", mime);
+    try testing.expect((try fileAssociationMime(a, "../x")) == null);
+    try testing.expect((try fileAssociationMime(a, ".")) == null);
+}
+
+test "v1.0.1-c: Info.plist CFBundleDocumentTypes + UTExportedTypeDeclarations" {
+    const a = testing.allocator;
+    const base = PackMeta{
+        .name = "Zilt Demo",
+        .version = "1.0.1",
+        .app_id = "app.zilt.demo",
+        .exe_name = "zilt-app",
+    };
+    const plain = try generateInfoPlistOpt(a, base, .{});
+    defer a.free(plain);
+    try testing.expect(std.mem.indexOf(u8, plain, "CFBundleDocumentTypes") == null);
+
+    const with_files = try generateInfoPlistOpt(a, base, .{ .file_exts = &.{ ".zilt", "md" } });
+    defer a.free(with_files);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<key>CFBundleDocumentTypes</key>") != null);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<string>app.zilt.demo.zilt</string>") != null);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<string>app.zilt.demo.md</string>") != null);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<key>CFBundleTypeExtensions</key>") != null);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<string>zilt</string>") != null);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<string>md</string>") != null);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<key>UTExportedTypeDeclarations</key>") != null);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<key>public.filename-extension</key>") != null);
+    try testing.expect(std.mem.indexOf(u8, with_files, "<string>public.data</string>") != null);
+}
+
+test "v1.0.1-c: .desktop MimeType + Exec %U（schemes/file_exts 缺省保持旧输出）" {
+    const a = testing.allocator;
+    const base = PackMeta{
+        .name = "Zilt Demo",
+        .version = "1.0.1",
+        .app_id = "app.zilt.demo",
+        .exe_name = "zilt-app",
+    };
+    const plain = try generateDesktopFile(a, base);
+    defer a.free(plain);
+    try testing.expect(std.mem.indexOf(u8, plain, "MimeType=") == null);
+    try testing.expect(std.mem.indexOf(u8, plain, "Exec=zilt-app\n") != null);
+
+    const bound = try generateDesktopFile(a, .{
+        .name = "Zilt Demo",
+        .version = "1.0.1",
+        .app_id = "app.zilt.demo",
+        .exe_name = "zilt-app",
+        .schemes = &.{"zilt"},
+        .file_exts = &.{ ".zilt", ".md" },
+    });
+    defer a.free(bound);
+    try testing.expect(std.mem.indexOf(u8, bound, "Exec=zilt-app %U\n") != null);
+    try testing.expect(std.mem.indexOf(u8, bound, "MimeType=x-scheme-handler/zilt;application/x-zilt;application/x-md;\n") != null);
 }

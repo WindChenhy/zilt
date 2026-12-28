@@ -94,6 +94,20 @@ pub fn main(init: std.process.Init) !u8 {
         break :blk v.len > 0 and v[0] == '1';
     };
 
+    // v1.0.1-c：深链 scheme 与文件关联（ZILT_INSTALLER_SCHEME 默认 "zilt"；
+    // ZILT_INSTALLER_EXT 支持逗号/分号/空白分隔的多扩展名）
+    const scheme: []const u8 = blk: {
+        if (getEnv(alloc, "ZILT_INSTALLER_SCHEME")) |v| {
+            if (v.len > 0) break :blk v;
+        }
+        break :blk "zilt";
+    };
+    const file_exts: [][]const u8 = if (getEnv(alloc, "ZILT_INSTALLER_EXT")) |v|
+        try pack_formats.parseFileExts(alloc, v)
+    else
+        &.{};
+    var scheme_buf: [1][]const u8 = .{scheme};
+
     const meta = PackMeta{
         .name = app_meta.app_name,
         .version = app_meta.version,
@@ -101,6 +115,8 @@ pub fn main(init: std.process.Init) !u8 {
         .exe_name = app_meta.exe_name,
         .maintainer = "Zilt App",
         .description = app_meta.app_name,
+        .schemes = scheme_buf[0..],
+        .file_exts = file_exts,
     };
     const pf = pack_formats;
 
@@ -128,7 +144,9 @@ pub fn main(init: std.process.Init) !u8 {
 
     const plist = try pf.generateInfoPlistOpt(alloc, meta, .{
         .icon_file = icon_file,
-        .url_schemes = &.{"zilt"},
+        .url_schemes = meta.schemes,
+        // v1.0.1-c：CFBundleDocumentTypes / UTExportedTypeDeclarations（openFiles 事件）
+        .file_exts = meta.file_exts,
         .camera_usage = "Zilt needs camera access for web video features.",
         .microphone_usage = "Zilt needs microphone access for web audio features.",
         .category = "public.app-category.developer-tools",
