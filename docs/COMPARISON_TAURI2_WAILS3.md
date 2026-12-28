@@ -157,10 +157,10 @@
 | 发布产物清单 / 校验和 / 签名状态可验证 | 1.0.1-a（已实施）/ 1.0.1-b（已实施，CI 已验证） | 脚本单测 + CI 主流程 + tag 发布作业；无凭据时如实标记 unsigned |
 | 桌面文件关联仅 Windows | 1.0.1-c（已实施，编译/元数据断言） | 打包元数据断言 + 文件打开事件（macOS/Linux CI，无真机） |
 | macOS 缺 autostart / 窗口按键与行为 / fs_watch rename | 1.0.1-d（已实施，macOS CI 冒烟成功） | macOS CI 单测/冒烟 + 能力清单同步 |
-| macOS 缺 tray attach / mask / child webview；macOS/iOS 缺 profile 隔离（macOS 每窗代理受 WebKit Swift-overlay API 边界不登记） | 1.0.1-e（✅ 大部分落地；per_window_proxy macOS 边界；CI 取证待回填） | macOS CI + iOS 模拟器 CI |
+| macOS 缺 tray attach / mask / child webview；macOS/iOS 缺 profile 隔离（macOS 每窗代理受 WebKit Swift-overlay API 边界不登记） | 1.0.1-e（✅ 大部分落地；per_window_proxy macOS 边界；CI `52291438215` 已验） | macOS CI + iOS 模拟器 CI |
 | `window.open` 策略仅 Windows/Linux | 1.0.1-f（macOS 已实施，CI 成功；移动端未接） | macOS CI + iOS/Android 模拟器 CI |
 | 插件宿主 IPC 强制隔离深度 | 1.0.1-g（已实施，CI 成功） | 负向拒绝测试 + Linux/Windows 插件 E2E |
 | `zilt shot` / Agent 虚拟输入仅 Windows | 1.0.1-h（已实施，CI 成功；虚拟输入仍 Windows） | 单测 + Linux Xvfb / macOS runner 冒烟 |
-| 跨平台二进制 IPC；macOS 更新器差分 / auto_restart | 1.0.1-i（✅ 已落地，CI 取证待回填） | 协议/更新器单测 + CI（真机验收暂缓；`.app` 束差分边界文档化） |
+| 跨平台二进制 IPC；macOS 更新器差分 / auto_restart | 1.0.1-i（✅ 已落地并验证，CI `52291438215`/`52291438299`） | 协议/更新器单测 + CI（真机验收暂缓；`.app` 束差分边界文档化） |
 | 1.0.1 收口与发布 | 1.0.1-j（已实施） | 全量门禁 + 全平台 CI + Release 清单可复验 |
 | 真机验证（V-1）/ 第三方独立外审（R-7）/ 社区生态 | 不纳入 | 如实披露，不伪称已完成 |

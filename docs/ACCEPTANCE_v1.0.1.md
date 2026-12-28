@@ -65,7 +65,7 @@
 - [x] 能力清单/文档同步：`macos_target_capabilities` 46→50（新增 `data_partition`/`child_webview`/`window_mask`/`tray_attach_window`；`per_window_proxy` 因 WebKit 边界不登记，1.0.1-i 再 +`binary_ipc`→51）、`ios_capabilities` 28→30；`must_have`/`must_not_have` 更新；移动端对等检查允许**平台独占项**（`data_partition`/`incognito` 仅 iOS——Android WebView 无每窗存储/无痕 API，`clearStorage` 仍只清全量），`check_docs` 在清单不等时必须匹配 README 的「移动端（iOS N / Android M，对等 K 项…）」如实说明；`docs/ZILT.md` §2/§4.14/§5.2、`README.md`、`docs/API_FREEZE.md` 计数同步。
 - [x] 本地验证：`zig test src/zilt/webview_profile.zig` 3/3；`zig build test` **669/672**（2 skip，仅既有 AppContainer 环境失败）；`zig build check-docs` / `check-governance` 通过；`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build mobile-ios-lib` 通过。
 - [x] macOS 冒烟新增断言（`runProfileProbe`，并入 window ops `good`）：`tray attach`（主窗口可见性 toggle 并恢复）、`data partition`（partition/proxy 不同 UUID 返回不同且非默认的 store）、`per-window proxy`（信息性日志 `supported=false`，不计入 `ok`）、`profile clear`（`clearStorage({partition})` 返回 `{}`）、`child webview`（create/list/setBounds/focus/setUserAgent/remove + `child_webviews` 计数）、`window mask`（1x1 PNG → mask layer 挂载 + 窗口非 opaque）——**首轮远端结果待回填**。
-- [ ] 远端 CI 取证（推送后回填 run ID）：macOS CI 冒烟 `runProfileProbe` 全项；iOS 模拟器 CI 构建/回归；Windows / Linux GTK4 单测全绿。
+- [x] 远端 CI 取证：提交 `2073c5d`：CI run `52284069052` **success**（Windows / Linux GTK4 单测）、Android `52284069031` **success**；macOS `52284069325` 仅 `per-window proxy` 探针失败（`WKProxyConfiguration class missing`）→ 按边界改探测并移出能力清单；iOS `52284069060` cancelled（队列基础设施抖动，后续 `f99ee10` iOS `52285182752`、`0bbbb53` iOS `52287773041` **success**）。修复后提交 `0b74f5f`：macOS `52291438215` **success**，冒烟日志确认 `tray attach ok=true` / `data partition ok=true` / `profile clear ok=true` / `child webview ok=true` / `window mask ok=true` / `window ops ok=true`（`per-window proxy supported=false` 为文档化边界）。
 - [ ] 未纳入本切片：Android 窗口级 profile 隔离/删除（WebView 数据目录进程级、无每窗无痕 API；已在 §2.8/README 边界说明，后续若 Android 提供 API 再补）；macOS `per_window_proxy`（WebKit Swift-overlay API 边界，见上）。
 
 ## 1.0.1-f `window.open` 新窗口策略扩展（macOS / 移动端）
@@ -102,15 +102,15 @@
 - [x] macOS 更新器差分：`tryPatchUpdateMacos`（裸二进制：基线 sha 校验 → 补丁下载 → sha256+ed25519 验签 → `patch.applyPatch` → 结果 sha256+ed25519 复核 → `stageBytes`；任一步失败回退全量）；`updaterFlow` 接入 `m.patch` 优先路径；**`.app` 束跳过差分**（codesign/公证覆盖整束，单文件替换会使签名失效 → 日志说明并全量 staging，边界文档化）。
 - [x] macOS 更新器 `auto_restart`：`initUpdater` 记录 `Config.Update.auto_restart`；暂存成功且启用时 `restartToApply` 经 `spawnDetachedMacos` 拉起 `<exe> --zilt-restart <exe>`；`main()` 最早期经 `NSProcessInfo.arguments` 识别 `--zilt-restart` → `runRestartHelperMacos`（等 ppid==1 → 拉起新版观察 3s：退出码 5 重试 ≤5 次、非 0 退出 `rollbackStagedMacos`（`.app` 束或裸二进制）后重拉、存活视为健康）。
 - [x] 本地验证：`zig test src/zilt/binary_frame.zig` 3/3；`zig build test` **672/675**（2 skip，仅既有 AppContainer 环境失败）；`zig build check-docs` / `check-governance`；`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build mobile-ios-lib` 通过。
-- [ ] 远端 CI 取证（推送后回填 run ID）：macOS 冒烟 `binOk` 断言、Windows/Linux GTK4 单测与 `binary.request` 回归；macOS 更新器差分/自动重启的运行期验证因无真机与更新源暂缓（编译 + 纯逻辑单测边界）。
-- [ ] 边界说明：WebKit 平台（macOS/Linux）无 SharedBuffer 零拷贝 API，帧化通道仍经 base64 evaluate 文本传输（非零拷贝，收益为帧级校验/可定位错误/内存峰值受控）；`.app` 束差分因整束签名约束不做（与 1.0 发行模型一致）。
+- [x] 远端 CI 取证：提交 `f99ee10`：CI run `52285182663` **success**（Windows / Linux GTK4 单测，含 `binary_frame` 单测与 Linux → GTK3 legacy 复跑通过）、iOS `52285182752` **success**、Android `52285182621` **success**；macOS `52285182766` 冒烟日志确认 `[binipc] queued 16384 bytes in 1 frame(s)` 与 `binOk:true`（该 run 仅因 e 的旧 proxy 探针失败）。修复提交 `0b74f5f` 的 macOS `52291438215` **success**（`binOk:true` + 全冒烟断言）；最终代码 CI `52291438299` **success**（attempt 2，attempt 1 为既有 GTK3 legacy 冒烟基础设施抖动）。
+- [x] 边界说明（文档化）：WebKit 平台（macOS/Linux）无 SharedBuffer 零拷贝 API，帧化通道仍经 base64 evaluate 文本传输（非零拷贝，收益为帧级校验/可定位错误/内存峰值受控）；`.app` 束差分因整束签名约束不做（与 1.0 发行模型一致）；macOS 更新器差分/自动重启的运行期验证因无真机与更新源暂缓（编译 + 纯逻辑单测边界）。
 
 ## 1.0.1-j 1.0.1 收口、文档与发布
 
 - [x] 版本 bump：`build.zig.zon` / `src/project.zig` / `npm/create-zilt-app/package.json` → `1.0.1`；`zig build gen-plugin-api` 重新生成 `docs/PLUGIN_API.md`（框架版本 **1.0.1**）；`scripts/audit-selfcheck.mjs` 版本守卫/文档存在性/报告字段同步 1.0.1（仍如实标注第三方外审未执行）。
 - [x] 文档：新增 [`RELEASE_NOTES_1.0.1.md`](RELEASE_NOTES_1.0.1.md)；`COMPARISON_TAURI2_WAILS3.md` 收口行更新（开发体验 / 文件关联 / 更新器 / 命令行截图 / §10 映射状态）；`ROADMAP.md` 1.0.1 各切片状态回填。
 - [x] 本地门禁：`zig build test` **672/675**（2 skip，仅既有 AppContainer 环境失败）；`zig build check-docs` / `check-governance`；`node scripts/audit-selfcheck.mjs`（static）**OK**；`node scripts/check-security-evidence.mjs`（failures: []）；`zig build -Dtarget=aarch64-macos -p .zilt-out/macos`；`zig build mobile-ios-lib`；`zig build`。
-- [ ] 远端全平台 CI（收口提交）：待回填 run ID（Windows / Linux GTK4 / macOS / iOS / Android）。
+- [x] 远端全平台 CI：收口提交 `0bbbb53`：CI run `52287773297` **success**、iOS `52287773041` **success**、Android `52287773075` **success**；macOS `52287773037` 仅 `[plugin-menu] platform=macos location=tray ok=true` 断言失败（attach_window 模式未挂 statusItem.menu，插件探针改读 `tray_menu`）→ 修复提交 `0b74f5f`：macOS `52291438215` **success**、CI `52291438299` **success**（attempt 2；attempt 1 为既有 GTK3 legacy 冒烟抖动）。`0b74f5f` 仅改 macOS 探针，移动端代码与 `0bbbb53` 相同（末次 iOS/Android 均 success）。
 - [ ] tag `v1.0.1` 与 Release 验证：待打 annotated tag 并跑 tag 流水线（`Package`、`macos-release`、`release` 聚合 + `SHA256SUMS.txt` / `release-manifest.json`）；发布后核对附件、校验和与签名状态字段，回填 run ID 与 Release URL。
 
 ## 明确不纳入（维护者 2026-12-27 决策）
