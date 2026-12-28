@@ -5349,8 +5349,13 @@ fn Backend(comptime config: Config) type {
                         }
                     }
                 } else if (entry.location == .tray and !tray_ok) {
-                    if (self.status_item) |status_item| {
-                        if (msg0(?Id, status_item, "menu")) |tray_menu| {
+                    if (self.status_item != null) {
+                        // v1.0.1-e：attach_window 模式不挂 statusItem.menu，菜单由 tray_menu 自持
+                        const tray_menu_obj: ?Id = if (self.trayAttachEnabled())
+                            self.tray_menu
+                        else
+                            msg0(?Id, self.status_item.?, "menu");
+                        if (tray_menu_obj) |tray_menu| {
                             if (menuItemWithId(tray_menu, entry.id)) |item| {
                                 self.handleMenuAction(item);
                                 tray_ok = pluginCommandOk(host, self.alloc, entry);
