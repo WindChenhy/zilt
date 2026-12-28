@@ -3,9 +3,9 @@
 
 pub const app_name = "Zilt";
 pub const publisher = "Zilt";
-/// 构建期基础版本（当前 1.0.0）：build.zig 以它为 base，可被 flavor overlay 覆盖；
+/// 构建期基础版本（当前 1.0.1）：build.zig 以它为 base，可被 flavor overlay 覆盖；
 /// 运行时经 build options 注入 `src/zilt/version.zig`（单一解析结果，不再两处硬编码）。
-pub const version = "1.0.0";
+pub const version = "1.0.1";
 pub const app_id = "app.zilt.desktop";
 pub const exe_name = "zilt-app.exe";
 

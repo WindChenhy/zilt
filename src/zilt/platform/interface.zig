@@ -402,9 +402,6 @@ pub const macos_target_capabilities = [_]Capability{
     // v0.10.7：IPC 流式 channel（ctx.channelSend → __zilt.channel；冒烟 chOk）
     .ipc_stream,
     // ---- v1.0.1-e：macOS 平台一致性 II（桌面项补齐 + WebView profile） ----
-    // v1.0.1-e：每窗代理（window.create({proxy}) → 独立 WKWebsiteDataStore +
-    // WKWebsiteDataStore.proxyConfigurations，macOS 14+，运行时 selector 探测）
-    .per_window_proxy,
     // v1.0.1-e：数据分区（webviews.create({partition})/window.create({partition}) →
     // WKWebsiteDataStore dataStoreForIdentifier: 独立持久化存储；clearStorage({partition}) 删除）
     .data_partition,
@@ -431,11 +428,14 @@ pub const macos_target_capabilities = [_]Capability{
 //   `.fs_watch` 的 renamed_* 在 v1.0.1-d 起通过同批 diff 的 inode 配对补齐；
 //   `.read_stream` 仍返回
 //   FsStreamNotAvailable（不做假实现）。
-//   v1.0.1-e 起 `.per_window_proxy` / `.data_partition` / `.child_webview` /
-//   `.window_mask` / `.tray_attach_window` 已实装并登记；子 webview 的 `.cdp`
-//   仍返回 NotSupported（与 Linux 同），`.child_webview` 登记口径为能力可用、
-//   cdp 子面由文档与错误码承担；v1.0.1-i 起 `.binary_ipc` 以帧化 evaluate 通道
-//   实装并登记（非零拷贝，见 `src/zilt/binary_frame.zig`）。
+//   v1.0.1-e 起 `.data_partition` / `.child_webview` / `.window_mask` /
+//   `.tray_attach_window` 已实装并登记；子 webview 的 `.cdp` 仍返回 NotSupported
+//   （与 Linux 同），`.child_webview` 登记口径为能力可用、cdp 子面由文档与错误码承担；
+//   v1.0.1-i 起 `.binary_ipc` 以帧化 evaluate 通道实装并登记（非零拷贝，见
+//   `src/zilt/binary_frame.zig`）。`.per_window_proxy` 仍不登记：WebKit 的
+//   `WKWebsiteDataStore.proxyConfigurations` 是 Swift overlay API
+//   （Network.ProxyConfiguration，无 ObjC 构造类，1.0.1-e macOS 15 runner 实测），
+//   `window.create({proxy})` 只提供独立 WKWebsiteDataStore（profile 隔离），代理不生效。
 //   v1.0.1-d 起 `.autostart` / `.window_key_bindings` / `.resize_dragging` /
 //   `.prevent_overflow` / `.hide_on_focus_lost` 已实装并登记，`.fs_watch` 补齐
 //   `renamed_old` / `renamed_new`（inode 配对）；
@@ -631,8 +631,8 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
         // v1.0.1-d：LaunchAgent 自启 / 窗口按键绑定 / 边拖拽缩放 / 防溢出 / 失焦隐藏
         .autostart,       .window_key_bindings, .resize_dragging, .prevent_overflow,
         .hide_on_focus_lost,
-        // v1.0.1-e：每窗代理 / 数据分区 / 子 WebView / 窗口 mask / 托盘挂窗
-        .per_window_proxy, .data_partition, .child_webview, .window_mask, .tray_attach_window,
+        // v1.0.1-e：数据分区 / 子 WebView / 窗口 mask / 托盘挂窗
+        .data_partition, .child_webview, .window_mask, .tray_attach_window,
         // v1.0.1-i：二进制 IPC 帧化通道（ZBF1 + evaluate）
         .binary_ipc,
     };
@@ -647,7 +647,8 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
     // cursor_position/shell/acl/fs/http；其余降级为 SystemNotAvailable / NotAvailable），
     // 登记即为反向漂移。新增实装时同步从本列表移除并登记到清单。
     const must_not_have = [_]Capability{
-        .cdp,
+        // `.per_window_proxy`：WebKit proxyConfigurations 仅 Swift overlay 暴露，无 ObjC 入口
+        .per_window_proxy,    .cdp,
         .mcp,                 .webdriver,          .real_scheme,        .background_throttling,
         .profile_settings,
         .window_material,     .taskbar,            .pe_resources,       .authenticode,

@@ -1,6 +1,6 @@
 {
   "name": "create-zilt-app",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Scaffold a Zilt desktop app (Zig + system WebView)",
   "type": "module",
   "bin": {

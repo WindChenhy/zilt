@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// v0.13.6 / 1.0.0：审计收尾与发布准备自检运行器。
+// v0.13.6 / 1.0.0 / 1.0.1：审计收尾与发布准备自检运行器（1.0.1 起版本守卫同步为 1.0.1）。
 // 诚实原则：绝不宣称已通过第三方外部审计；第三方外审未委托/未执行必须始终如实标注。
 // 用法：node scripts/audit-selfcheck.mjs [--json] [--full]
 //   默认 static：文档/版本/静态守卫/诚实声明（秒级，CI 门禁）；
@@ -40,6 +40,7 @@ for (const rel of [
   'docs/RELEASE_1.0_CHECKLIST.md',
   'docs/ACCEPTANCE_v1.0.md',
   'docs/RELEASE_NOTES_1.0.0.md',
+  'docs/ACCEPTANCE_v1.0.1.md', 'docs/RELEASE_NOTES_1.0.1.md', 'docs/RELEASE_PIPELINE.md',
   'SECURITY.md', 'docs/GOVERNANCE.md', 'docs/API_FREEZE.md', 'docs/DEPRECATIONS.md',
 ]) record(`文档存在：${rel}`, exists(rel));
 
@@ -47,7 +48,8 @@ for (const rel of [
 const docFiles = [
   'README.md', 'SECURITY.md', 'docs/GOVERNANCE.md', 'docs/ROADMAP.md', 'docs/ZILT.md',
   'docs/ACCEPTANCE_v0.13.md', 'docs/ACCEPTANCE_v1.0.md', 'docs/RELEASE_1.0_CHECKLIST.md',
-  'docs/RELEASE_NOTES_1.0.0.md', 'docs/security/AUDIT-2026-12.md',
+  'docs/RELEASE_NOTES_1.0.0.md', 'docs/ACCEPTANCE_v1.0.1.md', 'docs/RELEASE_NOTES_1.0.1.md',
+  'docs/RELEASE_PIPELINE.md', 'docs/security/AUDIT-2026-12.md',
   'docs/security/AUDIT-2026-12-26.md', 'docs/security/THREAT_MODEL_0.13.md',
   'docs/security/EVIDENCE_PACK_0.13.md', 'docs/security/AUDIT_RUNBOOK_0.13.md',
 ];
@@ -79,12 +81,12 @@ record('AUDIT-2026-12.md 仍标注外部独立审计未执行',
 record('AUDIT-2026-12-26.md 如实标注非第三方 / 第三方未委托',
   /非第三方/.test(read('docs/security/AUDIT-2026-12-26.md')) && /未委托/.test(read('docs/security/AUDIT-2026-12-26.md')));
 
-// 3. 版本 1.0.0 一致性（G-1）
-record('build.zig.zon 版本 1.0.0', /\.version\s*=\s*"1\.0\.0"/.test(read('build.zig.zon')));
-record('src/project.zig 版本 1.0.0', /pub const version = "1\.0\.0";/.test(read('src/project.zig')));
-record('npm/create-zilt-app 版本 1.0.0',
-  JSON.parse(read('npm/create-zilt-app/package.json')).version === '1.0.0');
-record('docs/PLUGIN_API.md 生成物版本 1.0.0', read('docs/PLUGIN_API.md').includes('框架版本 **1.0.0**'));
+// 3. 版本 1.0.1 一致性（G-1；1.0.1 patch release）
+record('build.zig.zon 版本 1.0.1', /\.version\s*=\s*"1\.0\.1"/.test(read('build.zig.zon')));
+record('src/project.zig 版本 1.0.1', /pub const version = "1\.0\.1";/.test(read('src/project.zig')));
+record('npm/create-zilt-app 版本 1.0.1',
+  JSON.parse(read('npm/create-zilt-app/package.json')).version === '1.0.1');
+record('docs/PLUGIN_API.md 生成物版本 1.0.1', read('docs/PLUGIN_API.md').includes('框架版本 **1.0.1**'));
 record('RELEASE_1.0_CHECKLIST.md 记录 1.0.0 与审计报告', /1\.0\.0/.test(read('docs/RELEASE_1.0_CHECKLIST.md')) &&
   read('docs/RELEASE_1.0_CHECKLIST.md').includes('AUDIT-2026-12-26.md'));
 
@@ -141,15 +143,15 @@ const failures = checks.filter((c) => !c.ok);
 const report = {
   ok: failures.length === 0,
   mode: full ? 'full' : 'static',
-  version: '1.0.0',
-  scope: '1.0.0 release prep (0.13.x audit executed)',
+  version: '1.0.1',
+  scope: '1.0.1 patch release (1.0.0 baseline; 0.13.x audit executed)',
   external_audit: 'not_executed',
   r7_audit_execution: 'completed_internal',
   r7_status: 'third_party_not_commissioned',
   release_1_0_blockers: [
     { id: 'R-7', status: 'accepted_residual', note: 'internal deep audit executed 2026-12-26 with 11 fixes; independent third-party audit not commissioned/executed, not claimed' },
     { id: 'V-1', status: 'accepted_boundary', note: 'real-device validation (macOS/Linux/iOS) deferred by policy; simulator/emulator CI + compile alignment boundary' },
-    { id: 'G-1', status: 'done', note: 'version bumped to 1.0.0 across build.zig.zon/src/project.zig/npm/docs/PLUGIN_API; release tag and signed artifacts pending maintainer' },
+    { id: 'G-1', status: 'done', note: 'version bumped to 1.0.1 across build.zig.zon/src/project.zig/npm/docs/PLUGIN_API; 1.0.1 patch slices in docs/ACCEPTANCE_v1.0.1.md' },
   ],
   checks_total: checks.length,
   checks_failed: failures.length,
@@ -162,6 +164,6 @@ if (asJson) {
     if (!c.ok) console.log(`  FAIL ${c.name}${c.detail ? ` :: ${c.detail}` : ''}`);
   }
   console.log(`audit-selfcheck (${report.mode}): ${report.ok ? 'OK' : `${failures.length} failure(s)`} — ` +
-    `1.0.0；第三方外审未执行（内部深度审计已完成），v1.0.0 已发布（Windows x64 附件未签名，详见 docs/RELEASE_1.0_CHECKLIST.md §4）`);
+    `1.0.1；第三方外审未执行（内部深度审计已完成），v1.0.0 已发布（Windows x64 附件未签名，详见 docs/RELEASE_1.0_CHECKLIST.md §4；1.0.1 发布说明见 docs/RELEASE_NOTES_1.0.1.md）`);
 }
 process.exit(report.ok ? 0 : 1);

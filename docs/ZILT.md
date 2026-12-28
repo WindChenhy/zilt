@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （77 项 × 5 平台；Windows 63 / macOS 52 / Linux 55 / iOS 30 / Android 28）。
+> （77 项 × 5 平台；Windows 63 / macOS 51 / Linux 55 / iOS 30 / Android 28）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -139,7 +139,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | `incognito` 无痕 | ✅ | ✅ | ✅ | ✅ | — |
 | `background_throttling` 后台节流设置 | ✅ | — | — | — | — |
 | `profile_settings` 配置档设置 | ✅ | — | — | — | — |
-| `per_window_proxy` 每窗代理 | ✅ | ✅ | ✅ | — | — |
+| `per_window_proxy` 每窗代理 | ✅ | — | ✅ | — | — |
 | `per_window_user_agent` 每窗 UA | ✅ | ✅ | ✅ | — | — |
 
 ### 2.3 IPC 与资产（4）
@@ -261,7 +261,8 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.sql`（移动端） | v0.12.0：iOS 系统 SQLite（`-lsqlite3` 静态链接）/ Android `SQLiteDatabase`（JNI）；`query` → 行集 JSON、`execute` → `{changes,last_id}`、`migrate` 事务化并写 `PRAGMA user_version`，与桌面同一契约；数据库路径由前端传入，仅应用沙盒可写路径可用（越界由 OS 拒绝 → `SqliteFailed`）；与桌面一致不额外做 SQL 能力级 ACL | — |
 | `.websocket`（移动端） | v0.12.1：iOS `NSURLSessionWebSocketTask`（模板 Swift `ZiltWebSocketHub`）/ Android OkHttp WebSocket（JNI）；`window.zilt.ws.connect/send/close` + `wsEvent`（`id/kind/data/binary/code/err`）：文本 UTF-8、二进制 base64+binary:true、close/error 收尾释放映射；ACL 复用 `http` scope；`insecure_tls` 不支持；明文 `ws://` 在 Android 走 `NetworkSecurityPolicy` 预检（不支持明文 → `CleartextNotAllowed`），iOS 由 ATS（`NSAllowsLocalNetworking`）管理；系统信任链 | — |
 | `.data_partition` / `.incognito`（iOS） | v1.0.1-e：`window.create({partition})` → `WKWebsiteDataStore dataStoreForIdentifier:`（确定性 UUID，持久化隔离）；`window.create({incognito})` → `nonPersistentDataStore`；`webview.clearStorage({partition})` 删除该分区存储（iOS 17+，运行时探测）。Android 无每窗存储/无痕 API，不登记；`clearStorage` 在 Android 忽略 `partition` 仅清全量（边界待 Android 对齐） | — |
-| `.window_mask` / `.per_window_proxy` / `.child_webview`（macOS） | v1.0.1-e：mask 为 `CALayer` alpha 渲染裁剪（命中区仍为窗口矩形）；每窗代理经 `WKWebsiteDataStore.proxyConfigurations`（macOS 14+，运行时探测，缺失回退默认存储）；子 webview 支持 create/remove/navigate/setBounds/focus/list/eval/reparent/setUserAgent/setBrowserAccelerators，浏览器加速键仅记录、子 CDP `NotSupported` | — |
+| `.window_mask` / `.child_webview`（macOS） | v1.0.1-e：mask 为 `CALayer` alpha 渲染裁剪（命中区仍为窗口矩形）；子 webview 支持 create/remove/navigate/setBounds/focus/list/eval/reparent/setUserAgent/setBrowserAccelerators，浏览器加速键仅记录、子 CDP `NotSupported` | — |
+| `.per_window_proxy`（macOS 不登记） | v1.0.1-e macOS 15 runner 实测：`WKWebsiteDataStore.proxyConfigurations` 是 WebKit 的 **Swift overlay** API（`Network.ProxyConfiguration`，无 ObjC 构造类；setter selector 存在但无法创建配置对象）。`window.create({proxy})` 仍创建独立 `WKWebsiteDataStore`（profile 隔离），代理不生效并记日志 | 需 Swift 桥接或系统私有 SPI；不虚报登记 |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |
 | `.window`（移动端） | v0.10.10 起：Android 多 Activity（`create`/`close`/`list` 全通）；iOS 已切 UIScene，`create` 经 `UISceneSessionActivationRequest` 激活新 scene，**iPad 可用、iPhone 返回 `{id:null}`**（系统单 scene）；场景激活走模板自带的 Swift 薄封装（公开 API `UISceneSessionActivationRequest(role:userActivity:options:)`，v0.10.11）；仅在未编入 Swift 的构建里回落到私有桥接 `_initWithSession:role:` | Android 第二窗口为独立 Activity/WebView；iOS 为独立 UIWindowScene |
@@ -789,7 +790,7 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 - **macOS 平台一致性 II 与 WebView profile（1.0.1-e）**：
   - `tray_attach_window`：`config.tray.attach_window` 非空时 `NSStatusItem` 不挂 `menu`，改给 `button` 装 `trayAttachAction:`——左键 toggle 附着窗口显示/隐藏（`orderOut:` / `makeKeyAndOrderFront:` + activate），右键 `popUpStatusItemMenu:` 弹出同一托盘菜单（`tray_menu` 自持，插件重建菜单后自动刷新）。
   - `window_mask`：`window.create({mask})` 把 PNG 经 `NSImage` → `CGImage` 设为 `CALayer mask`（`CALayer` alpha mask 裁剪 WKWebView layer，窗口 `opaque=false` + 透明背景；尺寸变化时 `windowDidResize` 同步 mask frame）。**边界**：AppKit 无 `SetWindowRgn` 等价 API——渲染裁剪生效，点击命中区仍为窗口矩形。
-  - `per_window_proxy`：`window.create({proxy})` 建独立 `WKWebsiteDataStore`（确定性 UUID = `proxyUuid(proxy)`）+ `WKWebsiteDataStore.proxyConfigurations`（`WKProxyConfiguration`，`http/https/socks5` 类型映射；macOS 14+，运行时 selector/类探测，缺失时记日志并回退默认存储，不硬发消息）。
+  - `per_window_proxy`（**未登记，边界**）：`window.create({proxy})` 建独立 `WKWebsiteDataStore`（确定性 UUID = `proxyUuid(proxy)`，profile 隔离），但**代理不生效**——macOS 15 runner 实测 `WKWebsiteDataStore.proxyConfigurations` 仅由 WebKit Swift overlay（`Network.ProxyConfiguration`）暴露，无 ObjC 配置类可构造（`setProxyConfigurations:` selector 存在但 `WKProxyConfiguration` 类不存在）；`applyStoreProxy` 运行时探测失败即记日志返回，不虚报。
   - `data_partition`：`webviews.create({partition})` / `window.create({partition})` 用 `WKWebsiteDataStore dataStoreForIdentifier:`（确定性 UUID v5 风格，`src/zilt/webview_profile.zig`，含 partition 名清洗与 `host:port`/`[::1]:port` 代理解析纯逻辑 + 单测）；无痕优先于分区；`window.zilt.webview.clearStorage({partition})` 删除该分区持久化存储（`removeDataStoreForIdentifier:completionHandler:`，全局 no-op block），否则清默认存储全类型数据（`removeDataOfTypes:modifiedSince:completionHandler:`）。
   - `child_webview`：macOS 实装 `webviews.create/remove/navigate/setBounds/focus/list/eval/reparent/setUserAgent/setBrowserAccelerators`；子 WKWebView 挂主内容视图（左上坐标→AppKit 底左换算，`NSViewMinYMargin` 贴顶）；eval 走 `evaluateJavaScript:completionHandler:` 包装脚本 → `__zilt.macosChildEvalResult` → `webviewEval {rid,id,ok,value|error}`；`windowJson` 增 `child_webviews` 计数；`cdp` 返回 `NotSupported`（与 Linux 同）、浏览器加速键仅记录。
   - **iOS（1.0.1-e）**：`window.create({partition|incognito})` 经 `WKWebsiteDataStore`（`dataStoreForIdentifier:` / `nonPersistentDataStore`）隔离并在 `clearStorage({partition})` 时删除；**Android 未实装**（WebView 数据目录是进程级、无每窗无痕 API），能力清单如实标注 iOS 30 / Android 28。
@@ -822,11 +823,11 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 ### 5.2 macOS
 
 - **分发**：`.app` 束 + DMG + `codesign` + 公证（notarize）+ Universal（arm64 + x86_64）+ MAS 变体（§5.3）。
-- **能力面**（52 项，见 §2）：窗口/多窗口/窗口状态/透明/覆盖式标题栏/每窗 UA、devtools/下载、
+- **能力面**（51 项，见 §2）：窗口/多窗口/窗口状态/透明/覆盖式标题栏/每窗 UA、devtools/下载、
   Keychain 加密 store、vibrancy（NSVisualEffectView）、traffic light、托盘（含 1.0.1-e `tray_attach_window`）/菜单/对话框/剪贴板/通知、
   PDF/打印/下载、媒体权限、深链、单实例（flock）、全局热键、拖放、系统信息/Shell/电源/主题、
   `headless`、更新器、打包、插件宿主；1.0.1-e 增 `window_mask`（CALayer alpha mask 渲染裁剪）、
-  `per_window_proxy`、`data_partition`、`child_webview`；1.0.1-i 增 `binary_ipc`（帧化 evaluate 通道）。
+  `data_partition`、`child_webview`；1.0.1-i 增 `binary_ipc`（帧化 evaluate 通道）。
 - **更新器**（ADR v0.5.7）：复用平台无关的 ed25519 核心（**不引入 Sparkle**）；
   `.app` 是目录束且签名覆盖整束 → 需**整束原子替换**：
   `extractZipTree` 解压到临时目录 → `stageAppBundle`（`X.app` → `X.app.zilt-old` → 新束接管 `X.app`，
@@ -849,7 +850,8 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 - **仍不登记**（无实现证据，降级 `SystemNotAvailable`）：`window_material`（走 `config.vibrancy`，
   不是同一枚举）、`cdp`（除前述截图子集；子 webview CDP 亦 `NotSupported`）、
   `mcp`/`webdriver`/`real_scheme`/`background_throttling`/`profile_settings`
-  （v1.0.1-d 起 `hide_on_focus_lost`/`window_key_bindings`/`resize_dragging`/`prevent_overflow`/
+  （`.per_window_proxy` 见 §2.8：WebKit 仅 Swift overlay 暴露 `proxyConfigurations`，无 ObjC 构造入口，
+  故不登记；v1.0.1-d 起 `hide_on_focus_lost`/`window_key_bindings`/`resize_dragging`/`prevent_overflow`/
   `autostart` 已实装并登记；v1.0.1-e 起 `window_mask`/`tray_attach_window`/`per_window_proxy`/
   `child_webview`/`data_partition` 已实装并登记）。
   `fs_watch` 用 kqueue + 目录 diff（v1.0.1-d 起同批 inode 配对补齐 `renamed_old`/`renamed_new`）；`websocket` 用

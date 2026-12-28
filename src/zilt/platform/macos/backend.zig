@@ -2792,7 +2792,12 @@ fn Backend(comptime config: Config) type {
                 return false;
             }
             const pcls = objc.objc_getClass("WKProxyConfiguration") orelse {
-                log.print("[profile] WKProxyConfiguration class missing", .{});
+                // macOS 边界（1.0.1-e 实测）：`WKWebsiteDataStore.proxyConfigurations` 是
+                // WebKit 的 Swift overlay API（Network.ProxyConfiguration，无 ObjC 构造入口），
+                // 仅存在 setter selector、无对应 ObjC 配置类 → 无法从纯 ObjC 运行时创建。
+                // window.create({proxy}) 仍获得独立 WKWebsiteDataStore（profile 隔离），
+                // 但代理不生效；能力清单不登记 `.per_window_proxy`（不虚报）。
+                log.print("[profile] per-window proxy unsupported on macOS: WebKit proxyConfigurations is Swift-overlay only (no ObjC config class) proxy={s}", .{raw});
                 return false;
             };
             const host = objc.nsString(p.host.ptr, p.host.len);
@@ -4346,10 +4351,10 @@ fn Backend(comptime config: Config) type {
             });
             ok = ok and ds_ok;
 
-            // 3) 每窗代理（WKWebsiteDataStore.proxyConfigurations）
+            // 3) 每窗代理：macOS 边界（Swift overlay API，无 ObjC 构造类）→ 仅记录，不断言成功
+            //    （能力清单不登记 .per_window_proxy；独立 store 隔离已由 ds_ok 覆盖）
             const px_ok = if (x_store) |xs| self.applyStoreProxy(xs, "http://127.0.0.1:7890") else false;
-            log.print("[macos] per-window proxy ok={s}", .{boolStr(px_ok)});
-            ok = ok and px_ok;
+            log.print("[macos] per-window proxy supported={s} (documented macOS boundary: WebKit Swift-overlay only)", .{boolStr(px_ok)});
 
             // 4) profile 删除（clearStorage partition）——调用不崩且返回 {}
             var clear_ok = false;
