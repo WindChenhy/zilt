@@ -40,6 +40,8 @@ const sqlite = @import("../../sqlite_ffi.zig");
 const ws_bridge = @import("ws_bridge.zig");
 const mobile_dialog = @import("../../mobile_dialog.zig");
 const mobile_native = @import("../../mobile_native.zig");
+const profile = @import("../../webview_profile.zig");
+const webview = @import("../../webview.zig");
 
 pub const platform_name = "ios";
 
@@ -466,6 +468,9 @@ fn Backend(comptime config: Config) type {
         /// v0.10.8：scene ↔ 窗口映射（下标 = window_id - 1；iPad 可真多窗口）
         /// v0.10.12：容量固定 8，scene 断开时清槽并释放 wins 里的 id 供复用
         scenes: [window_table.max_windows]?SceneRow = @splat(null),
+        /// v1.0.1-e：每窗数据分区/无痕（window.create({partition, incognito})）
+        /// 在 spawn 时登记，WKWebView 创建时消费（WKWebsiteDataStore）；scene 断开清理。
+        win_profiles: [window_table.max_windows]WinProfile = @splat(.{}),
         pick_seq: u32 = 0,
         /// v0.10.4：ACL 运行时授权表（`{storage_root}/acl.json`；与 Linux/Windows 同语义）。
         /// `main()` 里 init（path=null），`initStorage()` 补 path 后 ensureLoaded。
@@ -843,6 +848,13 @@ fn Backend(comptime config: Config) type {
             url: ?[]u8 = null,
         };
 
+        /// v1.0.1-e：每窗数据存储选项（window.create({partition, incognito})）
+        const WinProfile = struct {
+            window_id: u32 = 0,
+            partition: ?[]u8 = null,
+            incognito: bool = false,
+        };
+
         /// v0.10.8：scene 连接时建窗口。
         ///
         /// - 窗口按 scene 建（`initWithWindowScene:`），不再用 `UIScreen.mainScreen` 的尺寸；
@@ -1013,6 +1025,8 @@ fn Backend(comptime config: Config) type {
                 ilog("[ios] window.register failed id={d}: {s}", .{ id, @errorName(err) });
                 return err;
             };
+            // v1.0.1-e：记录窗口数据分区 / 无痕（onViewDidLoad 建 WKWebView 时消费）
+            inst.setWinProfile(id, opts.partition, opts.incognito);
 
             const raw_url = opts.url orelse entry_path;
             const rel = if (raw_url.len > 0 and raw_url[0] == '/') raw_url[1..] else raw_url;
@@ -1276,6 +1290,7 @@ fn Backend(comptime config: Config) type {
                 const id = row.window_id;
                 // v0.10.12：scene 断开即释放窗口槽与 id（下一次 create 可复用该 id）
                 self.setWindowState(id, false, false);
+                self.clearWinProfile(id);
                 maybe.* = null;
                 self.wins.release(id);
                 ilog("[ios] scene disconnected id={d} slot={d} released", .{ id, i });
@@ -1286,6 +1301,148 @@ fn Backend(comptime config: Config) type {
         /// 登记/更新窗口尺寸；表满（8）返回 `WindowLimitReached`（不静默丢弃）。
         fn registerWindow(self: *Self, id: u32, width: u32, height: u32) !void {
             try self.wins.register(id, width, height);
+        }
+
+        /// v1.0.1-e：全局 no-op block（`WKWebsiteDataStore` 异步删除/清理的 completion）。
+        /// 与既有 `biometric_block` 同一模式：BLOCK_IS_GLOBAL，无捕获，永不 copy/dispose。
+        const NoopBlock = extern struct {
+            isa: ?*anyopaque,
+            flags: c_int,
+            reserved: c_int,
+            invoke: *const fn (?*anyopaque, ?Id) callconv(.c) void,
+            descriptor: *const BlockDescriptor,
+        };
+        const noop_block_descriptor = BlockDescriptor{ .reserved = 0, .size = @sizeOf(NoopBlock) };
+        var noop_block_storage = NoopBlock{
+            .isa = null,
+            .flags = 1 << 28, // BLOCK_IS_GLOBAL
+            .reserved = 0,
+            .invoke = &onNoopBlockInvoke,
+            .descriptor = &noop_block_descriptor,
+        };
+        fn onNoopBlockInvoke(_: ?*anyopaque, _: ?Id) callconv(.c) void {}
+        fn noopBlock() *const anyopaque {
+            if (noop_block_storage.isa == null) noop_block_storage.isa = @ptrCast(&_NSConcreteGlobalBlock);
+            return @ptrCast(&noop_block_storage);
+        }
+
+        /// v1.0.1-e：记录窗口数据分区 / 无痕选项（释放旧值；空 partition 视为默认共享）。
+        fn setWinProfile(self: *Self, id: u32, partition: ?[]const u8, incognito: bool) void {
+            if (id < 1 or id > window_table.max_windows) return;
+            const slot = &self.win_profiles[id - 1];
+            if (slot.partition) |old| self.alloc.free(old);
+            slot.* = .{
+                .window_id = id,
+                .partition = if (partition) |raw| (if (raw.len > 0) (self.alloc.dupe(u8, raw) catch null) else null) else null,
+                .incognito = incognito,
+            };
+        }
+
+        fn clearWinProfile(self: *Self, id: u32) void {
+            if (id < 1 or id > window_table.max_windows) return;
+            const slot = &self.win_profiles[id - 1];
+            if (slot.partition) |old| self.alloc.free(old);
+            slot.* = .{};
+        }
+
+        /// v1.0.1-e：把窗口的 partition / incognito 应用到 WKWebViewConfiguration。
+        fn applyWindowProfile(self: *Self, cfg: Id, win_id: u32) void {
+            if (win_id < 1 or win_id > window_table.max_windows) return;
+            const pf = self.win_profiles[win_id - 1];
+            if (pf.window_id != win_id) return;
+            var store: ?Id = null;
+            if (pf.incognito) {
+                store = msg0(Id, objc.cls("WKWebsiteDataStore"), "nonPersistentDataStore");
+            } else if (pf.partition) |raw| {
+                if (raw.len > 0) {
+                    const pname = profile.sanitizePartition(self.alloc, raw) catch null;
+                    defer if (pname) |p| self.alloc.free(p);
+                    if (pname) |p| store = self.dataStoreForIdentifier(profile.partitionUuid(config.app_id, p), "partition");
+                }
+            }
+            if (store) |st| _ = msg1(void, cfg, "setWebsiteDataStore:", st);
+        }
+
+        /// WKWebsiteDataStore dataStoreForIdentifier:（iOS 17+）；低系统回退默认存储并记日志。
+        fn dataStoreForIdentifier(_: *Self, uuid: [16]u8, tag: []const u8) ?Id {
+            const cls = objc.cls("WKWebsiteDataStore");
+            const sel_ident = objc.sel("dataStoreForIdentifier:");
+            if (!classResponds(cls, sel_ident)) {
+                ilog("[ios] dataStoreForIdentifier unavailable (iOS < 17?) tag={s}", .{tag});
+                return null;
+            }
+            const uuid_cls = objc.objc_getClass("NSUUID") orelse return null;
+            const ns_uuid = objc.msgSend(*const fn (Id, Sel, [*]const u8) callconv(.c) Id)(
+                msg0(Id, uuid_cls, "alloc"),
+                objc.sel("initWithUUIDBytes:"),
+                &uuid,
+            );
+            const store = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) ?Id)(cls, sel_ident, ns_uuid);
+            if (store == null) ilog("[ios] dataStoreForIdentifier nil tag={s}", .{tag});
+            return store;
+        }
+
+        /// v1.0.1-e：删除持久化数据分区（removeDataStoreForIdentifier:completionHandler:）。
+        fn removeDataStore(_: *Self, uuid: [16]u8, tag: []const u8) bool {
+            const cls = objc.cls("WKWebsiteDataStore");
+            const rm_sel = objc.sel("removeDataStoreForIdentifier:completionHandler:");
+            if (!classResponds(cls, rm_sel)) {
+                ilog("[ios] removeDataStoreForIdentifier unavailable tag={s}", .{tag});
+                return false;
+            }
+            const uuid_cls = objc.objc_getClass("NSUUID") orelse return false;
+            const ns_uuid = objc.msgSend(*const fn (Id, Sel, [*]const u8) callconv(.c) Id)(
+                msg0(Id, uuid_cls, "alloc"),
+                objc.sel("initWithUUIDBytes:"),
+                &uuid,
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?*const anyopaque) callconv(.c) void)(
+                cls, rm_sel, ns_uuid, noopBlock(),
+            );
+            return true;
+        }
+
+        /// v1.0.1-e：清默认存储全部 Web 数据（allWebsiteDataTypes + 时间戳 0）。
+        fn clearDefaultWebsiteData(_: *Self) bool {
+            const cls = objc.cls("WKWebsiteDataStore");
+            const rm_sel = objc.sel("removeDataOfTypes:modifiedSince:completionHandler:");
+            if (objc.class_getInstanceMethod(cls, rm_sel) == null) {
+                ilog("[ios] removeDataOfTypes unavailable", .{});
+                return false;
+            }
+            const store = msg0(Id, cls, "defaultDataStore");
+            const types = msg0(Id, cls, "allWebsiteDataTypes");
+            const epoch = objc.msgSend(*const fn (objc.Class, objc.Sel, f64) callconv(.c) Id)(
+                objc.cls("NSDate"), objc.sel("dateWithTimeIntervalSince1970:"), 0.0,
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, Id, ?*const anyopaque) callconv(.c) void)(
+                store, rm_sel, types, epoch, noopBlock(),
+            );
+            ilog("[ios] default website data cleared", .{});
+            return true;
+        }
+
+        /// v1.0.1-e：webview 请求（当前只支持 clearStorage 的分区/全量数据清理；
+        /// 其余请求返回 WebViewNotAvailable，与实现前一致）。
+        fn webviewRequestImpl(_: *anyopaque, window_id: u32, alloc: std.mem.Allocator, req: webview.Request) anyerror![]u8 {
+            _ = window_id;
+            switch (req) {
+                .clear_storage => |cs| {
+                    if (cs.partition) |raw| {
+                        if (raw.len > 0) {
+                            if (!profile.validPartitionName(raw)) return error.InvalidPartitionName;
+                            const pname = profile.sanitizePartition(alloc, raw) catch return error.OutOfMemory;
+                            defer alloc.free(pname);
+                            if (!inst.removeDataStore(profile.partitionUuid(config.app_id, pname), pname)) return error.DataStoreUnavailable;
+                            ilog("[ios] partition '{s}' data store removed", .{pname});
+                            return alloc.dupe(u8, "{}");
+                        }
+                    }
+                    if (!inst.clearDefaultWebsiteData()) return error.DataStoreUnavailable;
+                    return alloc.dupe(u8, "{}");
+                },
+                else => return error.WebViewNotAvailable,
+            }
         }
 
         fn setWindowState(self: *Self, id: u32, visible: bool, focused: bool) void {
@@ -1326,8 +1483,12 @@ fn Backend(comptime config: Config) type {
         fn onViewDidLoad(self: Id, _: Sel) callconv(.c) void {
             const view = msg0(Id, self, "view");
             const bounds = structMsg(Rect, view, "bounds");
+            // v0.10.10：webview 挂到自己的窗口行；找不到行（异常路径）才回落到首窗口
+            const self_win: u32 = inst.windowIdForVc(self) orelse 1;
 
             const cfg = msg0(Id, msg0(Id, objc.cls("WKWebViewConfiguration"), "alloc"), "init");
+            // v1.0.1-e：每窗数据分区 / 无痕（WKWebsiteDataStore；macOS 14+/iOS 17+）
+            inst.applyWindowProfile(cfg, self_win);
             const ucc = objc.allocInit(objc.cls("WKUserContentController"));
 
             // runtime.js：与桌面完全同一份（transport 判定靠 window.webkit，iOS 天然满足）
@@ -1380,8 +1541,6 @@ fn Backend(comptime config: Config) type {
             _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(wv, objc.sel("setAutoresizingMask:"), 18);
             _ = msg1(void, view, "addSubview:", wv);
             inst.webview = wv;
-            // v0.10.10：webview 挂到自己的窗口行；找不到行（异常路径）才回落到首窗口
-            const self_win: u32 = inst.windowIdForVc(self) orelse 1;
             if (inst.rowForWindow(self_win)) |row| row.webview = wv;
             ilog("[ios] webview created win={d}", .{self_win});
 
@@ -1865,6 +2024,8 @@ fn Backend(comptime config: Config) type {
                 .window_fn = windowImpl,
                 .spawn_window_fn = spawnWindowImpl,
                 .notification_show_fn = notifShow,
+                // v1.0.1-e：clearStorage（分区/全量 Web 数据删除）
+                .webview_request_fn = webviewRequestImpl,
             };
         }
 
@@ -4047,6 +4208,11 @@ const Point = extern struct { x: f64, y: f64 };
 const Size = extern struct { width: f64, height: f64 };
 const Rect = extern struct { origin: Point, size: Size };
 const Insets = extern struct { top: f64, left: f64, bottom: f64, right: f64 };
+
+/// 类对象是否响应指定 selector（类方法）。
+fn classResponds(cls: objc.Class, sel: objc.Sel) bool {
+    return objc.msgSend(*const fn (objc.Class, objc.Sel, objc.Sel) callconv(.c) bool)(cls, objc.sel("respondsToSelector:"), sel);
+}
 
 fn msg0(comptime R: type, obj: Id, name: [*:0]const u8) R {
     return objc.msgSend(*const fn (Id, Sel) callconv(.c) R)(obj, objc.sel(name));

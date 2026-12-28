@@ -46,6 +46,7 @@ const keybinding = @import("../../keybinding.zig");
 const geom = @import("../../window_geometry.zig");
 const ws_std = @import("../../ws_std.zig");
 const net = @import("../../net.zig");
+const profile = @import("../../webview_profile.zig");
 const builtin = @import("builtin");
 
 const Id = objc.Id;
@@ -203,6 +204,16 @@ fn Backend(comptime config: Config) type {
         shot_deadline: i64 = 0,
         /// 冒烟模式无 config.tray 时仍建立探针托盘菜单
         tray_probe: bool = false,
+        /// v1.0.1-e：子 WebView 注册表（window_id 归属：0 = 主窗口；>0 = wins.id）
+        children: std.ArrayListUnmanaged(ChildView) = .empty,
+        next_child_id_seq: i64 = 1,
+        /// v1.0.1-e：托盘附着窗口 label；主窗口固定 "main"（与 Windows/Linux 一致）
+        main_label: []const u8 = "main",
+        /// v1.0.1-e：冒烟探针结果（并入 window ops）
+        probe_tray_attach_ok: bool = false,
+        /// v1.0.1-e：attach_window 模式下的托盘菜单（不挂在 statusItem.menu 上，
+        /// 由 trayAttachAction: 右键手动弹出；普通模式保持 statusItem.menu）
+        tray_menu: ?Id = null,
 
         fn main() !void {
             inst.smoke_ms = parseSmokeMs(env("ZILT_SMOKE_TEST_MS"));
@@ -309,6 +320,27 @@ fn Backend(comptime config: Config) type {
             url: []u8,
         };
 
+        /// v1.0.1-e：子 WebView（`window.zilt.webviews.*`）
+        const ChildView = struct {
+            id: i64,
+            window_id: u32,
+            webview: Id,
+            partition: ?[]u8 = null,
+            user_agent: ?[]u8 = null,
+            browser_accelerators: bool = true,
+            x: i32 = 0,
+            y: i32 = 0,
+            width: i32 = 0,
+            height: i32 = 0,
+        };
+
+        /// v1.0.1-e：每窗 WebView 数据存储/代理选项
+        const WebViewOpts = struct {
+            incognito: bool = false,
+            partition: ?[]const u8 = null,
+            proxy: ?[]const u8 = null,
+        };
+
         const WinState = struct {
             id: u32,
             win: Id,
@@ -318,6 +350,9 @@ fn Backend(comptime config: Config) type {
             hide_on_focus_lost: bool = false,
             prevent_overflow: bool = false,
             key_bindings: []const Config.Hotkey = &.{},
+            // v1.0.1-e：窗口 label（tray.attach_window 匹配用）/ 形状 mask
+            label: []const u8 = &.{},
+            mask_layer: ?Id = null,
         };
 
         /// v0.10.7：`window.zilt.eval` 的待回包（JS 侧 postMessage 回传，避免 block ABI）
@@ -930,9 +965,254 @@ fn Backend(comptime config: Config) type {
 
         /// system_fn：.store / .updater / .info / .cursor_position / .shell
         /// （其余 system_api 面随 v0.5.9+ 对等补，降级为 SystemNotAvailable）。
+        // ------------------------------------------------------------------
+        // v1.0.1-e：子 WebView（`window.zilt.webviews.*`，与 Windows/Linux 同语义）
+        //   create/remove/navigate/setBounds/focus/list/eval/reparent/
+        //   setUserAgent/setBrowserAccelerators/cdp(NotSupported)
+        // 子 WKWebView 挂在所属窗口主 webview（contentView）之上，坐标对外用
+        // 左上原点、内部换算 AppKit 底左原点；窗口尺寸变化时保持贴顶（bottom margin 弹性）。
+        // ------------------------------------------------------------------
+        fn childById(self: *Self, id: i64) ?*ChildView {
+            for (self.children.items) |*c| {
+                if (c.id == id) return c;
+            }
+            return null;
+        }
+
+        fn childParentWebview(self: *Self, window_id: u32) ?Id {
+            if (window_id == 0) return if (self.window_ready) self.webview else null;
+            for (self.wins.items) |it| {
+                if (it.id == window_id) return it.webview;
+            }
+            return null;
+        }
+
+        fn windowForChild(self: *Self, window_id: u32) ?Id {
+            if (window_id == 0) return if (self.window_ready) self.window else null;
+            for (self.wins.items) |it| {
+                if (it.id == window_id) return it.win;
+            }
+            return null;
+        }
+
+        fn childCount(self: *Self, window_id: u32) usize {
+            var n: usize = 0;
+            for (self.children.items) |c| {
+                if (c.window_id == window_id) n += 1;
+            }
+            return n;
+        }
+
+        fn childFrame(self: *Self, parent: Id, x: i32, y: i32, w: i32, h: i32) NSRect {
+            _ = self;
+            const b = boundsOf(parent);
+            const fw: f64 = @floatFromInt(if (w < 0) 0 else w);
+            const fh: f64 = @floatFromInt(if (h < 0) 0 else h);
+            return .{
+                .origin = .{
+                    .x = @floatFromInt(x),
+                    .y = b.size.h - @as(f64, @floatFromInt(@max(y, 0))) - fh,
+                },
+                .size = .{ .w = fw, .h = fh },
+            };
+        }
+
+        fn runWebviewsOp(self: *Self, window_id: u32, op: system_api.WebviewsOp, alloc: std.mem.Allocator) !system_api.Result {
+            switch (op) {
+                .create => |req| {
+                    if (req.width <= 0 or req.height <= 0) return error.InvalidWindowSize;
+                    const parent = self.childParentWebview(window_id) orelse return error.WindowNotAvailable;
+                    const part_name: ?[]u8 = if (req.partition) |raw| blk: {
+                        if (raw.len == 0) break :blk null;
+                        break :blk (profile.sanitizePartition(self.alloc, raw) catch null);
+                    } else null;
+                    const wv = self.makeWebView(@intCast(req.width), @intCast(req.height), .{
+                        .incognito = req.incognito,
+                        .partition = part_name,
+                    }) catch {
+                        if (part_name) |p| self.alloc.free(p);
+                        return error.WebViewNotAvailable;
+                    };
+                    const id = self.next_child_id_seq;
+                    self.next_child_id_seq += 1;
+                    const cv = ChildView{
+                        .id = id,
+                        .window_id = window_id,
+                        .webview = wv,
+                        .partition = part_name,
+                        .user_agent = if (req.user_agent) |ua| (if (ua.len > 0) (self.alloc.dupe(u8, ua) catch null) else null) else null,
+                        .browser_accelerators = req.browser_accelerators,
+                        .x = req.x,
+                        .y = req.y,
+                        .width = req.width,
+                        .height = req.height,
+                    };
+                    if (cv.user_agent) |ua| {
+                        _ = msg1(void, wv, "setCustomUserAgent:", objc.nsString(ua.ptr, ua.len));
+                    }
+                    const frame = self.childFrame(parent, req.x, req.y, req.width, req.height);
+                    _ = objc.msgSend(*const fn (Id, Sel, NSRect) callconv(.c) void)(wv, objc.sel("setFrame:"), frame);
+                    // NSViewMinYMargin (8)：窗口改高宽时保持贴顶（子视图位置由前端 setBounds 管理）
+                    _ = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) void)(wv, objc.sel("setAutoresizingMask:"), 8);
+                    _ = msg1(void, parent, "addSubview:", wv);
+                    self.children.append(self.alloc, cv) catch return error.OutOfMemory;
+                    if (req.url.len > 0) self.loadUrlIn(wv, req.url) catch {};
+                    log.print("[webviews] child #{d} created on window #{d} ({d}x{d}@{d},{d}) partition={s}", .{
+                        id, window_id, req.width, req.height, req.x, req.y, if (part_name) |p| p else "-",
+                    });
+                    if (part_name) |p| {
+                        const pj = try std.json.Stringify.valueAlloc(alloc, p, .{});
+                        defer alloc.free(pj);
+                        return .{ .json = try std.fmt.allocPrint(alloc, "{{\"id\":{d},\"partition\":{s},\"queued\":false}}", .{ id, pj }) };
+                    }
+                    return .{ .json = try std.fmt.allocPrint(alloc, "{{\"id\":{d}}}", .{id}) };
+                },
+                .remove => |id| {
+                    var idx: ?usize = null;
+                    for (self.children.items, 0..) |c, i| {
+                        if (c.id == id) {
+                            idx = i;
+                            break;
+                        }
+                    }
+                    const i = idx orelse return .{ .ok = false };
+                    const cv = self.children.swapRemove(i);
+                    _ = msg0(void, cv.webview, "removeFromSuperview");
+                    if (cv.partition) |p| self.alloc.free(p);
+                    if (cv.user_agent) |ua| self.alloc.free(ua);
+                    log.print("[webviews] child #{d} removed (window #{d})", .{ id, cv.window_id });
+                    return .{ .ok = true };
+                },
+                .navigate => |req| {
+                    if (req.url.len == 0) return .{ .ok = false };
+                    const cv = self.childById(req.id) orelse return .{ .ok = false };
+                    self.loadUrlIn(cv.webview, req.url) catch return .{ .ok = false };
+                    log.print("[webviews] child #{d} navigate {s}", .{ req.id, req.url });
+                    return .{ .ok = true };
+                },
+                .set_bounds => |req| {
+                    const cv = self.childById(req.id) orelse return .{ .ok = false };
+                    const parent = self.childParentWebview(cv.window_id) orelse return .{ .ok = false };
+                    cv.x = req.x;
+                    cv.y = req.y;
+                    cv.width = req.width;
+                    cv.height = req.height;
+                    const frame = self.childFrame(parent, req.x, req.y, req.width, req.height);
+                    _ = objc.msgSend(*const fn (Id, Sel, NSRect) callconv(.c) void)(cv.webview, objc.sel("setFrame:"), frame);
+                    return .{ .ok = true };
+                },
+                .focus => |id| {
+                    const cv = self.childById(id) orelse return .{ .ok = false };
+                    const win = self.windowForChild(cv.window_id) orelse return .{ .ok = false };
+                    _ = msg1(bool, win, "makeFirstResponder:", cv.webview);
+                    return .{ .ok = true };
+                },
+                .list => {
+                    // 与 Windows/Linux 对齐：[{id, ready, partition, user_agent, browser_accelerators}]
+                    var out: std.ArrayListUnmanaged(u8) = .empty;
+                    errdefer out.deinit(alloc);
+                    try out.append(alloc, '[');
+                    var emitted: usize = 0;
+                    for (self.children.items) |cv| {
+                        if (cv.window_id != window_id) continue;
+                        if (emitted != 0) try out.append(alloc, ',');
+                        emitted += 1;
+                        const pj = if (cv.partition) |p|
+                            try std.json.Stringify.valueAlloc(alloc, p, .{})
+                        else
+                            try alloc.dupe(u8, "null");
+                        defer alloc.free(pj);
+                        const uaj = if (cv.user_agent) |ua|
+                            try std.json.Stringify.valueAlloc(alloc, ua, .{})
+                        else
+                            try alloc.dupe(u8, "null");
+                        defer alloc.free(uaj);
+                        const chunk = try std.fmt.allocPrint(
+                            alloc,
+                            "{{\"id\":{d},\"window_id\":{d},\"ready\":true,\"partition\":{s},\"user_agent\":{s},\"browser_accelerators\":{s}}}",
+                            .{ cv.id, cv.window_id, pj, uaj, boolStr(cv.browser_accelerators) },
+                        );
+                        defer alloc.free(chunk);
+                        try out.appendSlice(alloc, chunk);
+                    }
+                    try out.append(alloc, ']');
+                    return .{ .json = try out.toOwnedSlice(alloc) };
+                },
+                .eval => |req| {
+                    const cv = self.childById(req.id) orelse return .{ .ok = false };
+                    const script_json = try std.json.Stringify.valueAlloc(alloc, req.script, .{});
+                    defer alloc.free(script_json);
+                    const wrapper = try std.fmt.allocPrint(
+                        alloc,
+                        \\(function() {{
+                        \\  var id = {d}, rid = {d};
+                        \\  function post(ok, v) {{
+                        \\    try {{
+                        \\      var payload = ok
+                        \\        ? {{id:id, rid:rid, ok:true, result: JSON.stringify(v === undefined ? null : v)}}
+                        \\        : {{id:id, rid:rid, ok:false, error: String((v && v.message) || v)}};
+                        \\      window.webkit.messageHandlers.zilt.postMessage({{zilt:1, kind:"event", name:"__zilt.macosChildEvalResult", payload:payload}});
+                        \\    }} catch (e) {{}}
+                        \\  }}
+                        \\  Promise.resolve().then(function() {{ return (0, eval)({s}); }}).then(
+                        \\    function(v) {{ post(true, v); }},
+                        \\    function(e) {{ post(false, e); }}
+                        \\  );
+                        \\}})();
+                        ,
+                        .{ cv.id, req.rid, script_json },
+                    );
+                    defer alloc.free(wrapper);
+                    _ = objc.msgSend(*const fn (Id, Sel, Id, ?*const anyopaque) callconv(.c) void)(
+                        cv.webview, objc.sel("evaluateJavaScript:completionHandler:"), objc.nsString(wrapper.ptr, wrapper.len), null,
+                    );
+                    return .{ .json = try std.fmt.allocPrint(alloc, "{{\"pending\":true,\"rid\":{d}}}", .{req.rid}) };
+                },
+                .reparent => |req| {
+                    const target_id: u32 = if (req.window_id == 0) 0 else req.window_id;
+                    const target_parent = self.childParentWebview(target_id) orelse return .{ .ok = false };
+                    const cv = self.childById(req.id) orelse return .{ .ok = false };
+                    if (cv.window_id == target_id) return .{ .ok = true };
+                    _ = msg0(void, cv.webview, "removeFromSuperview");
+                    cv.window_id = target_id;
+                    const frame = self.childFrame(target_parent, cv.x, cv.y, cv.width, cv.height);
+                    _ = objc.msgSend(*const fn (Id, Sel, NSRect) callconv(.c) void)(cv.webview, objc.sel("setFrame:"), frame);
+                    _ = msg1(void, target_parent, "addSubview:", cv.webview);
+                    log.print("[webviews] child #{d} reparented window #{d} -> #{d}", .{ req.id, window_id, target_id });
+                    return .{ .ok = true };
+                },
+                .set_user_agent => |req| {
+                    const cv = self.childById(req.id) orelse return .{ .ok = false };
+                    const new_ua: ?[]u8 = if (req.user_agent.len == 0)
+                        null
+                    else
+                        (self.alloc.dupe(u8, req.user_agent) catch return error.OutOfMemory);
+                    if (req.user_agent.len == 0) {
+                        _ = msg1(void, cv.webview, "setCustomUserAgent:", @as(?Id, null));
+                    } else {
+                        _ = msg1(void, cv.webview, "setCustomUserAgent:", objc.nsString(req.user_agent.ptr, req.user_agent.len));
+                    }
+                    if (cv.user_agent) |old| self.alloc.free(old);
+                    cv.user_agent = new_ua;
+                    return .{ .ok = true };
+                },
+                // WKWebView 无浏览器加速键开关 API → 与 Linux 同：仅记录并如实上报
+                .set_browser_accelerators => |req| {
+                    const cv = self.childById(req.id) orelse return .{ .ok = false };
+                    cv.browser_accelerators = req.enabled;
+                    log.print("[webviews] child #{d} browser accelerators={s} recorded (WKWebView has no equivalent API)", .{ req.id, boolStr(req.enabled) });
+                    return .{ .ok = true };
+                },
+                // WKWebView 无 CDP 通道 → 与 Linux 同返回 NotSupported
+                .cdp => return error.NotSupported,
+            }
+        }
+
         fn systemEntry(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
             switch (req) {
+                // v1.0.1-e：子 WebView（webviews.*）
+                .webviews => |op| return self.runWebviewsOp(window_id, op, alloc),
                 // v1.0.1-d：开机自启（LaunchAgent plist：~/Library/LaunchAgents/<app_id>.plist）
                 .autostart => |op| return self.runAutostartOp(op, alloc),
                 .store => |op| return self.runStoreOp(op, alloc),
@@ -2206,6 +2486,58 @@ fn Backend(comptime config: Config) type {
             log.print("[macos] appearance overlay={} transparent={}", .{ config.titlebar_overlay, config.transparent });
         }
 
+        /// v1.0.1-e：窗口形状 mask。macOS 无 SetWindowRgn 等价 API → 用 CALayer alpha mask
+        /// 裁剪 WKWebView layer（渲染裁剪生效；点击命中区仍为窗口矩形，AppKit 限制）。
+        fn applyWindowMask(self: *Self, win: Id, wv: Id, path: []const u8) ?Id {
+            _ = self;
+            const img = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) ?Id)(
+                msg0(Id, objc.cls("NSImage"), "alloc"),
+                objc.sel("initWithContentsOfFile:"),
+                objc.nsString(path.ptr, path.len),
+            ) orelse {
+                log.print("[mask] image load failed: {s}", .{path});
+                return null;
+            };
+            const cg = objc.msgSend(*const fn (Id, Sel, ?*const anyopaque, ?Id, ?Id) callconv(.c) ?*anyopaque)(
+                img,
+                objc.sel("CGImageForProposedRect:context:hints:"),
+                null,
+                null,
+                null,
+            ) orelse {
+                log.print("[mask] CGImage conversion failed: {s}", .{path});
+                return null;
+            };
+            const layer_cls = objc.objc_getClass("CALayer") orelse {
+                log.print("[mask] CALayer unavailable", .{});
+                return null;
+            };
+            _ = msg1(void, win, "setOpaque:", false);
+            _ = msg1(void, win, "setBackgroundColor:", msg0(Id, objc.cls("NSColor"), "clearColor"));
+            _ = msg1(void, wv, "setWantsLayer:", true);
+            const layer = msg0(?Id, wv, "layer") orelse {
+                log.print("[mask] webview layer unavailable", .{});
+                return null;
+            };
+            const mask_layer = objc.allocInit(layer_cls);
+            _ = msg1(void, mask_layer, "setContents:", cg);
+            msgRect(void, mask_layer, "setFrame:", structMsg(NsRect, layer, "bounds"));
+            _ = msg1(void, layer, "setMask:", mask_layer);
+            log.print("[mask] applied for {s} (render clipping; hit region stays rectangular)", .{path});
+            return mask_layer;
+        }
+
+        /// 窗口尺寸变化后同步 mask layer 的 frame（contentsGravity 默认 stretch）。
+        fn syncMaskFrame(self: *Self, win: Id) void {
+            for (self.wins.items) |it| {
+                if (it.win != win) continue;
+                const ml = it.mask_layer orelse return;
+                const layer = msg0(?Id, it.webview, "layer") orelse return;
+                msgRect(void, ml, "setFrame:", structMsg(NsRect, layer, "bounds"));
+                return;
+            }
+        }
+
         fn createWindow(self: *Self) !void {
             const raw = msg0(Id, objc.cls("ZiltWindow"), "alloc");
             // styleMask: titled(1)|closable(2)|miniaturizable(4)|resizable(8)
@@ -2252,7 +2584,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn createWebView(self: *Self) !void {
-            self.webview = try self.makeWebView(config.width, config.height, false);
+            self.webview = try self.makeWebView(config.width, config.height, .{});
             _ = msg1(void, self.window, "setContentView:", self.webview);
             log.print("[macos] webview created", .{});
             try self.loadUrlIn(self.webview, null);
@@ -2260,13 +2592,146 @@ fn Backend(comptime config: Config) type {
         }
 
         /// 为一个 NSWindow 建 WKWebView：配置 + runtime 注入 + 消息/导航 delegate + scheme handler
-        fn makeWebView(self: *Self, width: u32, height: u32, incognito: bool) !Id {
-            const cfg = objc.allocInit(objc.cls("WKWebViewConfiguration"));
-            // v0.10.7：无痕（cookie/localStorage/缓存不落盘；关闭即消失）
-            if (incognito) {
-                const store = msg0(Id, objc.cls("WKWebsiteDataStore"), "nonPersistentDataStore");
-                _ = msg1(void, cfg, "setWebsiteDataStore:", store);
+        /// v1.0.1-e：窗口/子 webview 的存储隔离选择（无痕 > partition > proxy > 默认共享）。
+        /// 顺序与 Windows/Linux 一致：无痕优先，partition 与 incognito 同给时取无痕。
+        fn configureDataStore(self: *Self, cfg: Id, opts: WebViewOpts) ?Id {
+            var store: ?Id = null;
+            if (opts.incognito) {
+                // v0.10.7：无痕（cookie/localStorage/缓存不落盘；关闭即消失）
+                store = msg0(Id, objc.cls("WKWebsiteDataStore"), "nonPersistentDataStore");
+            } else if (opts.partition) |raw| {
+                if (raw.len > 0) {
+                    const pname = profile.sanitizePartition(self.alloc, raw) catch null;
+                    defer if (pname) |p| self.alloc.free(p);
+                    if (pname) |p| {
+                        store = self.dataStoreForIdentifier(profile.partitionUuid(config.app_id, p), "partition");
+                    }
+                }
+            } else if (opts.proxy) |px| {
+                if (px.len > 0) {
+                    store = self.dataStoreForIdentifier(profile.proxyUuid(px), "proxy");
+                }
             }
+            if (store) |st| _ = msg1(void, cfg, "setWebsiteDataStore:", st);
+            if (opts.proxy) |px| {
+                if (px.len > 0) {
+                    const target = store orelse msg0(Id, objc.cls("WKWebsiteDataStore"), "defaultDataStore");
+                    if (!self.applyStoreProxy(target, px)) {
+                        log.print("[profile] per-window proxy not applied ({s})", .{px});
+                    }
+                }
+            }
+            return store;
+        }
+
+        /// WKWebsiteDataStore dataStoreForIdentifier:（macOS 14+ / iOS 17+）。
+        /// 低系统缺 selector 时返回 null 并记日志（回退默认存储，不伪称隔离）。
+        fn dataStoreForIdentifier(_: *Self, uuid: [16]u8, tag: []const u8) ?Id {
+            const cls = objc.cls("WKWebsiteDataStore");
+            const sel_ident = objc.sel("dataStoreForIdentifier:");
+            if (!classResponds(cls, sel_ident)) {
+                log.print("[profile] dataStoreForIdentifier unavailable (macOS < 14?) tag={s}", .{tag});
+                return null;
+            }
+            const uuid_cls = objc.objc_getClass("NSUUID") orelse return null;
+            const ns_uuid = objc.msgSend(*const fn (Id, Sel, [*]const u8) callconv(.c) Id)(
+                msg0(Id, uuid_cls, "alloc"),
+                objc.sel("initWithUUIDBytes:"),
+                &uuid,
+            );
+            const store = objc.msgSend(*const fn (Id, Sel, Id) callconv(.c) ?Id)(cls, sel_ident, ns_uuid);
+            if (store == null) log.print("[profile] dataStoreForIdentifier nil tag={s}", .{tag});
+            return store;
+        }
+
+        /// v1.0.1-e：每窗代理（`WKWebsiteDataStore.proxyConfigurations`，macOS 14+）。
+        /// 运行时探测 selector/类，缺失时返回 false（不硬发消息，不崩）。
+        fn applyStoreProxy(self: *Self, store: Id, raw: []const u8) bool {
+            _ = self;
+            const p = profile.parseProxy(raw) orelse {
+                log.print("[profile] proxy parse failed: {s}", .{raw});
+                return false;
+            };
+            const set_sel = objc.sel("setProxyConfigurations:");
+            if (objc.class_getInstanceMethod(objc.objc_getClass("WKWebsiteDataStore"), set_sel) == null) {
+                log.print("[profile] proxyConfigurations unavailable (macOS < 14?) proxy={s}", .{raw});
+                return false;
+            }
+            const pcls = objc.objc_getClass("WKProxyConfiguration") orelse {
+                log.print("[profile] WKProxyConfiguration class missing", .{});
+                return false;
+            };
+            const host = objc.nsString(p.host.ptr, p.host.len);
+            const factory_sel = objc.sel("configurationWithType:host:port:");
+            const init_sel = objc.sel("initWithType:host:port:");
+            var cfg: ?Id = null;
+            if (classResponds(pcls, factory_sel)) {
+                cfg = objc.msgSend(*const fn (Id, Sel, c_long, Id, c_long) callconv(.c) ?Id)(
+                    pcls, factory_sel, @intCast(p.wkProxyType()), host, @intCast(p.port),
+                );
+            }
+            if (cfg == null and objc.class_getInstanceMethod(pcls, init_sel) != null) {
+                cfg = objc.msgSend(*const fn (Id, Sel, c_long, Id, c_long) callconv(.c) Id)(
+                    msg0(Id, pcls, "alloc"), init_sel, @intCast(p.wkProxyType()), host, @intCast(p.port),
+                );
+            }
+            const conf = cfg orelse {
+                log.print("[profile] WKProxyConfiguration create failed proxy={s}", .{raw});
+                return false;
+            };
+            const arr = objc.msgSend(*const fn (Class, Sel, Id) callconv(.c) Id)(
+                objc.cls("NSArray"), objc.sel("arrayWithObject:"), conf,
+            );
+            _ = msg1(void, store, "setProxyConfigurations:", arr);
+            log.print("[profile] proxy applied type={s} host={s} port={d}", .{ @tagName(p.kind), p.host, p.port });
+            return true;
+        }
+
+        /// v1.0.1-e：删除持久化数据分区（`removeDataStoreForIdentifier:completionHandler:`，
+        /// macOS 14+）。completion 用全局 no-op block（只等待 WebKit 异步删除，不阻塞）。
+        fn removeDataStore(_: *Self, uuid: [16]u8, tag: []const u8) bool {
+            const cls = objc.cls("WKWebsiteDataStore");
+            const rm_sel = objc.sel("removeDataStoreForIdentifier:completionHandler:");
+            if (!classResponds(cls, rm_sel)) {
+                log.print("[profile] removeDataStoreForIdentifier unavailable tag={s}", .{tag});
+                return false;
+            }
+            const uuid_cls = objc.objc_getClass("NSUUID") orelse return false;
+            const ns_uuid = objc.msgSend(*const fn (Id, Sel, [*]const u8) callconv(.c) Id)(
+                msg0(Id, uuid_cls, "alloc"),
+                objc.sel("initWithUUIDBytes:"),
+                &uuid,
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, ?*const anyopaque) callconv(.c) void)(
+                cls, rm_sel, ns_uuid, noopBlock(),
+            );
+            return true;
+        }
+
+        /// v1.0.1-e：清默认数据存储的全部 Web 数据（`removeDataOfTypes:modifiedSince:
+        /// completionHandler:`；allWebsiteDataTypes + 时间戳 0 = 全量）。
+        fn clearDefaultWebsiteData(_: *Self) bool {
+            const cls = objc.cls("WKWebsiteDataStore");
+            const rm_sel = objc.sel("removeDataOfTypes:modifiedSince:completionHandler:");
+            if (objc.class_getInstanceMethod(cls, rm_sel) == null) {
+                log.print("[profile] removeDataOfTypes unavailable", .{});
+                return false;
+            }
+            const store = msg0(Id, cls, "defaultDataStore");
+            const types = msg0(Id, cls, "allWebsiteDataTypes");
+            const epoch = objc.msgSend(*const fn (Class, Sel, f64) callconv(.c) Id)(
+                objc.cls("NSDate"), objc.sel("dateWithTimeIntervalSince1970:"), 0.0,
+            );
+            _ = objc.msgSend(*const fn (Id, Sel, Id, Id, ?*const anyopaque) callconv(.c) void)(
+                store, rm_sel, types, epoch, noopBlock(),
+            );
+            log.print("[profile] default website data cleared", .{});
+            return true;
+        }
+
+        fn makeWebView(self: *Self, width: u32, height: u32, opts: WebViewOpts) !Id {
+            const cfg = objc.allocInit(objc.cls("WKWebViewConfiguration"));
+            _ = self.configureDataStore(cfg, opts);
             const ucc = objc.allocInit(objc.cls("WKUserContentController"));
             _ = objc.msgSend(*const fn (Id, Sel, Id, Id) callconv(.c) void)(
                 ucc,
@@ -2616,6 +3081,11 @@ fn Backend(comptime config: Config) type {
                         self.finishEval(ev.payload_json);
                         return;
                     }
+                    // v1.0.1-e：子 webview eval 结果 → webviewEval 事件
+                    if (std.mem.eql(u8, ev.name, "__zilt.macosChildEvalResult")) {
+                        self.finishChildEval(ev.payload_json);
+                        return;
+                    }
                     if (std.mem.eql(u8, ev.name, "__zilt.macosProbe")) {
                         self.ipc_seen = true;
                         // 真实往返断言：greet 的返回必须回到页面（Zig→JS deliver → Promise）
@@ -2707,6 +3177,45 @@ fn Backend(comptime config: Config) type {
             };
             defer self.alloc.free(copy);
             pe.value.completion.callback(pe.value.completion.context, copy);
+        }
+
+        /// v1.0.1-e：子 webview eval 结果（`{id,rid,ok,result|error}`）→ `webviewEval`
+        /// 事件（payload `{rid,id,ok,value|error}`，与 Windows/Linux 同形；result 为 JSON 文本）。
+        fn finishChildEval(self: *Self, payload_json: []const u8) void {
+            var parsed = std.json.parseFromSlice(std.json.Value, self.alloc, payload_json, .{}) catch return;
+            defer parsed.deinit();
+            const obj = switch (parsed.value) {
+                .object => |o| o,
+                else => return,
+            };
+            const id_val = obj.get("id") orelse return;
+            const rid_val = obj.get("rid") orelse return;
+            if (id_val != .integer or rid_val != .integer) return;
+            const ok = if (obj.get("ok")) |v| (v == .bool and v.bool) else false;
+            var wid: u32 = 0;
+            if (self.childById(id_val.integer)) |c| wid = c.window_id;
+            const body: []u8 = blk: {
+                if (ok) {
+                    const rv = obj.get("result");
+                    const text: []const u8 = if (rv) |r| (if (r == .string) r.string else "null") else "null";
+                    break :blk std.fmt.allocPrint(
+                        self.alloc,
+                        "{{\"rid\":{d},\"id\":{d},\"ok\":true,\"value\":{s}}}",
+                        .{ rid_val.integer, id_val.integer, text },
+                    ) catch return;
+                }
+                const ev = obj.get("error");
+                const err_text: []const u8 = if (ev) |e| (if (e == .string) e.string else "eval failed") else "eval failed";
+                const ej = std.json.Stringify.valueAlloc(self.alloc, err_text, .{}) catch return;
+                defer self.alloc.free(ej);
+                break :blk std.fmt.allocPrint(
+                    self.alloc,
+                    "{{\"rid\":{d},\"id\":{d},\"ok\":false,\"error\":{s}}}",
+                    .{ rid_val.integer, id_val.integer, ej },
+                ) catch return;
+            };
+            defer self.alloc.free(body);
+            self.emitWindowEvent(wid, "webviewEval", body);
         }
 
         /// 窗口销毁：把该窗口尚未回包的 eval 以明确错误结束，避免 completion 泄漏。
@@ -2834,6 +3343,21 @@ fn Backend(comptime config: Config) type {
                 .cdp => |c| {
                     if (!std.mem.eql(u8, c.method, "Page.captureScreenshot")) return error.NotSupported;
                     self.capturePng(window_id, c.rid);
+                    return alloc.dupe(u8, "{}");
+                },
+                // v1.0.1-e：清 Web 数据——partition 非空删除该分区；否则清默认存储全类型数据
+                .clear_storage => |cs| {
+                    if (cs.partition) |raw| {
+                        if (raw.len > 0) {
+                            if (!profile.validPartitionName(raw)) return error.InvalidPartitionName;
+                            const pname = profile.sanitizePartition(alloc, raw) catch return error.OutOfMemory;
+                            defer alloc.free(pname);
+                            if (!self.removeDataStore(profile.partitionUuid(config.app_id, pname), pname)) return error.DataStoreUnavailable;
+                            log.print("[profile] partition '{s}' data store removed", .{pname});
+                            return alloc.dupe(u8, "{}");
+                        }
+                    }
+                    if (!self.clearDefaultWebsiteData()) return error.DataStoreUnavailable;
                     return alloc.dupe(u8, "{}");
                 },
                 else => return error.WebViewNotAvailable,
@@ -3416,7 +3940,6 @@ fn Backend(comptime config: Config) type {
 
         /// 单个窗口的状态 JSON（字段名与 Windows/Linux 对齐；macOS 无对等项的显式标记）
         fn windowJson(self: *Self, id: u32, win: Id, alloc: std.mem.Allocator) ?[]u8 {
-            _ = self;
             const f = frameOf(win);
             const cs = contentSize(win);
             const mn = objc.msgSend(*const fn (Id, Sel) callconv(.c) Size)(win, objc.sel("contentMinSize"));
@@ -3425,7 +3948,7 @@ fn Backend(comptime config: Config) type {
             const x: i32 = toI32(f.origin.x);
             const y: i32 = toI32(screenHeight() - (f.origin.y + f.size.h));
             return std.fmt.allocPrint(alloc,
-                \\{{"id":{d},"x":{d},"y":{d},"width":{d},"height":{d},"visible":{s},"focused":{s},"zoomed":{s},"iconic":{s},"fullscreen":{s},"always_on_top":{s},"resizable":{s},"decorated":{s},"min_width":{d},"min_height":{d},"max_width":{d},"max_height":{d}}}
+                \\{{"id":{d},"x":{d},"y":{d},"width":{d},"height":{d},"visible":{s},"focused":{s},"zoomed":{s},"iconic":{s},"fullscreen":{s},"always_on_top":{s},"resizable":{s},"decorated":{s},"min_width":{d},"min_height":{d},"max_width":{d},"max_height":{d},"child_webviews":{d}}}
             , .{
                 id,
                 x,
@@ -3444,6 +3967,7 @@ fn Backend(comptime config: Config) type {
                 dimToU32(mn.h),
                 dimToU32(mx.w),
                 dimToU32(mx.h),
+                self.childCount(id),
             }) catch null;
         }
 
@@ -3492,6 +4016,175 @@ fn Backend(comptime config: Config) type {
                 id orelse 0,
                 self.wins.items.len,
             });
+            return ok;
+        }
+
+        fn resultOk(r: system_api.Result) bool {
+            return switch (r) {
+                .ok => |b| b,
+                else => false,
+            };
+        }
+
+        /// v1.0.1-e 冒烟：子 webview 全链路（create/list/setBounds/focus/setUserAgent/remove）
+        fn probeChildWebview(self: *Self) bool {
+            const before = self.children.items.len;
+            const created = self.runWebviewsOp(0, .{ .create = .{
+                .x = 10,
+                .y = 20,
+                .width = 160,
+                .height = 90,
+                .partition = "probe-child",
+                .user_agent = "ZiltProbe/1.0",
+            } }, self.alloc) catch return false;
+            const created_json: []const u8 = switch (created) {
+                .json => |j| j,
+                else => return false,
+            };
+            defer switch (created) {
+                .json => |j| self.alloc.free(j),
+                else => {},
+            };
+            var parsed = std.json.parseFromSlice(std.json.Value, self.alloc, created_json, .{}) catch return false;
+            defer parsed.deinit();
+            const obj = switch (parsed.value) {
+                .object => |o| o,
+                else => return false,
+            };
+            const id_val = obj.get("id") orelse return false;
+            if (id_val != .integer) return false;
+            const cid = id_val.integer;
+            var ok = self.children.items.len == before + 1;
+            ok = ok and std.mem.indexOf(u8, created_json, "\"partition\":\"probe-child\"") != null;
+
+            // setBounds（左上坐标 → AppKit 底左换算）
+            const sb = self.runWebviewsOp(0, .{ .set_bounds = .{ .id = cid, .x = 30, .y = 40, .width = 200, .height = 100 } }, self.alloc) catch null;
+            if (sb) |r| ok = ok and resultOk(r) else ok = false;
+            if (self.childById(cid)) |cv| {
+                const fr = frameOf(cv.webview);
+                const parent_h = boundsOf(self.webview).size.h;
+                const expect_y = parent_h - 40.0 - 100.0;
+                ok = ok and @abs(fr.origin.y - expect_y) < 1.0 and toI32(fr.size.w) == 200 and toI32(fr.size.h) == 100;
+            } else ok = false;
+
+            const fo = self.runWebviewsOp(0, .{ .focus = cid }, self.alloc) catch null;
+            if (fo) |r| ok = ok and resultOk(r) else ok = false;
+
+            var list_ok = false;
+            const lst = self.runWebviewsOp(0, .list, self.alloc) catch null;
+            if (lst) |r| switch (r) {
+                .json => |j| {
+                    defer self.alloc.free(j);
+                    list_ok = std.mem.indexOf(u8, j, "ZiltProbe/1.0") != null and
+                        std.mem.indexOf(u8, j, "probe-child") != null;
+                },
+                else => {},
+            };
+            ok = ok and list_ok;
+
+            if (self.windowJson(0, self.window, self.alloc)) |wj| {
+                defer self.alloc.free(wj);
+                ok = ok and std.mem.indexOf(u8, wj, "\"child_webviews\":1") != null;
+            } else ok = false;
+
+            const ua = self.runWebviewsOp(0, .{ .set_user_agent = .{ .id = cid, .user_agent = "ZiltProbe/2.0" } }, self.alloc) catch null;
+            if (ua) |r| ok = ok and resultOk(r) else ok = false;
+
+            const rm = self.runWebviewsOp(0, .{ .remove = cid }, self.alloc) catch null;
+            if (rm) |r| ok = ok and resultOk(r) else ok = false;
+            ok = ok and self.children.items.len == before;
+            return ok;
+        }
+
+        /// v1.0.1-e 冒烟：窗口形状 mask（1x1 PNG → NSImage/CGImage → CALayer mask）
+        fn probeWindowMask(self: *Self) bool {
+            const tmp = std.c.getenv("TMPDIR") orelse "/tmp";
+            const path = std.fmt.allocPrint(self.alloc, "{s}zilt-probe-mask.png", .{std.mem.span(tmp)}) catch return false;
+            defer self.alloc.free(path);
+            const png_bytes = [_]u8{
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+                0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+                0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+                0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+                0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+            };
+            const data = objc.nsData(&png_bytes, png_bytes.len);
+            _ = objc.msgSend(*const fn (Id, Sel, Id, bool) callconv(.c) bool)(
+                data, objc.sel("writeToFile:atomically:"), objc.nsString(path.ptr, path.len), true,
+            );
+            const before = self.wins.items.len;
+            const id = spawnWindowEntry(@ptrCast(self), .{
+                .title = "Zilt Mask Probe",
+                .width = 200,
+                .height = 120,
+                .mask = path,
+            }) catch null;
+            if (id == null or self.wins.items.len != before + 1) return false;
+            for (self.wins.items) |it| {
+                if (it.id != id.?) continue;
+                const layer = msg0(?Id, it.webview, "layer") orelse return false;
+                const mask = msg0(?Id, layer, "mask");
+                const not_opaque = !msg0(bool, it.win, "isOpaque");
+                log.print("[macos] window mask probe id={d} mask_layer={s} window_not_opaque={s}", .{
+                    it.id, boolStr(it.mask_layer != null and mask != null), boolStr(not_opaque),
+                });
+                return it.mask_layer != null and mask != null and not_opaque;
+            }
+            return false;
+        }
+
+        /// v1.0.1-e 冒烟：托盘挂窗 / 数据分区与代理存储 / profile 清除 / 子 webview / mask
+        fn runProfileProbe(self: *Self) bool {
+            var ok = true;
+
+            // 1) 托盘挂窗：主窗口 label="main" 切换可见性并恢复
+            const vis_before = msg0(bool, self.window, "isVisible");
+            const t1 = self.toggleWindowByLabel(self.main_label);
+            const vis_after = msg0(bool, self.window, "isVisible");
+            const t2 = self.toggleWindowByLabel(self.main_label);
+            const vis_restored = msg0(bool, self.window, "isVisible");
+            const tray_attach_ok = t1 != null and t2 != null and vis_after != vis_before and vis_restored == vis_before;
+            log.print("[macos] tray attach ok={s} before={s} after={s} restored={s}", .{
+                boolStr(tray_attach_ok), boolStr(vis_before), boolStr(vis_after), boolStr(vis_restored),
+            });
+            ok = ok and tray_attach_ok;
+
+            // 2) 数据存储隔离：partition / proxy 各自拿到独立的 WKWebsiteDataStore
+            const p_store = self.dataStoreForIdentifier(profile.partitionUuid(config.app_id, "probe"), "probe");
+            const x_store = self.dataStoreForIdentifier(profile.proxyUuid("127.0.0.1:7890"), "probe-proxy");
+            const default_store = msg0(Id, objc.cls("WKWebsiteDataStore"), "defaultDataStore");
+            const ds_ok = p_store != null and x_store != null and
+                @intFromPtr(p_store.?) != @intFromPtr(x_store.?) and
+                @intFromPtr(p_store.?) != @intFromPtr(default_store);
+            log.print("[macos] data partition ok={s} partitionStore={s} proxyStore={s}", .{
+                boolStr(ds_ok), boolStr(p_store != null), boolStr(x_store != null),
+            });
+            ok = ok and ds_ok;
+
+            // 3) 每窗代理（WKWebsiteDataStore.proxyConfigurations）
+            const px_ok = if (x_store) |xs| self.applyStoreProxy(xs, "http://127.0.0.1:7890") else false;
+            log.print("[macos] per-window proxy ok={s}", .{boolStr(px_ok)});
+            ok = ok and px_ok;
+
+            // 4) profile 删除（clearStorage partition）——调用不崩且返回 {}
+            var clear_ok = false;
+            if (self.webviewRequest(0, self.alloc, .{ .clear_storage = .{ .partition = "probe" } })) |r| {
+                self.alloc.free(r);
+                clear_ok = true;
+            } else |_| {}
+            log.print("[macos] profile clear ok={s}", .{boolStr(clear_ok)});
+            ok = ok and clear_ok;
+
+            // 5) 子 webview（create/list/setBounds/focus/setUserAgent/remove）
+            const child_ok = self.probeChildWebview();
+            log.print("[macos] child webview ok={s}", .{boolStr(child_ok)});
+            ok = ok and child_ok;
+
+            // 6) 窗口形状 mask（CALayer alpha mask）
+            const mask_ok = self.probeWindowMask();
+            log.print("[macos] window mask ok={s}", .{boolStr(mask_ok)});
+            ok = ok and mask_ok;
+
             return ok;
         }
 
@@ -3648,7 +4341,11 @@ fn Backend(comptime config: Config) type {
 
             var tray_action_ok = false;
             if (self.status_item) |si| {
-                if (msg0(?Id, si, "menu")) |tm| {
+                if (self.trayAttachEnabled()) {
+                    // v1.0.1-e：attach 模式不挂 statusItem.menu → 查 button action + 自持菜单
+                    const btn = msg0(?Id, si, "button");
+                    if (btn) |b| tray_action_ok = msg0(?*anyopaque, b, "action") != null;
+                } else if (msg0(?Id, si, "menu")) |tm| {
                     const cnt: c_ulong = msg0(c_ulong, tm, "numberOfItems");
                     if (cnt >= 1) {
                         const it0 = objc.msgSend(*const fn (Id, Sel, c_ulong) callconv(.c) Id)(tm, objc.sel("itemAtIndex:"), 0);
@@ -3759,7 +4456,7 @@ fn Backend(comptime config: Config) type {
                 boolStr(events_ok), self.ev_moved, self.ev_resized, self.ev_focus, self.ev_blur,
             });
 
-            const good = ok and size_ok and json_ok and appearance_ok and win_cmds_ok and events_ok and theme_ok and dock_ok and vibrancy_ok and state_ok and drag_ok and clip_ok and dialog_ok and menu_ok and tray_ok and tray_action_ok and notify_ok and deeplink_ok and single_ok and hotkey_ok and wv_zoom_ok and dv_ok and print_ok and pdf_ok and dl_ok and perm_ok and drop_ok and self.runSpawnProbe();
+            const good = ok and size_ok and json_ok and appearance_ok and win_cmds_ok and events_ok and theme_ok and dock_ok and vibrancy_ok and state_ok and drag_ok and clip_ok and dialog_ok and menu_ok and tray_ok and tray_action_ok and notify_ok and deeplink_ok and single_ok and hotkey_ok and wv_zoom_ok and dv_ok and print_ok and pdf_ok and dl_ok and perm_ok and drop_ok and self.runSpawnProbe() and self.runProfileProbe();
             log.print("[macos] window ops ok={s} content={d}x{d} json={s}", .{
                 boolStr(good),
                 dimToU32(cs.w),
@@ -3803,6 +4500,15 @@ fn Backend(comptime config: Config) type {
                 if (it.win == win) return it.id;
             }
             return 0;
+        }
+
+        /// v1.0.1-e：区分主 webview 与子 webview（消息路由用；子 webview 归属其所在窗口）。
+        fn windowIdForWebview(self: *Self, wv: ?Id) u32 {
+            const w = wv orelse return 0;
+            for (self.children.items) |c| {
+                if (c.webview == w) return c.window_id;
+            }
+            return self.windowIdOf(wv);
         }
 
         fn emitWindowEvent(self: *Self, window_id: u32, name: []const u8, payload: []const u8) void {
@@ -3916,7 +4622,11 @@ fn Backend(comptime config: Config) type {
                 return null;
             }
             const win = self.newNSWindow(opts.title, opts.width, opts.height, opts.resizable) catch return null;
-            const wv = self.makeWebView(opts.width, opts.height, opts.incognito) catch return null;
+            const wv = self.makeWebView(opts.width, opts.height, .{
+                .incognito = opts.incognito,
+                .partition = opts.partition,
+                .proxy = opts.proxy,
+            }) catch return null;
             _ = msg1(void, wv, "setAccessibilityLabel:", objc.nsString(opts.title.ptr, opts.title.len));
             _ = msg1(void, win, "setContentView:", wv);
             self.loadUrlIn(wv, opts.url) catch {};
@@ -3926,6 +4636,12 @@ fn Backend(comptime config: Config) type {
                 (self.alloc.dupe(Config.Hotkey, kb) catch &.{})
             else
                 &.{};
+            const label: []const u8 = if (opts.label) |l|
+                (self.alloc.dupe(u8, l) catch &.{})
+            else
+                (std.fmt.allocPrint(self.alloc, "window-{d}", .{id}) catch &.{});
+            // v1.0.1-e：窗口形状 mask（CALayer alpha mask；渲染裁剪，命中区仍为矩形）
+            const mask_layer = if (opts.mask) |mp| self.applyWindowMask(win, wv, mp) else null;
             self.wins.append(self.alloc, .{
                 .id = id,
                 .win = win,
@@ -3933,9 +4649,11 @@ fn Backend(comptime config: Config) type {
                 .hide_on_focus_lost = opts.hide_on_focus_lost,
                 .prevent_overflow = opts.prevent_overflow,
                 .key_bindings = kb_copy,
+                .label = label,
+                .mask_layer = mask_layer,
             }) catch return null;
             if (!opts.visible) _ = msg1(void, win, "orderOut:", @as(?Id, null));
-            log.print("[macos] window created id={d} {d}x{d}", .{ id, opts.width, opts.height });
+            log.print("[macos] window created id={d} {d}x{d} label={s}", .{ id, opts.width, opts.height, label });
             return id;
         }
 
@@ -4039,6 +4757,7 @@ fn Backend(comptime config: Config) type {
                 .{ .name = "windowDidBecomeKey:", .imp = imp(&onWindowDidBecomeKey), .types = "v@:@" },
                 .{ .name = "windowDidResignKey:", .imp = imp(&onWindowDidResignKey), .types = "v@:@" },
                 .{ .name = "trayMenuAction:", .imp = imp(&onTrayMenuAction), .types = "v@:@" },
+                .{ .name = "trayAttachAction:", .imp = imp(&onTrayAttachAction), .types = "v@:@" },
                 .{ .name = "appMenuAction:", .imp = imp(&onAppMenuAction), .types = "v@:@" },
             });
             _ = objc.defineClass("ZiltNavigationDelegate", "WKNavigationDelegate", &.{
@@ -4107,6 +4826,8 @@ fn Backend(comptime config: Config) type {
             // 窗口 delegate 的 did*: 传的是 NSNotification，不是 NSWindow
             const window = msg0(?Id, note, "object") orelse return;
             inst.ev_resized += 1;
+            // v1.0.1-e：尺寸变化时同步窗口形状 mask 的 layer frame
+            inst.syncMaskFrame(window);
             // v1.0.1-d：prevent_overflow——尺寸/位置超工作区时夹回
             if (inst.enforcePreventOverflow(window)) return;
             const f = frameOf(window);
@@ -4199,7 +4920,7 @@ fn Backend(comptime config: Config) type {
             const body = msg0(Id, message, "body");
             const json = objc.jsonFromId(inst.alloc, body) orelse return;
             defer inst.alloc.free(json);
-            inst.handleRaw(inst.windowIdOf(msg0(?Id, message, "webView")), json);
+            inst.handleRaw(inst.windowIdForWebview(msg0(?Id, message, "webView")), json);
         }
 
         // ------------------------------------------------------------------
@@ -4551,6 +5272,18 @@ fn Backend(comptime config: Config) type {
                 _ = msg1(void, btn, "setToolTip:", objc.nsString(t.tooltip.ptr, t.tooltip.len));
             }
             self.status_item = item;
+            // v1.0.1-e：托盘挂窗（config.tray.attach_window）——左键 toggle 附着窗口、
+            // 右键弹菜单；未配置 attach_window 时保留 NSStatusItem 默认菜单行为。
+            if (config.tray) |tc| {
+                if (tc.attach_window != null) {
+                    if (msg0(?Id, item, "button")) |btn| {
+                        _ = msg1(void, btn, "setTarget:", self.menuTarget());
+                        _ = objc.msgSend(*const fn (Id, Sel, Sel) callconv(.c) void)(btn, objc.sel("setAction:"), objc.sel("trayAttachAction:"));
+                        // NSEventMaskLeftMouseUp (1<<2) | NSEventMaskRightMouseUp (1<<4)
+                        _ = msg1(void, btn, "sendActionOn:", @as(c_ulong, @intCast((1 << 2) | (1 << 4))));
+                    }
+                }
+            }
             self.rebuildTrayMenu();
             log.print("[macos] tray created", .{});
         }
@@ -4572,14 +5305,59 @@ fn Backend(comptime config: Config) type {
             defer if (entries_owned) self.freePluginMenuEntries(entries);
 
             if (items == null and !hasPluginTrayEntries(entries)) {
-                _ = msg1(void, item, "setMenu:", @as(?Id, null));
+                if (self.trayAttachEnabled()) {
+                    self.tray_menu = null;
+                } else {
+                    _ = msg1(void, item, "setMenu:", @as(?Id, null));
+                }
                 return;
             }
             const menu = objc.allocInit(objc.cls("NSMenu"));
             if (items) |list| self.appendConfigMenu(menu, list, .tray_menu);
             self.appendPluginMenu(menu, entries, .tray, .tray_menu);
-            _ = msg1(void, item, "setMenu:", menu);
+            if (self.trayAttachEnabled()) {
+                // 左键 toggle / 右键手动弹菜单（同一 NSMenu 复用，插件重建后刷新引用）
+                self.tray_menu = menu;
+            } else {
+                _ = msg1(void, item, "setMenu:", menu);
+                self.tray_menu = null;
+            }
             log.print("[macos] tray menu rebuilt ({d} plugin entries)", .{entries.len});
+        }
+
+        /// v1.0.1-e：config.tray.attach_window 是否启用（左键 toggle 附着窗口）。
+        fn trayAttachEnabled(_: *Self) bool {
+            return if (config.tray) |t| t.attach_window != null else false;
+        }
+
+        /// v1.0.1-e：托盘挂窗切换（由 label 找窗口，显示↔隐藏）。返回切换后的可见性；
+        /// 找不到窗口返回 null（不崩）。冒烟用主窗口 label "main" 直接验证。
+        fn toggleWindowByLabel(self: *Self, label: []const u8) ?bool {
+            var win: ?Id = null;
+            if (std.mem.eql(u8, label, self.main_label)) {
+                if (self.window_ready) win = self.window;
+            } else {
+                for (self.wins.items) |it| {
+                    if (std.mem.eql(u8, it.label, label)) {
+                        win = it.win;
+                        break;
+                    }
+                }
+            }
+            const w = win orelse {
+                log.print("[macos] tray attach: no window with label '{s}'", .{label});
+                return null;
+            };
+            const visible = msg0(bool, w, "isVisible");
+            if (visible) {
+                _ = msg1(void, w, "orderOut:", @as(?Id, null));
+            } else {
+                _ = msg1(void, w, "makeKeyAndOrderFront:", @as(?Id, null));
+                _ = msg1(void, self.app, "activateIgnoringOtherApps:", true);
+            }
+            const now = !visible;
+            log.print("[macos] tray attach toggle label={s} visible={s}", .{ label, boolStr(now) });
+            return now;
         }
 
         fn notifyImpl(self: *Self, title: []const u8, body: []const u8) void {
@@ -4724,6 +5502,27 @@ fn Backend(comptime config: Config) type {
 
         fn onTrayMenuAction(_: Id, _: Sel, sender: Id) callconv(.c) void {
             inst.handleMenuAction(sender);
+        }
+
+        /// v1.0.1-e：statusItem.button 点击——左键 toggle attach_window 附着窗口，
+        /// 右键弹出托盘菜单（同一 NSMenu 由 tray_menu 持有）。
+        fn onTrayAttachAction(_: Id, _: Sel, _: Id) callconv(.c) void {
+            const ev = msg0(?Id, inst.app, "currentEvent");
+            var right = false;
+            if (ev) |e| {
+                const t: c_ulong = msg0(c_ulong, e, "type");
+                right = (t == 3 or t == 4); // NSEventTypeRightMouseDown/Up
+            }
+            if (right) {
+                if (inst.status_item) |si| {
+                    if (inst.tray_menu) |menu| {
+                        _ = msg1(void, si, "popUpStatusItemMenu:", menu);
+                    }
+                }
+                return;
+            }
+            const label = if (config.tray) |t| (t.attach_window orelse return) else return;
+            _ = inst.toggleWindowByLabel(label);
         }
 
         fn handleMenuAction(self: *Self, sender: Id) void {
@@ -5394,6 +6193,37 @@ fn imp(comptime f: anytype) *const anyopaque {
 /// 0.17 的 std.atomic.Mutex 只有 tryLock（无阻塞 lock）——队列极短，自旋足够。
 fn lockSpin(m: *std.atomic.Mutex) void {
     while (!m.tryLock()) std.atomic.spinLoopHint();
+}
+
+/// 类对象是否响应指定 selector（类方法）。
+fn classResponds(cls: Class, sel: Sel) bool {
+    return objc.msgSend(*const fn (Class, Sel, Sel) callconv(.c) bool)(cls, objc.sel("respondsToSelector:"), sel);
+}
+
+/// v1.0.1-e：全局 no-op block（手搓 Block ABI 的最小安全形态）。
+/// 仅用于 `WKWebsiteDataStore` 的删除/清理异步 completion——系统对全局 block 的
+/// `Block_copy` 原样返回（不访问 descriptor），回调时调用 invoke 空函数后丢弃。
+/// 这是本仓库唯一自建 block 的位置；不用于任何需要读出结果/持有上下文的场景。
+const BlockLiteral = extern struct {
+    isa: ?*anyopaque,
+    flags: c_int,
+    reserved: c_int,
+    invoke: ?*const anyopaque,
+    descriptor: ?*const anyopaque,
+};
+extern "c" var _NSConcreteGlobalBlock: anyopaque;
+fn noopBlockInvoke(_: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {}
+fn noopBlock() *const BlockLiteral {
+    const S = struct {
+        var block: BlockLiteral = .{
+            .isa = @ptrCast(&_NSConcreteGlobalBlock),
+            .flags = 1 << 28, // BLOCK_IS_GLOBAL
+            .reserved = 0,
+            .invoke = @ptrCast(&noopBlockInvoke),
+            .descriptor = null,
+        };
+    };
+    return &S.block;
 }
 
 fn isMainThread() bool {

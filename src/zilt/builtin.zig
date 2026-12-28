@@ -498,6 +498,8 @@ fn windowCmd(ctx: ipc.Context, a: Args) ![]u8 {
             .state_key = a.state_key,
             .close_requested_event = a.close_requested_event,
             .proxy = a.proxy,
+            // v1.0.1-e：窗口级数据分区（macOS/iOS WKWebsiteDataStore）
+            .partition = a.partition,
             .user_agent = a.user_agent,
             // v0.3.0：桌面体验包（透明 / 背景色 / 覆盖式标题栏）
             .transparent = a.transparent orelse false,
@@ -656,7 +658,7 @@ pub fn requestFromArgs(a: Args) !webview.Request {
     if (eql(u8, a.action, "print")) return .{ .print = if (a.kind != null and eql(u8, a.kind.?, "system")) .system else .browser };
     if (eql(u8, a.action, "cancelDownload")) return .{ .cancel_download = a.download_id orelse return error.MissingDownloadId };
     if (eql(u8, a.action, "zoom")) return .{ .zoom = a.zoom orelse return error.MissingZoom };
-    if (eql(u8, a.action, "clearStorage")) return .{ .clear_storage = .{} };
+    if (eql(u8, a.action, "clearStorage")) return .{ .clear_storage = .{ .partition = a.partition } };
     if (eql(u8, a.action, "cookies.get")) return .{ .cookies = .{ .get = .{ .url = a.url } } };
     if (eql(u8, a.action, "cookies.clear")) return .{ .cookies = .{ .clear = .{ .origin = a.url } } };
     // v0.1.23：任意 CDP 调用（异步，结果走 webviewCdp 事件）
@@ -1781,6 +1783,17 @@ test "v0.3.14: webview request 映射（devtools 枚举 + loadHTML）" {
     const lh = try requestFromArgs(.{ .action = "loadHTML", .html = "<h1>hi</h1>" });
     try testing.expectEqualStrings("<h1>hi</h1>", lh.load_html);
     try testing.expectError(error.MissingHtml, requestFromArgs(.{ .action = "loadHTML" }));
+}
+
+test "v1.0.1-e: clearStorage partition 透传 + WindowOptions.partition 默认值" {
+    const testing = std.testing;
+    const cs = try requestFromArgs(.{ .action = "clearStorage", .partition = "login" });
+    try testing.expect(cs.clear_storage.partition != null);
+    try testing.expectEqualStrings("login", cs.clear_storage.partition.?);
+    const cs_dflt = try requestFromArgs(.{ .action = "clearStorage" });
+    try testing.expect(cs_dflt.clear_storage.partition == null);
+    const wo = ipc.WindowOptions{};
+    try testing.expect(wo.partition == null);
 }
 
 test "v0.3.15: webview request 映射（printToPdf/settingsProbe）" {

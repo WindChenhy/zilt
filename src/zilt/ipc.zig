@@ -156,6 +156,11 @@ pub const WindowOptions = struct {
     /// WebView2 的代理是 **Environment 级**选项，因此指定后该窗口会使用独立环境 +
     /// 独立 profile 目录（cookie/缓存不与其他窗口共享）。
     proxy: ?[]const u8 = null,
+    /// v1.0.1-e：本窗口 WebView 数据分区名（`window.create({partition})`）。
+    /// macOS / iOS：`WKWebsiteDataStore dataStoreForIdentifier:` 独立持久化存储
+    /// （与无痕互斥，无痕优先）；`clearStorage({partition})` 删除该分区数据。
+    /// Windows / Linux：窗口级分区 v1.0.1 未实装（子 webview `partition` 已支持）。
+    partition: ?[]const u8 = null,
     /// v0.1.23：覆盖式标题栏（无原生标题栏，WebView 铺满窗口；前端用
     /// `data-zilt-drag-region` 拖动，窗口按钮用 window.minimize/maximize/close）。
     /// 四边仍可缩放（8px 命中区）。

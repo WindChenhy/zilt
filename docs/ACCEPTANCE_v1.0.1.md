@@ -28,7 +28,7 @@
   - `Publish GitHub Release` 后用 `gh release view/edit` 把签名/公证状态段追加到 Release 说明；
   - Windows `test` 与 Linux GTK4 步骤新增 `Release signing state tests (v1.0.1)`。
 - [x] 文档：新增 [`RELEASE_PIPELINE.md`](RELEASE_PIPELINE.md)（流程、secrets 表、严格门禁、本地验证命令），同步 `ROADMAP.md` 与 `ZILT.md` 文档索引。
-- [ ] 远端 CI 取证（推送后回填 run ID）：预期 Windows / Linux GTK4 的 `Release signing state tests (v1.0.1)` 与全部既有 job 绿；tag 发布作业（`macos-release` 构建 + `release` 聚合/签名状态/Release 说明）在 1.0.1 发布时执行并回填。
+- [x] 远端 CI 取证：提交 `37f6fa0` 的 CI run `52277251938` **success**（Windows / Linux GTK4 含 `Release signing state tests (v1.0.1)` 通过）、macOS run `52277251875` **success**（arm64 队列超时经 infra rerun 后通过）。tag 发布作业（`macos-release` 构建 + `release` 聚合/签名状态/Release 说明）在 1.0.1 发布时执行并回填。
 
 ## 1.0.1-c 桌面文件关联（macOS / Linux）
 
@@ -51,11 +51,22 @@
 - [x] `src/zilt/platform/macos/fs_watch.zig`：`Entry`/`ScanEntry` 记录 inode；同一次重扫内消失+新增同 inode 同类型配对为 `renamed_old` + `renamed_new`（其余仍 `removed`/`added`）；递归新目录补挂 watch；纯 `testDiff` 同步支持并新增 rename 配对用例（含类型不同不配对的反例）。
 - [x] 能力清单/文档同步：`macos_target_capabilities` 新增 `autostart` / `window_key_bindings` / `resize_dragging` / `prevent_overflow` / `hide_on_focus_lost`（41→46），`must_have`/`must_not_have` 漂移测试、ZILT §2 表与计数、README 平台表/能力矩阵、`API_FREEZE.md` 计数同步。
 - [x] 本地验证：`zig test src/zilt/keybinding.zig` 2/2、`zig test src/zilt/window_geometry.zig` 2/2、`zig build test` **664/667**（2 skip，仅既有 AppContainer 失败）、`zig build check-docs` / `check-governance` 通过、`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 与 11 个 macOS 测试二进制编译通过。
-- [ ] 远端 CI 取证（推送后回填 run ID）：macOS 冒烟（修正 `registerClasses` 顺序后 `ZiltWebView` 子类注册失败回归已修）、Windows / Linux GTK4 单测全绿。
+- [ ] 远端 CI 取证：macOS run `52279726025`（提交 `75adae0`，含 c+d）**success**（macOS 冒烟覆盖 d 的 autostart/按键/拖拽/溢出/失焦/fs_watch）；主 CI（Windows / Linux GTK4 单测，run `52279725882` 等）待复跑收口回填。
 
 ## 1.0.1-e macOS 平台一致性 II 与 WebView profile
 
-- [ ] macOS `tray_attach_window`、`window_mask`、`per_window_proxy`、`child_webview`；macOS / iOS `data_partition`/profile 隔离与删除（WKWebsiteDataStore）。
+- [x] `src/zilt/webview_profile.zig`（新建）：分区名清洗（`sanitizePartition` 与 Linux 同口径 + `validPartitionName`）、确定性 UUID（`partitionUuid(app_id, partition)` / `proxyUuid(proxy)`，RFC 4122 v5 位 + `formatUuid`）、每窗代理串解析（`host:port` / `http(s)://` / `socks(5|5h)://` / `[::1]:port` / userinfo 忽略 / 非法输入拒绝，`wkProxyType` 映射）；`zig test` **3/3**。
+- [x] macOS `tray_attach_window`：`config.tray.attach_window` 非空时 `NSStatusItem.button` 装 `trayAttachAction:`（左键 toggle 附着窗口显示/隐藏、右键 `popUpStatusItemMenu:` 弹菜单；菜单由 `tray_menu` 自持不挂 `statusItem.menu`）；`toggleWindowByLabel` 支持主窗口 `"main"` 与次窗口 `label`；`WinState.label` 记录窗口 label。
+- [x] macOS `window_mask`：`window.create({mask})` → `NSImage` → `CGImage` → `CALayer` alpha mask（窗口 `opaque=false` + 透明背景 + `setWantsLayer:`；`windowDidResize` 同步 mask layer frame）。**边界**：无 `SetWindowRgn` 等价 API——渲染裁剪生效，点击命中区仍为窗口矩形（文档化）。
+- [x] macOS `per_window_proxy`：`window.create({proxy})` 建独立 `WKWebsiteDataStore`（`proxyUuid`）+ `WKWebsiteDataStore.proxyConfigurations`（`WKProxyConfiguration`，`configurationWithType:host:port:` / `initWithType:host:port:` 运行时探测；macOS 14+，缺失回退默认存储并记日志）。
+- [x] macOS `data_partition`：`webviews.create({partition})` / `window.create({partition})` → `WKWebsiteDataStore dataStoreForIdentifier:`（无痕优先）；`webview.clearStorage({partition})` → `removeDataStoreForIdentifier:completionHandler:`（全局 no-op block）；无 partition → `removeDataOfTypes:modifiedSince:completionHandler:` 清默认存储全类型数据；`ipc.WindowOptions.partition` + `webview.ClearStorage.partition` + `builtin` 解析接线。
+- [x] macOS `child_webview`：`system_fn .webviews` → `runWebviewsOp`：create（子 WKWebView + 独立配置/分区/UA/初始 bounds，左上→底左坐标换算，`NSViewMinYMargin` 贴顶）/ remove / navigate / setBounds / focus / list（按窗口过滤，含 partition/UA/browser_accelerators）/ eval（包装脚本 → `__zilt.macosChildEvalResult` → `finishChildEval` → `webviewEval {rid,id,ok,value|error}`）/ reparent（跨窗口摘挂 + 坐标重算）/ setUserAgent / setBrowserAccelerators（仅记录，与 Linux 同）/ cdp（`NotSupported`）；消息路由 `windowIdForWebview` 支持子 webview 内 `window.zilt` 调用；`windowJson` 增 `child_webviews` 计数。
+- [x] iOS：`window.create({partition, incognito})`（`WinProfile` 按窗口登记，`onViewDidLoad` 应用 `WKWebsiteDataStore`；scene 断开释放）；`webview_request_fn` 挂 `webviewRequestImpl` 实现 `clearStorage`（分区删除 / 默认存储全量清理）；`ios_capabilities` 增 `data_partition`、`incognito`。
+- [x] 能力清单/文档同步：`macos_target_capabilities` 46→51（新增 `per_window_proxy`/`data_partition`/`child_webview`/`window_mask`/`tray_attach_window`）、`ios_capabilities` 28→30；`must_have`/`must_not_have` 更新；移动端对等检查允许**平台独占项**（`data_partition`/`incognito` 仅 iOS——Android WebView 无每窗存储/无痕 API，`clearStorage` 仍只清全量），`check_docs` 在清单不等时必须匹配 README 的「移动端（iOS N / Android M，对等 K 项…）」如实说明；`docs/ZILT.md` §2/§4.14/§5.2、`README.md`、`docs/API_FREEZE.md` 计数同步。
+- [x] 本地验证：`zig test src/zilt/webview_profile.zig` 3/3；`zig build test` **669/672**（2 skip，仅既有 AppContainer 环境失败）；`zig build check-docs` / `check-governance` 通过；`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build mobile-ios-lib` 通过。
+- [x] macOS 冒烟新增断言（`runProfileProbe`，并入 window ops `good`）：`tray attach`（主窗口可见性 toggle 并恢复）、`data partition`（partition/proxy 不同 UUID 返回不同且非默认的 store）、`per-window proxy`（`applyStoreProxy` 成功）、`profile clear`（`clearStorage({partition})` 返回 `{}`）、`child webview`（create/list/setBounds/focus/setUserAgent/remove + `child_webviews` 计数）、`window mask`（1x1 PNG → mask layer 挂载 + 窗口非 opaque）——**首轮远端结果待回填**。
+- [ ] 远端 CI 取证（推送后回填 run ID）：macOS CI 冒烟 `runProfileProbe` 全项；iOS 模拟器 CI 构建/回归；Windows / Linux GTK4 单测全绿。
+- [ ] 未纳入本切片：Android 窗口级 profile 隔离/删除（WebView 数据目录进程级、无每窗无痕 API；已在 §2.8/README 边界说明，后续若 Android 提供 API 再补）。
 
 ## 1.0.1-f `window.open` 新窗口策略扩展（macOS / 移动端）
 

@@ -96,6 +96,10 @@ pub const ClearStorage = struct {
     /// Cache Storage + service workers for origin, AND profile-wide HTTP cache.
     cache: bool = true,
     cookies: bool = true,
+    /// v1.0.1-e：数据分区名——非空时删除该分区的持久化数据存储（macOS/iOS
+    /// `WKWebsiteDataStore`）；空/缺省为清除当前（默认）存储。Windows/Linux 无
+    /// 窗口级分区，非空时明确返回 NotSupported（不静默清错数据）。
+    partition: ?[]const u8 = null,
 };
 
 pub const Cookie = struct {

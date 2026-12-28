@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （77 项 × 5 平台；Windows 63 / macOS 46 / Linux 54 / iOS 28 / Android 28）。
+> （77 项 × 5 平台；Windows 63 / macOS 51 / Linux 54 / iOS 30 / Android 28）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -109,7 +109,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | `window_transparency` 透明 | ✅ | ✅ | ✅ | — | — |
 | `titlebar_overlay` 覆盖式标题栏 | ✅ | ✅ | ✅ | — | — |
 | `window_material` 材质（Mica/Acrylic） | ✅ | — | — | — | — |
-| `window_mask` 窗口形状 mask | ✅ | — | ✅ | — | — |
+| `window_mask` 窗口形状 mask | ✅ | ✅ | ✅ | — | — |
 | `hide_on_focus_lost` 失焦隐藏 | ✅ | ✅ | ✅ | — | — |
 | `window_key_bindings` 窗口级键绑定 | ✅ | ✅ | ✅ | — | — |
 | `resize_dragging` 拖动改变尺寸 | ✅ | ✅ | ✅ | — | — |
@@ -128,18 +128,18 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | `webview_eval` 求值 | ✅ | ✅ | ✅ | — | — |
 | `devtools` 开发者工具 | ✅ | ✅ | ✅ | — | — |
 | `downloads` 下载 | ✅ | ✅ | ✅ | — | — |
-| `data_partition` 数据分区 | ✅ | — | ✅ | — | — |
-| `child_webview` 子 WebView | ✅ | — | ✅ | — | — |
+| `data_partition` 数据分区 | ✅ | ✅ | ✅ | ✅ | — |
+| `child_webview` 子 WebView | ✅ | ✅ | ✅ | — | — |
 | `screenshot` 截图 | ✅ | ✅ | ✅ | — | — |
 | `cdp` Chrome DevTools 协议 | ✅ | — | — | — | — |
 | `find_in_page` 页内查找 | ✅ | ✅ | ✅ | — | — |
 | `custom_protocol` 自定义协议 | ✅ | ✅ | ✅ | — | — |
 | `csp` 内容安全策略 | ✅ | ✅ | ✅ | — | — |
 | `real_scheme` 真实 scheme 资产 | ✅ | — | ✅ | — | — |
-| `incognito` 无痕 | ✅ | ✅ | ✅ | — | — |
+| `incognito` 无痕 | ✅ | ✅ | ✅ | ✅ | — |
 | `background_throttling` 后台节流设置 | ✅ | — | — | — | — |
 | `profile_settings` 配置档设置 | ✅ | — | — | — | — |
-| `per_window_proxy` 每窗代理 | ✅ | — | ✅ | — | — |
+| `per_window_proxy` 每窗代理 | ✅ | ✅ | ✅ | — | — |
 | `per_window_user_agent` 每窗 UA | ✅ | ✅ | ✅ | — | — |
 
 ### 2.3 IPC 与资产（4）
@@ -182,7 +182,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | 能力 | Win | macOS | Linux | iOS | Android |
 |---|:-:|:-:|:-:|:-:|:-:|
 | `tray` 托盘 | ✅ | ✅ | ✅ | — | — |
-| `tray_attach_window` 托盘挂窗 | ✅ | — | ✅ | — | — |
+| `tray_attach_window` 托盘挂窗 | ✅ | ✅ | ✅ | — | — |
 | `menu` 菜单 | ✅ | ✅ | ✅ | — | — |
 | `notification` 通知 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `clipboard` 剪贴板 | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -256,6 +256,8 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `.dialog`（移动端） | **不登记**：同步 `window.zilt.dialog.*` 仍不桥接（`DialogNotAvailable`；`dialog_fn` 是同步模态契约，阻塞 UI 线程会死锁）。v0.12.2 新增**异步消息对话框** `window.zilt.mobile.dialog.message / confirm / ask`（返回 Promise；iOS `UIAlertController` / Android `AlertDialog` 主线程派发；不改变桌面同步语义，见 §6.4） | `mobile.dialog.*`、`mobile.pick` / `mobile.save` / `mobile.pickFolder`（见 §6.4 / §6.5） |
 | `.sql`（移动端） | v0.12.0：iOS 系统 SQLite（`-lsqlite3` 静态链接）/ Android `SQLiteDatabase`（JNI）；`query` → 行集 JSON、`execute` → `{changes,last_id}`、`migrate` 事务化并写 `PRAGMA user_version`，与桌面同一契约；数据库路径由前端传入，仅应用沙盒可写路径可用（越界由 OS 拒绝 → `SqliteFailed`）；与桌面一致不额外做 SQL 能力级 ACL | — |
 | `.websocket`（移动端） | v0.12.1：iOS `NSURLSessionWebSocketTask`（模板 Swift `ZiltWebSocketHub`）/ Android OkHttp WebSocket（JNI）；`window.zilt.ws.connect/send/close` + `wsEvent`（`id/kind/data/binary/code/err`）：文本 UTF-8、二进制 base64+binary:true、close/error 收尾释放映射；ACL 复用 `http` scope；`insecure_tls` 不支持；明文 `ws://` 在 Android 走 `NetworkSecurityPolicy` 预检（不支持明文 → `CleartextNotAllowed`），iOS 由 ATS（`NSAllowsLocalNetworking`）管理；系统信任链 | — |
+| `.data_partition` / `.incognito`（iOS） | v1.0.1-e：`window.create({partition})` → `WKWebsiteDataStore dataStoreForIdentifier:`（确定性 UUID，持久化隔离）；`window.create({incognito})` → `nonPersistentDataStore`；`webview.clearStorage({partition})` 删除该分区存储（iOS 17+，运行时探测）。Android 无每窗存储/无痕 API，不登记；`clearStorage` 在 Android 忽略 `partition` 仅清全量（边界待 Android 对齐） | — |
+| `.window_mask` / `.per_window_proxy` / `.child_webview`（macOS） | v1.0.1-e：mask 为 `CALayer` alpha 渲染裁剪（命中区仍为窗口矩形）；每窗代理经 `WKWebsiteDataStore.proxyConfigurations`（macOS 14+，运行时探测，缺失回退默认存储）；子 webview 支持 create/remove/navigate/setBounds/focus/list/eval/reparent/setUserAgent/setBrowserAccelerators，浏览器加速键仅记录、子 CDP `NotSupported` | — |
 | `.http`（三端） | `insecure_tls` 一律拒绝；`upload_resumable` 一律 `NotAvailable`；iOS `follow_redirects:false` 不支持；macOS `timeout_ms` 未强制 | 见 §6.6 |
 | `.deep_link`（移动端） | 仅 `zilt://` 已实装；App Links / Universal Links 模板已生成，但需站点放置 `assetlinks.json` / `apple-app-site-association` 并**真机验证**才算生效 | — |
 | `.window`（移动端） | v0.10.10 起：Android 多 Activity（`create`/`close`/`list` 全通）；iOS 已切 UIScene，`create` 经 `UISceneSessionActivationRequest` 激活新 scene，**iPad 可用、iPhone 返回 `{id:null}`**（系统单 scene）；场景激活走模板自带的 Swift 薄封装（公开 API `UISceneSessionActivationRequest(role:userActivity:options:)`，v0.10.11）；仅在未编入 Swift 的构建里回落到私有桥接 `_initWithSession:role:` | Android 第二窗口为独立 Activity/WebView；iOS 为独立 UIWindowScene |
@@ -780,6 +782,14 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
   - `prevent_overflow`：窗口 move/resize 后按 `NSScreen.visibleFrame` 夹回工作区；
   - `hide_on_focus_lost`：`windowDidResignKey` 时 `orderOut:`；
   - `fs_watch`：同一次 kqueue 重扫内按 inode（非 0 且类型相同）把消失+新增配对为 `renamed_old` / `renamed_new`，与 Linux inotify 语义对齐。
+- **macOS 平台一致性 II 与 WebView profile（1.0.1-e）**：
+  - `tray_attach_window`：`config.tray.attach_window` 非空时 `NSStatusItem` 不挂 `menu`，改给 `button` 装 `trayAttachAction:`——左键 toggle 附着窗口显示/隐藏（`orderOut:` / `makeKeyAndOrderFront:` + activate），右键 `popUpStatusItemMenu:` 弹出同一托盘菜单（`tray_menu` 自持，插件重建菜单后自动刷新）。
+  - `window_mask`：`window.create({mask})` 把 PNG 经 `NSImage` → `CGImage` 设为 `CALayer mask`（`CALayer` alpha mask 裁剪 WKWebView layer，窗口 `opaque=false` + 透明背景；尺寸变化时 `windowDidResize` 同步 mask frame）。**边界**：AppKit 无 `SetWindowRgn` 等价 API——渲染裁剪生效，点击命中区仍为窗口矩形。
+  - `per_window_proxy`：`window.create({proxy})` 建独立 `WKWebsiteDataStore`（确定性 UUID = `proxyUuid(proxy)`）+ `WKWebsiteDataStore.proxyConfigurations`（`WKProxyConfiguration`，`http/https/socks5` 类型映射；macOS 14+，运行时 selector/类探测，缺失时记日志并回退默认存储，不硬发消息）。
+  - `data_partition`：`webviews.create({partition})` / `window.create({partition})` 用 `WKWebsiteDataStore dataStoreForIdentifier:`（确定性 UUID v5 风格，`src/zilt/webview_profile.zig`，含 partition 名清洗与 `host:port`/`[::1]:port` 代理解析纯逻辑 + 单测）；无痕优先于分区；`window.zilt.webview.clearStorage({partition})` 删除该分区持久化存储（`removeDataStoreForIdentifier:completionHandler:`，全局 no-op block），否则清默认存储全类型数据（`removeDataOfTypes:modifiedSince:completionHandler:`）。
+  - `child_webview`：macOS 实装 `webviews.create/remove/navigate/setBounds/focus/list/eval/reparent/setUserAgent/setBrowserAccelerators`；子 WKWebView 挂主内容视图（左上坐标→AppKit 底左换算，`NSViewMinYMargin` 贴顶）；eval 走 `evaluateJavaScript:completionHandler:` 包装脚本 → `__zilt.macosChildEvalResult` → `webviewEval {rid,id,ok,value|error}`；`windowJson` 增 `child_webviews` 计数；`cdp` 返回 `NotSupported`（与 Linux 同）、浏览器加速键仅记录。
+  - **iOS（1.0.1-e）**：`window.create({partition|incognito})` 经 `WKWebsiteDataStore`（`dataStoreForIdentifier:` / `nonPersistentDataStore`）隔离并在 `clearStorage({partition})` 时删除；**Android 未实装**（WebView 数据目录是进程级、无每窗无痕 API），能力清单如实标注 iOS 30 / Android 28。
+  - **实现注意**：macOS 的 `dataStoreForIdentifier:` / `proxyConfigurations` / `removeDataStoreForIdentifier:` 均为 macOS 14+ WebKit API（iOS 17+），代码全部运行时探测；`_NSConcreteGlobalBlock` 全局 no-op block 仅用于删除/清理 completion（不读结果，不访问 descriptor）。
 - **插件宿主 IPC 强制隔离与拒绝审计（1.0.1-g）**：反向 RPC 仅放行 `zilt/fs` / `zilt/http` / `zilt/settings` / `zilt/cancel`（其它 `zilt/*` 回 `MethodNotFound`）；`zilt/fs` 逐项校验 manifest `permissions.fs` glob（`ScopeDenied`），`zilt/http` 校验完整 URL 命中 `permissions.http` glob（`Blocked`），`zilt/settings` 仅按 manifest `contributes.settings` schema 读写；事件出站仅按 `subscribes` 白名单转发、入站 `zilt/plugin-event` 仅接受 `provides.events`。拒绝结果同时写入插件日志审计（`proxy <fs|http|settings> denied: <ScopeDenied|Blocked|Cancelled|…>` / `reverse RPC denied: MethodNotFound`）。
 - **`window.open` 新窗口策略扩展（1.0.1-f，macOS）**：`ZiltUIDelegate` 实现 `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:`，按 `config.webview.new_window` 四态处理并发送 `webview.new_window {url, policy, request_id?, is_user_initiated}`：`deny` 拒绝；`external` 经 `NSWorkspace` 打开系统浏览器；`new_window` 由框架自建 Zilt 窗口（`spawnWindowEntry`）；`hook` 立即拒绝并登记挂起请求，`__zilt.webview action=newWindowDecision` 回传后执行 `deny`/`external`/`new_window`（缺省/超时 fail-closed）。**移动端（iOS/Android）本轮未接策略钩子**，保持平台 WebView 默认行为（边界见 §2/§6 与 `ACCEPTANCE_v1.0.1.md`）。
 - **跨平台 `zilt shot`（1.0.1-h）**：CLI 环境契约（`ZILT_SHOT_OUT` / `ZILT_SHOT_SETTLE_MS` / `ZILT_SHOT_TIMEOUT_MS`）在 Windows（CDP `Page.captureScreenshot`）、macOS（AppKit `cacheDisplayInRect:toBitmapImageRep:` 快照 + 有界 runloop）、Linux（WebKitGTK 快照 / X11 像素回退）三端一致；Agent MCP `shot` 工具取消 Windows-only 限制；虚拟输入 `input.*` 仍仅 Windows 实装（CDP `Input.*`），其它平台明确返回 `NotImplemented` 并在平台矩阵中文档化。
@@ -806,10 +816,11 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 ### 5.2 macOS
 
 - **分发**：`.app` 束 + DMG + `codesign` + 公证（notarize）+ Universal（arm64 + x86_64）+ MAS 变体（§5.3）。
-- **能力面**（31 项，见 §2）：窗口/多窗口/窗口状态/透明/覆盖式标题栏/每窗 UA、devtools/下载、
-  Keychain 加密 store、vibrancy（NSVisualEffectView）、traffic light、托盘/菜单/对话框/剪贴板/通知、
+- **能力面**（51 项，见 §2）：窗口/多窗口/窗口状态/透明/覆盖式标题栏/每窗 UA、devtools/下载、
+  Keychain 加密 store、vibrancy（NSVisualEffectView）、traffic light、托盘（含 1.0.1-e `tray_attach_window`）/菜单/对话框/剪贴板/通知、
   PDF/打印/下载、媒体权限、深链、单实例（flock）、全局热键、拖放、系统信息/Shell/电源/主题、
-  `headless`、更新器、打包、插件宿主。
+  `headless`、更新器、打包、插件宿主；1.0.1-e 增 `window_mask`（CALayer alpha mask 渲染裁剪）、
+  `per_window_proxy`、`data_partition`、`child_webview`。
 - **更新器**（ADR v0.5.7）：复用平台无关的 ed25519 核心（**不引入 Sparkle**）；
   `.app` 是目录束且签名覆盖整束 → 需**整束原子替换**：
   `extractZipTree` 解压到临时目录 → `stageAppBundle`（`X.app` → `X.app.zilt-old` → 新束接管 `X.app`，
@@ -826,12 +837,12 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
   `ipc_stream`（`ctx.channelSend` → `__zilt.channel`，冒烟 `chOk` 断言）；以及窗口命令
   从 15/42 提升到 35/42（7 项无 AppKit 等价，明确返回 false）。
 - **仍不登记**（无实现证据，降级 `SystemNotAvailable`）：`window_material`（走 `config.vibrancy`，
-  不是同一枚举）、`cdp`（除前述截图子集）、`child_webview`/`data_partition`/
-  `mcp`/`webdriver`/`real_scheme`/`background_throttling`/
-  `profile_settings`/`window_mask`/`tray_attach_window`/`per_window_proxy`/`binary_ipc`
+  不是同一枚举）、`cdp`（除前述截图子集；子 webview CDP 亦 `NotSupported`）、
+  `mcp`/`webdriver`/`real_scheme`/`background_throttling`/`profile_settings`/`binary_ipc`
   （v1.0.1-d 起 `hide_on_focus_lost`/`window_key_bindings`/`resize_dragging`/`prevent_overflow`/
-  `autostart` 已实装并登记）。
-  `fs_watch` 用 kqueue + 目录 diff（不产生 `renamed_*`）；`websocket` 用
+  `autostart` 已实装并登记；v1.0.1-e 起 `window_mask`/`tray_attach_window`/`per_window_proxy`/
+  `child_webview`/`data_partition` 已实装并登记）。
+  `fs_watch` 用 kqueue + 目录 diff（v1.0.1-d 起同批 inode 配对补齐 `renamed_old`/`renamed_new`）；`websocket` 用
   `std.http.Client` 的 TLS 流 + `ws.zig` 协议层（`src/zilt/ws_std.zig`，reader/writer 双线程 +
   发送队列，`insecure_tls` 不支持、无分片/压缩）。
 - **实现注意**（v0.4.5–v0.4.9 实战结论）：

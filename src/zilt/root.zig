@@ -135,6 +135,8 @@ test {
     // v1.0.1-d：窗口级按键绑定匹配 / 窗口几何（纯逻辑）
     _ = @import("keybinding.zig");
     _ = @import("window_geometry.zig");
+    // v1.0.1-e：WebView 分区（profile）/每窗代理解析（纯逻辑；macOS/iOS 共用）
+    _ = @import("webview_profile.zig");
 
     // v0.7.0：插件 manifest（纯逻辑——解析/校验/ACL 装载层）+ 宿主协议纯逻辑
     _ = @import("plugin_manifest.zig");

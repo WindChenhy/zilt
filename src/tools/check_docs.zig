@@ -382,16 +382,33 @@ fn checkReadme(alloc: Allocator, expected: PlatformCounts, zilt_text: []const u8
     }
 
     // 3) 移动端对等计数
-    if (std.mem.indexOf(u8, readme_text, "移动端（两端对等 ")) |pos| {
-        const got = parseIntPrefix(readme_text[pos + "移动端（两端对等 ".len ..]);
-        if (expected.ios != expected.android) {
-            addError(alloc, errors, "interface.zig：iOS ({d}) 与 Android ({d}) 清单长度不等，不能宣称两端对等", .{ expected.ios, expected.android });
-        }
-        if (got == null or got.? != expected.ios) {
-            addError(alloc, errors, "README.md：移动端对等计数写作 {?d}，interface.zig iOS/Android 为 {d}", .{ got, expected.ios });
+    // v1.0.1-e：移动端允许平台独占项导致清单长度不同（如 iOS 的 data_partition /
+    // incognito 在 Android WebView 无对等 API）；不同时必须如实写出两端数字与
+    // 共有项数，否则仍判漂移。相等时沿用「两端对等 N 项」的严格检查。
+    if (expected.ios == expected.android) {
+        if (std.mem.indexOf(u8, readme_text, "移动端（两端对等 ")) |pos| {
+            const got = parseIntPrefix(readme_text[pos + "移动端（两端对等 ".len ..]);
+            if (got == null or got.? != expected.ios) {
+                addError(alloc, errors, "README.md：移动端对等计数写作 {?d}，interface.zig iOS/Android 为 {d}", .{ got, expected.ios });
+            }
+        } else {
+            addError(alloc, errors, "README.md：缺少「移动端（两端对等 N 项）」说明", .{});
         }
     } else {
-        addError(alloc, errors, "README.md：缺少「移动端（两端对等 N 项）」说明", .{});
+        var common: usize = 0;
+        for (iface.ios_capabilities) |cap| {
+            for (iface.android_capabilities) |a| {
+                if (cap == a) {
+                    common += 1;
+                    break;
+                }
+            }
+        }
+        var buf: [96]u8 = undefined;
+        const prefix = std.fmt.bufPrint(&buf, "移动端（iOS {d} / Android {d}，对等 {d} 项", .{ expected.ios, expected.android, common }) catch "移动端（";
+        if (std.mem.indexOf(u8, readme_text, prefix) == null) {
+            addError(alloc, errors, "README.md：iOS({d})/Android({d}) 清单不同，缺少如实说明「{s}…」", .{ expected.ios, expected.android, prefix });
+        }
     }
 
     // 4) 能力矩阵：项数 + 各平台 x/y 与 ZILT §2 表逐节比对

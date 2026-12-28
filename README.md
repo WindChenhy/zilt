@@ -99,8 +99,8 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 |---|---|---|---|
 | Windows | 10 / 11 | WebView2（四供应模式：download / embed / offline / skip） | 63 |
 | Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 54 |
-| macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 46 |
-| iOS / iPadOS | 15.0+ | WKWebView | 28 |
+| macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 51 |
+| iOS / iPadOS | 15.0+ | WKWebView | 30 |
 | Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 28 |
 
 ## 已实现能力
@@ -110,11 +110,11 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 
 | 能力组 | 项数 | Win | Linux | macOS | iOS | Android |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|
-| 窗口与外观 | 11 | 11/11 | 10/11 | 9/11 | 2/11 | 2/11 |
-| WebView / 内容 | 16 | 16/16 | 13/16 | 9/16 | 0/16 | 0/16 |
+| 窗口与外观 | 11 | 11/11 | 10/11 | 10/11 | 2/11 | 2/11 |
+| WebView / 内容 | 16 | 16/16 | 13/16 | 12/16 | 2/16 | 0/16 |
 | IPC / 资产 | 4 | 4/4 | 3/4 | 3/4 | 2/4 | 2/4 |
 | 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 6/7 | 6/7 |
-| 系统集成 | 17 | 17/17 | 16/17 | 15/17 | 4/17 | 4/17 |
+| 系统集成 | 17 | 17/17 | 16/17 | 16/17 | 4/17 | 4/17 |
 | 运行 / 更新 / 分发 | 8 | 8/8 | 5/8 | 3/8 | 0/8 | 0/8 |
 | 移动专属 | 14 | 0/14 | 0/14 | 0/14 | 14/14 | 14/14 |
 
@@ -123,7 +123,7 @@ IPC + 事件、capability ACL、受限 fs、`store`（可加密）、`http`、`s
 托盘 / 菜单 / 通知 / 剪贴板 / 拖放 / 对话框、深链 / 单实例（HMAC 密封）/ 全局快捷键 / shell / sysinfo / 主题、
 headless / MCP / server、更新器、打包。
 
-**移动端（两端对等 28 项）**：窗口 + **多窗口**（Android 多 Activity；iOS UIScene——iPad 可开第二窗口，iPhone 系统只允许单 scene）、资产服务、IPC / 事件、
+**移动端（iOS 30 / Android 28，对等 28 项；iOS 另加 `data_partition` 窗口数据分区（`window.create({partition})` → `WKWebsiteDataStore dataStoreForIdentifier:`，`clearStorage({partition})` 删除持久化存储）与 `incognito` 无痕（`nonPersistentDataStore`）——Android WebView 无每窗存储/无痕 API，故不登记）**：窗口 + **多窗口**（Android 多 Activity；iOS UIScene——iPad 可开第二窗口，iPhone 系统只允许单 scene）、资产服务、IPC / 事件、
 capability ACL、受限 fs（仅 app 私有目录）、`store`（Keychain / Keystore）、`http`、`sql`（系统 SQLite）、`websocket`（系统 WebSocket）、通知 / 剪贴板 / 深链 / sysinfo、
 `barcode`（无相机/未授权返回错误）/ `nfc`（NDEF 读 + 写；无硬件返回 `NfcUnavailable`）/  `share` / `haptics` / `safe_area` / `orientation` / `mobile_lifecycle` / `picker` / `mobile_plugins` /
 `geolocation` / `biometrics` / `native_plugins` / `push`（APNs / FCM；未配置或模拟器返回明确错误码）；
@@ -142,7 +142,7 @@ iPad 真多 scene，场景激活经模板自带的 Swift 薄封装走公开 API�
 需站点文件 + 真机验证；三端 `http` 的 `insecure_tls` 与 `upload_resumable` 一律拒绝，iOS 不支持
 `follow_redirects:false`，macOS 未强制 `timeout_ms`；macOS 无流式 channel / 二进制 IPC；
 server TLS 由外层反代承担；插件宿主代理是**协作式边界**
-（`sandboxMode` 如实上报，不宣称已隔离）；`window.open` 策略 hook / 子 webview UA·加速键·reparent·独立 CDP 当前在 Windows（Linux 子 webview 实现对齐、加速键仅记录、子 CDP `NotSupported`）落地，macOS / iOS / Android 仅编译对齐（真机验证暂缓）。
+（`sandboxMode` 如实上报，不宣称已隔离）；子 webview 在 Windows / Linux / macOS（1.0.1-e：UA·reparent·eval 实装，加速键仅记录，子 CDP `NotSupported`）落地，iOS / Android 未支持；`window.open` 策略 hook 在 Windows / Linux / macOS（1.0.1-f）落地，移动端未接入（真机验证暂缓）。
 `zilt shot` CLI 截图在 Windows / macOS / Linux 桌面均已实装（1.0.1-h）；元素检查器为纯运行时 JS（Windows 冒烟验证）；Agent 虚拟输入 `input.*` 仍仅 Windows 实装。
 
 ## 写一个命令

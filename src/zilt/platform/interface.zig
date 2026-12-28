@@ -231,6 +231,11 @@ pub const ios_capabilities = [_]Capability{
     // v0.10.6：JS 插件宿主（`zilt-mobile-plugin.json` 清单 + 启动脚本注入；
     // 能力面由清单声明、ACL 由 acl_store 强制；无进程隔离，如实标注）
     .mobile_plugins,
+    // v1.0.1-e：窗口数据分区（window.create({partition}) → WKWebsiteDataStore
+    // dataStoreForIdentifier:；clearStorage({partition}) 删除持久化存储）
+    .data_partition,
+    // v1.0.1-e：无痕窗口（window.create({incognito}) → nonPersistentDataStore）
+    .incognito,
 };
 
 /// Android 目标能力（v0.10.0 起：JNI + WebViewAssetLoader + IPC；
@@ -396,21 +401,39 @@ pub const macos_target_capabilities = [_]Capability{
     .incognito,
     // v0.10.7：IPC 流式 channel（ctx.channelSend → __zilt.channel；冒烟 chOk）
     .ipc_stream,
+    // ---- v1.0.1-e：macOS 平台一致性 II（桌面项补齐 + WebView profile） ----
+    // v1.0.1-e：每窗代理（window.create({proxy}) → 独立 WKWebsiteDataStore +
+    // WKWebsiteDataStore.proxyConfigurations，macOS 14+，运行时 selector 探测）
+    .per_window_proxy,
+    // v1.0.1-e：数据分区（webviews.create({partition})/window.create({partition}) →
+    // WKWebsiteDataStore dataStoreForIdentifier: 独立持久化存储；clearStorage({partition}) 删除）
+    .data_partition,
+    // v1.0.1-e：子 WebView（webviews.*：create/remove/navigate/setBounds/focus/list/eval/
+    // reparent/setUserAgent/setBrowserAccelerators；cdp 未支持返回 NotSupported）
+    .child_webview,
+    // v1.0.1-e：窗口形状 mask（mask PNG → CALayer alpha mask 渲染裁剪；命中区仍为矩形）
+    .window_mask,
+    // v1.0.1-e：托盘挂窗（config.tray.attach_window：左键 toggle 附着窗口、右键弹菜单）
+    .tray_attach_window,
 };
 
 // ---- macOS 刻意不登记项（v0.10.4 审计结论；避免「清单有、实现无」的反向漂移） ----
 //
 // * `.window_material`：macOS 走 `config.vibrancy`（NSVisualEffectView，sidebar/hud/window），
 //   与 Windows 的 `window_material`（Mica/Acrylic）不是同一能力枚举；不混用。
-// * 仍不登记：`.binary_ipc` / `.cdp` / `.child_webview` /
-//   `.data_partition` / `.mcp` / `.webdriver` /
-//   `.real_scheme` / `.background_throttling` / `.profile_settings` / `.window_mask` /
-//   `.tray_attach_window` / `.per_window_proxy`：backend.zig 无对应实现（system_fn 接
-//   .store/.updater/.info/.cursor_position/.shell/.acl/.fs/.http；其余请求降级为
-//   SystemNotAvailable / NotAvailable）。`.mcp` 需经 `.headless` 复用同一实现，单独不登记。
+// * 仍不登记：`.binary_ipc` /
+//   `.cdp` / `.mcp` / `.webdriver` /
+//   `.real_scheme` / `.background_throttling` / `.profile_settings`：
+//   backend.zig 无对应实现（system_fn 接 .store/.updater/.info/.cursor_position/.shell/
+//   .acl/.fs/.http；其余请求降级为 SystemNotAvailable / NotAvailable）。`.mcp` 需经
+//   `.headless` 复用同一实现，单独不登记。
 //   `.fs_watch` 的 renamed_* 在 v1.0.1-d 起通过同批 diff 的 inode 配对补齐；
 //   `.read_stream` 仍返回
 //   FsStreamNotAvailable（不做假实现）。
+//   v1.0.1-e 起 `.per_window_proxy` / `.data_partition` / `.child_webview` /
+//   `.window_mask` / `.tray_attach_window` 已实装并登记；子 webview 的 `.cdp`
+//   仍返回 NotSupported（与 Linux 同），`.child_webview` 登记口径为能力可用、
+//   cdp 子面由文档与错误码承担。
 //   v1.0.1-d 起 `.autostart` / `.window_key_bindings` / `.resize_dragging` /
 //   `.prevent_overflow` / `.hide_on_focus_lost` 已实装并登记，`.fs_watch` 补齐
 //   `renamed_old` / `renamed_new`（inode 配对）；
@@ -501,13 +524,27 @@ test "v0.2.0: 能力矩阵自身合法（无重复、覆盖核心项）" {
     // v0.10.5：`.http` 曾因分阶段实施（Android 先、iOS 后）临时允许单边缺失；
     // 阶段 3 完成后两端都已实装，此处恢复严格对称——任何一端摘掉 `.http`
     // 都会被本契约抓到。
+    // v1.0.1-e：平台独占例外仅限有实现边界依据的项——
+    //   `.data_partition` / `.incognito`：iOS 走 WKWebsiteDataStore
+    //   （dataStoreForIdentifier: / nonPersistentDataStore）；Android WebView 的
+    //   数据目录是进程级（setDataDirectorySuffix 必须在建 WebView 前、不能按窗口），
+    //   也无单 WebView 无痕 API，故 Android 不登记（clearStorage 全量清理仍可用）。
+    const platform_specific = [_]Capability{ .data_partition, .incognito };
+    const skip = struct {
+        fn is(list: []const Capability, cap: Capability) bool {
+            for (list) |it| if (it == cap) return true;
+            return false;
+        }
+    }.is;
     for (ios_capabilities) |cap| {
+        if (skip(&platform_specific, cap)) continue;
         if (!check.contains(&android_capabilities, cap)) {
             std.debug.print("v0.10.4 能力矩阵漂移: iOS 有 {s}，Android 缺失\n", .{@tagName(cap)});
             return error.MobileCapabilityDrift;
         }
     }
     for (android_capabilities) |cap| {
+        if (skip(&platform_specific, cap)) continue;
         if (!check.contains(&ios_capabilities, cap)) {
             std.debug.print("v0.10.4 能力矩阵漂移: Android 有 {s}，iOS 缺失\n", .{@tagName(cap)});
             return error.MobileCapabilityDrift;
@@ -592,6 +629,8 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
         // v1.0.1-d：LaunchAgent 自启 / 窗口按键绑定 / 边拖拽缩放 / 防溢出 / 失焦隐藏
         .autostart,       .window_key_bindings, .resize_dragging, .prevent_overflow,
         .hide_on_focus_lost,
+        // v1.0.1-e：每窗代理 / 数据分区 / 子 WebView / 窗口 mask / 托盘挂窗
+        .per_window_proxy, .data_partition, .child_webview, .window_mask, .tray_attach_window,
     };
     for (must_have) |cap| {
         if (!check.contains(&macos_target_capabilities, cap)) {
@@ -604,9 +643,9 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
     // cursor_position/shell/acl/fs/http；其余降级为 SystemNotAvailable / NotAvailable），
     // 登记即为反向漂移。新增实装时同步从本列表移除并登记到清单。
     const must_not_have = [_]Capability{
-        .binary_ipc,          .cdp,                .child_webview,      .data_partition,
+        .binary_ipc,          .cdp,
         .mcp,                 .webdriver,          .real_scheme,        .background_throttling,
-        .profile_settings,    .window_mask,        .tray_attach_window, .per_window_proxy,
+        .profile_settings,
         .window_material,     .taskbar,            .pe_resources,       .authenticode,
         .msix,
     };
@@ -681,7 +720,9 @@ test "v0.10.4: 移动端清单与实现一致（双向防漂移）" {
         .{
             .name = "iOS",
             .list = &ios_capabilities,
-            .extra_have = &.{.http},
+            // v1.0.1-e：窗口数据分区 / 无痕（window.create({partition|incognito}) →
+            // WKWebsiteDataStore；clearStorage({partition}) 删除）；Android 尚未实装
+            .extra_have = &.{ .http, .data_partition, .incognito },
             .extra_not_have = &.{},
         },
         .{

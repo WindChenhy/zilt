@@ -33,9 +33,9 @@
 | 维度 | Zilt | Tauri 2.13 | Wails 3.1 | 判定 | 版本 |
 |---|---|---|---|---|---|
 | 窗口 / 多窗口 | 多窗口 + 子 webview + 形状 mask + per-window UA | 多窗口成熟；multiwebview 仍 unstable（`add_child` / `reparent`） | v3 重做应用/窗口生命周期，多窗口一等公民 | 持平（Zilt 在 mask / child 上更全，Tauri 在 mulitwebview 更深） | — |
-| `window.open` 策略 | v0.11.4：四态 `webview.new_window`（deny / external / new_window / hook；Windows + Linux）；hook 事件 `webview.new_window` → `webview.onNewWindow(handler)` → `newWindowDecision`（缺省/5s 超时 fail-closed deny；不持 deferral 以免 `window.open` 死锁）；子 webview per-webview UA/加速键/`reparent`/独立 CDP（Win；Linux 加速键仅记录、子 CDP NotSupported）；macOS/移动端未接（编译对齐） | `WindowConfig::on_new_window`、`browser_accelerator_keys` | 未对标 | **Windows/Linux 对齐；macOS/移动端未接（小幅落后）** | 0.11.4 |
+| `window.open` 策略 | v0.11.4：四态 `webview.new_window`（deny / external / new_window / hook；Windows + Linux）；1.0.1-f：macOS 经 `WKUIDelegate` 补齐同一四态与 hook 回传（缺省 fail-closed）；子 webview per-webview UA/加速键/`reparent`（三桌面端；macOS 1.0.1-e）、子 CDP（Win；Linux/macOS `NotSupported`）；iOS/Android 未接策略钩子（保持平台默认） | `WindowConfig::on_new_window`、`browser_accelerator_keys` | 未对标 | **三桌面端对齐；移动端未接（小幅落后）** | 1.0.1-f |
 | 菜单 / 托盘 | 菜单 + 托盘 + 托盘挂窗；0.13.4 增 `zilt:<name>` 8 个原生/模板图标集、`menu.show_menu` 与运行时 `menu.set` 图标更新 | 2.13 增 per-item handler、native/template icon、`show_menu` | 菜单 + 托盘 | 已对齐（Windows 原生/模板图标实装；macOS/Linux 编译对齐，真机暂缓） | 0.13.4 |
-| WebView 面 | eval / devtools / downloads / screenshot / find-in-page 三端；**CDP 仅 Windows**；数据分区 / 子 webview 仅 Windows + Linux，macOS 与移动端无 profile 隔离 | 同类，CEF 可选（v3）；2.13 增 macOS/iOS/Windows profile 隔离与删除 | 同类 | **小幅落后（macOS / 移动端 profile 面）** | 暂缓（需真机验证） |
+| WebView 面 | eval / devtools / downloads / screenshot / find-in-page 三端；**CDP 仅 Windows**（子 webview CDP 仅 Windows；macOS/Linux 子 CDP `NotSupported`）；数据分区 / 子 webview 三桌面端（macOS 1.0.1-e）；窗口级 profile 隔离与删除 macOS / iOS（`WKWebsiteDataStore`，1.0.1-e）；Android 无每窗存储/无痕 API（边界已文档化） | 同类，CEF 可选（v3）；2.13 增 macOS/iOS/Windows profile 隔离与删除 | 同类 | **基本对齐（Android 无每窗 profile API 边界已文档化）** | 1.0.1-e |
 | 资产服务 | 自定义 scheme / AssetLoader，无本地 HTTP | 自定义协议 + `tauri://localhost` | 同类 | 持平 | — |
 | IPC | 事件 + 流 + 二进制（WebView2 SharedBuffer；**macOS/Linux 无零拷贝通道，Linux 走 base64 分块**；移动端仅事件） | 事件 + channel（2.12 修过跨 webview 越权；raw IPC 全平台） | 事件 + bindings（`[]byte` base64） | **小幅落后（跨平台二进制 IPC）** | 暂缓（需 macOS/Linux 真机验证） |
 | Linux 栈 | **GTK4 + WebKitGTK 6.0** 默认（`-Dgtk=gtk3` 为 legacy；`build.zig` 默认 gtk4） | GTK3 / webkit2gtk-4.1（v3 才迁 GTK4） | GTK4 默认，v3.1 移除 GTK3 | **领先 Tauri 2，与 Wails 持平** | — |
@@ -116,7 +116,7 @@
 | MCP 工具级 ACL | `mcp` 能力 + 工具白名单（`ZILT_MCP_TOOLS`） |
 | WebView2 四供应模式 | `bundler.zig` download / embed / offline / skip |
 | 供应链校验 | registry v2 + lock + verify |
-| 窗口形状 mask / 子 webview（Windows/Linux） | `window_mask` / `child_webview`（macOS 清单未登记） |
+| 窗口形状 mask / 子 webview（三桌面端） | `window_mask` / `child_webview`（macOS 1.0.1-e 补齐；mask 为 CALayer alpha 渲染裁剪，命中区仍为矩形） |
 | 远程推送（APNs / FCM + 前台展示策略，0.11.1） | `push` 能力 + iOS APNs / Android `ZiltMessagingService`；Tauri / Wails 均无官方内置推送 |
 
 ---
@@ -157,7 +157,7 @@
 | 发布产物清单 / 校验和 / 签名状态可验证 | 1.0.1-a（已实施）/ 1.0.1-b（签名公证接入） | 脚本单测 + CI 主流程 + tag 发布作业；无凭据时如实标记 unsigned |
 | 桌面文件关联仅 Windows | 1.0.1-c | 打包元数据断言 + 文件打开事件（macOS/Linux CI，无真机） |
 | macOS 缺 autostart / 窗口按键与行为 / fs_watch rename | 1.0.1-d | macOS CI 单测/冒烟 + 能力清单同步 |
-| macOS 缺 tray attach / mask / proxy / child webview；macOS/iOS 缺 profile 隔离 | 1.0.1-e | macOS CI + iOS 模拟器 CI |
+| macOS 缺 tray attach / mask / proxy / child webview；macOS/iOS 缺 profile 隔离 | 1.0.1-e（✅ 已落地，CI 取证待回填） | macOS CI + iOS 模拟器 CI |
 | `window.open` 策略仅 Windows/Linux | 1.0.1-f | macOS CI + iOS/Android 模拟器 CI |
 | 插件宿主 IPC 强制隔离深度 | 1.0.1-g | 负向拒绝测试 + Linux/Windows 插件 E2E |
 | `zilt shot` / Agent 虚拟输入仅 Windows | 1.0.1-h | 单测 + Linux Xvfb / macOS runner 冒烟 |
