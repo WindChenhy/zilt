@@ -16,7 +16,7 @@
 ## 2. 能力枚举（77 项）
 
 唯一来源：`src/zilt/platform/interface.zig` 的 `Capability` 枚举；五平台清单与矩阵计数由
-`zig build check-docs` 锁定（Windows 63 / Linux 54 / macOS 41 / iOS 26 / Android 26）。
+`zig build check-docs` 锁定（Windows 63 / Linux 54 / macOS 46 / iOS 28 / Android 28）。
 
 `window`, `multi_window`, `window_state`, `window_transparency`, `titlebar_overlay`,
 `per_window_proxy`, `per_window_user_agent`, `webview_eval`, `devtools`, `downloads`,

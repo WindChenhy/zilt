@@ -95,7 +95,7 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 ## 2. 平台能力矩阵
 
 > 本矩阵由 `src/zilt/platform/interface.zig` 的 `Capability` 枚举与五份平台清单直接导出
-> （77 项 × 5 平台；Windows 63 / macOS 41 / Linux 54 / iOS 28 / Android 28）。
+> （77 项 × 5 平台；Windows 63 / macOS 46 / Linux 54 / iOS 28 / Android 28）。
 > 两个**双向防漂移契约**在 `zig build test` 里强制：已实装项必须在清单里（防漏登记），
 > 无实现证据的项不得登记（防虚报）。
 
@@ -110,10 +110,10 @@ templates/            应用模板与移动壳工程模板；frontend/ 为 demo 
 | `titlebar_overlay` 覆盖式标题栏 | ✅ | ✅ | ✅ | — | — |
 | `window_material` 材质（Mica/Acrylic） | ✅ | — | — | — | — |
 | `window_mask` 窗口形状 mask | ✅ | — | ✅ | — | — |
-| `hide_on_focus_lost` 失焦隐藏 | ✅ | — | ✅ | — | — |
-| `window_key_bindings` 窗口级键绑定 | ✅ | — | ✅ | — | — |
-| `resize_dragging` 拖动改变尺寸 | ✅ | — | ✅ | — | — |
-| `prevent_overflow` 防溢出 | ✅ | — | ✅ | — | — |
+| `hide_on_focus_lost` 失焦隐藏 | ✅ | ✅ | ✅ | — | — |
+| `window_key_bindings` 窗口级键绑定 | ✅ | ✅ | ✅ | — | — |
+| `resize_dragging` 拖动改变尺寸 | ✅ | ✅ | ✅ | — | — |
+| `prevent_overflow` 防溢出 | ✅ | ✅ | ✅ | — | — |
 
 > macOS 走 `config.vibrancy`（NSVisualEffectView），与 Windows 的 `window_material` 不是同一能力，
 > 故不混用枚举。
@@ -188,7 +188,7 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `clipboard` 剪贴板 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `drag_drop` 拖放 | ✅ | ✅ | ✅ | — | — |
 | `dialog` 对话框 | ✅ | ✅ | ✅ | — | — |
-| `autostart` 开机自启 | ✅ | — | ✅ | — | — |
+| `autostart` 开机自启 | ✅ | ✅ | ✅ | — | — |
 | `deep_link` 深链 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `single_instance` 单实例 | ✅ | ✅ | ✅ | — | — |
 | `global_hotkey` 全局快捷键 | ✅ | ✅ | ✅ | — | — |
@@ -773,6 +773,13 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
   - macOS `Info.plist` 写 `CFBundleDocumentTypes`（`CFBundleTypeExtensions` + `LSItemContentTypes` 自定义 UTI `<app_id>.<ext>`）与 `UTExportedTypeDeclarations`；后端 `ZiltAppDelegate` 实现 `application:openFiles:` → `openFiles` 事件 `{files:[绝对路径…]}`；
   - Linux deb/AppDir/rpm 的 `.desktop` 写 `MimeType=x-scheme-handler/<scheme>;application/x-<ext>;` 与 `Exec=<exe> %U`，deb `postinst` 对每个扩展名执行 `xdg-mime default <desktop> application/x-<ext>`；运行时 `deep_link.parseArgs` 把已存在文件路径放进 `deepLink` 事件的 `files`；
   - Windows NSIS `ZILT_INSTALLER_EXT` 同步支持多扩展名注册。
+- **macOS 平台一致性 I（1.0.1-d）**：
+  - `autostart`：`~/Library/LaunchAgents/<app_id>.plist`（`RunAtLoad=true`，`ProgramArguments=[exe, args…]`；`src/zilt/platform/macos/autostart.zig` 负责路径/渲染/解析，后端 `system_fn .autostart` 实现 query/enable/disable/toggle，与 Linux/Windows 的 `{enabled, command}` 语义一致）；
+  - `window_key_bindings`：`NSWindow` 运行时子类 `ZiltWindow` 覆写 `keyDown:` / `performKeyEquivalent:`（未匹配时调用父类实现），按 `window.create({keyBindings})` 匹配并发送 `windowKeyBinding {id}` 事件；`src/zilt/keybinding.zig` 为纯匹配逻辑（修饰符必须完全一致）；
+  - `resize_dragging`：主线程 `nextEventMatchingMask` 鼠标跟踪循环按边缘调整 frame（`src/zilt/window_geometry.zig` 纯几何计算，最小 120×80）；
+  - `prevent_overflow`：窗口 move/resize 后按 `NSScreen.visibleFrame` 夹回工作区；
+  - `hide_on_focus_lost`：`windowDidResignKey` 时 `orderOut:`；
+  - `fs_watch`：同一次 kqueue 重扫内按 inode（非 0 且类型相同）把消失+新增配对为 `renamed_old` / `renamed_new`，与 Linux inotify 语义对齐。
 
 ---
 
@@ -818,8 +825,9 @@ zilt plugin new my-zig-plugin --zig --plugin-kit-path <packages/plugin-kit 目�
 - **仍不登记**（无实现证据，降级 `SystemNotAvailable`）：`window_material`（走 `config.vibrancy`，
   不是同一枚举）、`cdp`（除前述截图子集）、`child_webview`/`data_partition`/
   `mcp`/`webdriver`/`real_scheme`/`background_throttling`/
-  `profile_settings`/`window_mask`/`hide_on_focus_lost`/`window_key_bindings`/`resize_dragging`/
-  `prevent_overflow`/`tray_attach_window`/`per_window_proxy`/`autostart`/`binary_ipc`。
+  `profile_settings`/`window_mask`/`tray_attach_window`/`per_window_proxy`/`binary_ipc`
+  （v1.0.1-d 起 `hide_on_focus_lost`/`window_key_bindings`/`resize_dragging`/`prevent_overflow`/
+  `autostart` 已实装并登记）。
   `fs_watch` 用 kqueue + 目录 diff（不产生 `renamed_*`）；`websocket` 用
   `std.http.Client` 的 TLS 流 + `ws.zig` 协议层（`src/zilt/ws_std.zig`，reader/writer 双线程 +
   发送队列，`insecure_tls` 不支持、无分片/压缩）。

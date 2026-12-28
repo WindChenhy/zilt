@@ -338,6 +338,17 @@ pub const macos_target_capabilities = [_]Capability{
     .dialog,
     // v0.4.9：深链（matchUrl + config.deep_link scheme 匹配 + 冷启动分发）
     .deep_link,
+    // v1.0.1-d：开机自启（LaunchAgent plist：~/Library/LaunchAgents/<app_id>.plist）
+    .autostart,
+    // v1.0.1-d：窗口级按键绑定（ZiltWindow 子类 keyDown:/performKeyEquivalent: →
+    // windowKeyBinding 事件；window.create({keyBindings})）
+    .window_key_bindings,
+    // v1.0.1-d：从边缘拖拽缩放（主线程 nextEventMatchingMask 鼠标跟踪循环）
+    .resize_dragging,
+    // v1.0.1-d：prevent_overflow（窗口 move/resize 后夹回 NSScreen.visibleFrame）
+    .prevent_overflow,
+    // v1.0.1-d：hide_on_focus_lost（windowDidResignKey → orderOut:）
+    .hide_on_focus_lost,
     // v0.5.0：全局热键（InstallEventHandler + Carbon RegisterEventHotKey）
     .global_hotkey,
     // v0.4.8：拖放（registerForDraggedTypes + onPerformDrag → filesDropped 事件）
@@ -391,16 +402,18 @@ pub const macos_target_capabilities = [_]Capability{
 //
 // * `.window_material`：macOS 走 `config.vibrancy`（NSVisualEffectView，sidebar/hud/window），
 //   与 Windows 的 `window_material`（Mica/Acrylic）不是同一能力枚举；不混用。
-// * 仍不登记：`.autostart` / `.binary_ipc` / `.cdp` / `.child_webview` /
+// * 仍不登记：`.binary_ipc` / `.cdp` / `.child_webview` /
 //   `.data_partition` / `.mcp` / `.webdriver` /
 //   `.real_scheme` / `.background_throttling` / `.profile_settings` / `.window_mask` /
-//   `.hide_on_focus_lost` / `.window_key_bindings` / `.resize_dragging` / `.prevent_overflow` /
 //   `.tray_attach_window` / `.per_window_proxy`：backend.zig 无对应实现（system_fn 接
 //   .store/.updater/.info/.cursor_position/.shell/.acl/.fs/.http；其余请求降级为
 //   SystemNotAvailable / NotAvailable）。`.mcp` 需经 `.headless` 复用同一实现，单独不登记。
-//   `.fs_watch` 的 `renamed_*` 语义缺失（kqueue 不区分 rename 与 delete+create），但
-//   added/modified/removed 已实装，故 v0.10.6 起登记；`.read_stream` 仍返回
+//   `.fs_watch` 的 renamed_* 在 v1.0.1-d 起通过同批 diff 的 inode 配对补齐；
+//   `.read_stream` 仍返回
 //   FsStreamNotAvailable（不做假实现）。
+//   v1.0.1-d 起 `.autostart` / `.window_key_bindings` / `.resize_dragging` /
+//   `.prevent_overflow` / `.hide_on_focus_lost` 已实装并登记，`.fs_watch` 补齐
+//   `renamed_old` / `renamed_new`（inode 配对）；
 //   v0.10.4 起 `.capability_acl` / `.fs_scopes` 已实装并登记（见上方清单）；
 //   v0.10.5 起 `.http` 已实装；v0.10.6 起 `.sql` / `.screenshot` / `.find_in_page` /
 //   `.fs_watch` / `.websocket` 已实装；v0.10.7 起 `.webview_eval` / `.csp` /
@@ -576,6 +589,9 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
         .webview_eval,
         // v0.10.7：CSP / 自定义协议 / 无痕 / IPC channel
         .csp,             .custom_protocol, .incognito, .ipc_stream,
+        // v1.0.1-d：LaunchAgent 自启 / 窗口按键绑定 / 边拖拽缩放 / 防溢出 / 失焦隐藏
+        .autostart,       .window_key_bindings, .resize_dragging, .prevent_overflow,
+        .hide_on_focus_lost,
     };
     for (must_have) |cap| {
         if (!check.contains(&macos_target_capabilities, cap)) {
@@ -588,12 +604,11 @@ test "v0.10.4: macOS 清单与实现一致（双向防漂移）" {
     // cursor_position/shell/acl/fs/http；其余降级为 SystemNotAvailable / NotAvailable），
     // 登记即为反向漂移。新增实装时同步从本列表移除并登记到清单。
     const must_not_have = [_]Capability{
-        .autostart,           .binary_ipc,         .cdp,                .child_webview,
-        .data_partition,      .mcp,                .webdriver,          .real_scheme,
-        .background_throttling, .profile_settings, .window_mask,       .hide_on_focus_lost,
-        .window_key_bindings, .resize_dragging,    .prevent_overflow,
-        .tray_attach_window,  .per_window_proxy,   .window_material,    .taskbar,
-        .pe_resources,        .authenticode,       .msix,
+        .binary_ipc,          .cdp,                .child_webview,      .data_partition,
+        .mcp,                 .webdriver,          .real_scheme,        .background_throttling,
+        .profile_settings,    .window_mask,        .tray_attach_window, .per_window_proxy,
+        .window_material,     .taskbar,            .pe_resources,       .authenticode,
+        .msix,
     };
     for (must_not_have) |cap| {
         if (check.contains(&macos_target_capabilities, cap)) {

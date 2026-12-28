@@ -9,7 +9,8 @@
 //! ReadDirectoryChangesW 的 **per-path** 事件（`added` / `modified` / `removed`），
 //! 本模块在事件到达时**重扫该目录**并与快照 diff：
 //!   - 新增条目 → `added`；mtime/size 变化 → `modified`；消失 → `removed`
-//!   - **不产生** `renamed_old` / `renamed_new`（kqueue 不区分 rename 与 delete+create）
+//!   - v1.0.1-d：同一次重扫里「消失的旧路径」与「新增的新路径」若 **inode 相同且类型相同**，
+//!     配对为 `renamed_old` + `renamed_new`（对齐 Linux inotify MOVED_FROM/MOVED_TO）
 //!   - 目录本身增删按相对路径上报，并对新目录补挂 watch（recursive 时）
 //!
 //! 每个被监视目录一个 fd（`O_EVTONLY`）挂 `EVFILT_VNODE`；递归时启动即遍历补挂，
@@ -76,6 +77,8 @@ const VNODE_MASK: u32 = NOTE_WRITE | NOTE_EXTEND | NOTE_DELETE | NOTE_RENAME;
 pub const action_added = "added";
 pub const action_removed = "removed";
 pub const action_modified = "modified";
+pub const action_renamed_old = "renamed_old";
+pub const action_renamed_new = "renamed_new";
 
 /// 一个被监视目录。
 const DirWatch = struct {
@@ -87,10 +90,12 @@ const DirWatch = struct {
 };
 
 /// 快照条目（文件/目录都记；目录只用于「新增目录 → 补挂 watch」）。
+/// v1.0.1-d：inode 用于同一次 diff 内把 delete+create 配对为 rename。
 const Entry = struct {
     mtime_ms: i64,
     size: u64,
     is_dir: bool,
+    inode: u64 = 0,
 };
 
 pub const Watch = struct {
@@ -177,6 +182,7 @@ pub const Watch = struct {
                 .mtime_ms = st.mtime.toMilliseconds(),
                 .size = st.size,
                 .is_dir = is_dir,
+                .inode = @intCast(st.inode),
             }) catch {
                 self.alloc.free(rel);
                 self.alloc.free(abs);
@@ -185,6 +191,7 @@ pub const Watch = struct {
     }
 
     /// 对某个目录做「扫描 → diff → 发事件 → 更新快照」，并在 recursive 时补挂新目录。
+    /// v1.0.1-d：同一批 diff 内按 inode 配对 rename（renamed_old + renamed_new）。
     fn rescan(self: *Watch, dir_abs: []const u8, dir_rel: []const u8) void {
         var scans: std.ArrayListUnmanaged(ScanEntry) = .empty;
         defer {
@@ -196,15 +203,77 @@ pub const Watch = struct {
         }
         self.scanDir(&scans, dir_abs, dir_rel);
 
-        // 1) 新增 / 修改
-        for (scans.items) |s| {
+        // 1) 先找出快照里消失的直接子项（rename 配对需要旧 inode）
+        var removed: std.ArrayListUnmanaged([]u8) = .empty;
+        defer {
+            for (removed.items) |k| self.alloc.free(k);
+            removed.deinit(self.alloc);
+        }
+        {
+            var it = self.snap.iterator();
+            while (it.next()) |kv| {
+                const key = kv.key_ptr.*;
+                const parent = std.fs.path.dirname(key) orelse "";
+                if (!std.mem.eql(u8, parent, dir_rel)) continue;
+                var seen = false;
+                for (scans.items) |s| {
+                    if (std.mem.eql(u8, s.rel, key)) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) {
+                    const copy = self.alloc.dupe(u8, key) catch continue;
+                    removed.append(self.alloc, copy) catch self.alloc.free(copy);
+                }
+            }
+        }
+        const consumed: ?[]bool = self.alloc.alloc(bool, scans.items.len) catch null;
+        defer if (consumed) |c| self.alloc.free(c);
+        if (consumed) |c| @memset(c, false);
+
+        // 2) 重命名配对：同 inode（非 0）且同类型，目标路径为本次新建
+        if (consumed) |c| {
+            for (removed.items) |old_key| {
+                const old_entry = self.snap.get(old_key) orelse continue;
+                if (old_entry.inode == 0) continue;
+                for (scans.items, 0..) |s, idx| {
+                    if (c[idx]) continue;
+                    if (s.inode != old_entry.inode or s.is_dir != old_entry.is_dir) continue;
+                    if (self.snap.get(s.rel) != null) continue;
+                    c[idx] = true;
+                    self.joinEmit(action_renamed_old, "", old_key);
+                    self.joinEmit(action_renamed_new, "", s.rel);
+                    if (s.is_dir and self.recursive) _ = self.addDir(s.abs, s.rel);
+                    const removed_kv = self.snap.fetchRemove(old_key) orelse break;
+                    self.alloc.free(removed_kv.key);
+                    const gop = self.snap.getOrPut(self.alloc, s.rel) catch break;
+                    if (gop.found_existing) {
+                        self.alloc.free(gop.key_ptr.*);
+                    } else {
+                        gop.key_ptr.* = self.alloc.dupe(u8, s.rel) catch {
+                            _ = self.snap.remove(s.rel);
+                            break;
+                        };
+                    }
+                    gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir, .inode = s.inode };
+                    break;
+                }
+            }
+        }
+
+        // 3) 其余新增 / 修改（跳过已作为 rename 目标消费的扫描项）
+        for (scans.items, 0..) |s, idx| {
+            if (consumed) |c| {
+                if (c[idx]) continue;
+            }
             const gop = self.snap.getOrPut(self.alloc, s.rel) catch continue;
             if (!gop.found_existing) {
                 gop.key_ptr.* = self.alloc.dupe(u8, s.rel) catch {
                     _ = self.snap.remove(s.rel);
                     continue;
                 };
-                gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir };
+                gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir, .inode = s.inode };
                 // 新目录：递归时补挂 watch（其内容由后续事件驱动）
                 if (s.is_dir and self.recursive) {
                     const rel = gop.key_ptr.*;
@@ -212,33 +281,17 @@ pub const Watch = struct {
                 }
                 self.joinEmit(action_added, "", s.rel);
             } else if (gop.value_ptr.mtime_ms != s.mtime_ms or gop.value_ptr.size != s.size) {
-                gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir };
+                gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir, .inode = s.inode };
                 self.joinEmit(action_modified, "", s.rel);
             }
         }
 
-        // 2) 删除：快照里属于该目录、但本次扫描没出现的直接子项
-        var to_remove: std.ArrayListUnmanaged([]const u8) = .empty;
-        defer to_remove.deinit(self.alloc);
-        var it = self.snap.iterator();
-        while (it.next()) |kv| {
-            const key = kv.key_ptr.*;
-            const parent = std.fs.path.dirname(key) orelse "";
-            if (!std.mem.eql(u8, parent, dir_rel)) continue;
-            var seen = false;
-            for (scans.items) |s| {
-                if (std.mem.eql(u8, s.rel, key)) {
-                    seen = true;
-                    break;
-                }
-            }
-            if (!seen) to_remove.append(self.alloc, key) catch continue;
-        }
-        for (to_remove.items) |key| {
+        // 4) 仍未配对的消失条目 → removed
+        for (removed.items) |key| {
             const owned = self.snap.fetchRemove(key) orelse continue;
             self.joinEmit(action_removed, "", key);
             self.alloc.free(owned.key);
-            // 被删目录 → 关掉它的 fd（仍挂在 dirs 里的按 abs 匹配）
+            // 被删目录 → 关掉它的 fd（仍挂在 dirs 里的按 rel 匹配）
             if (owned.value.is_dir) self.dropDir(key);
         }
     }
@@ -292,6 +345,7 @@ const ScanEntry = struct {
     mtime_ms: i64,
     size: u64,
     is_dir: bool,
+    inode: u64 = 0,
 };
 
 /// 启动监视（线程随 start 创建）。
@@ -376,29 +430,63 @@ fn testDiff(
     scans: []const ScanEntry,
     out: *std.ArrayListUnmanaged([]const u8),
 ) !void {
-    for (scans) |s| {
-        const gop = try snap.getOrPut(alloc, s.rel);
-        if (!gop.found_existing) {
-            gop.key_ptr.* = try alloc.dupe(u8, s.rel);
-            gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir };
-            try out.append(alloc, try std.fmt.allocPrint(alloc, "added:{s}", .{s.rel}));
-        } else if (gop.value_ptr.mtime_ms != s.mtime_ms or gop.value_ptr.size != s.size) {
-            gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir };
-            try out.append(alloc, try std.fmt.allocPrint(alloc, "modified:{s}", .{s.rel}));
-        }
+    // 与 rescan 同一套 diff：先收集消失项 → inode 配对 rename → 新增/修改 → 剩余删除
+    var removed: std.ArrayListUnmanaged([]u8) = .empty;
+    defer {
+        for (removed.items) |k| alloc.free(k);
+        removed.deinit(alloc);
     }
-    var it = snap.iterator();
-    while (it.next()) |kv| {
-        const parent = std.fs.path.dirname(kv.key_ptr.*) orelse "";
+    var it0 = snap.iterator();
+    while (it0.next()) |kv| {
+        const key = kv.key_ptr.*;
+        const parent = std.fs.path.dirname(key) orelse "";
         if (!std.mem.eql(u8, parent, dir_rel)) continue;
         var seen = false;
         for (scans) |s| {
-            if (std.mem.eql(u8, s.rel, kv.key_ptr.*)) {
+            if (std.mem.eql(u8, s.rel, key)) {
                 seen = true;
                 break;
             }
         }
-        if (!seen) try out.append(alloc, try std.fmt.allocPrint(alloc, "removed:{s}", .{kv.key_ptr.*}));
+        if (!seen) try removed.append(alloc, try alloc.dupe(u8, key));
+    }
+    const consumed = try alloc.alloc(bool, scans.len);
+    defer alloc.free(consumed);
+    @memset(consumed, false);
+    for (removed.items) |old_key| {
+        const old_entry = snap.get(old_key) orelse continue;
+        if (old_entry.inode == 0) continue;
+        for (scans, 0..) |s, idx| {
+            if (consumed[idx]) continue;
+            if (s.inode != old_entry.inode or s.is_dir != old_entry.is_dir) continue;
+            if (snap.get(s.rel) != null) continue;
+            consumed[idx] = true;
+            try out.append(alloc, try std.fmt.allocPrint(alloc, "renamed_old:{s}", .{old_key}));
+            try out.append(alloc, try std.fmt.allocPrint(alloc, "renamed_new:{s}", .{s.rel}));
+            const removed_kv = snap.fetchRemove(old_key) orelse break;
+            alloc.free(removed_kv.key);
+            const gop = try snap.getOrPut(alloc, s.rel);
+            if (!gop.found_existing) gop.key_ptr.* = try alloc.dupe(u8, s.rel);
+            gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir, .inode = s.inode };
+            break;
+        }
+    }
+    for (scans, 0..) |s, idx| {
+        if (consumed[idx]) continue;
+        const gop = try snap.getOrPut(alloc, s.rel);
+        if (!gop.found_existing) {
+            gop.key_ptr.* = try alloc.dupe(u8, s.rel);
+            gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir, .inode = s.inode };
+            try out.append(alloc, try std.fmt.allocPrint(alloc, "added:{s}", .{s.rel}));
+        } else if (gop.value_ptr.mtime_ms != s.mtime_ms or gop.value_ptr.size != s.size) {
+            gop.value_ptr.* = .{ .mtime_ms = s.mtime_ms, .size = s.size, .is_dir = s.is_dir, .inode = s.inode };
+            try out.append(alloc, try std.fmt.allocPrint(alloc, "modified:{s}", .{s.rel}));
+        }
+    }
+    for (removed.items) |key| {
+        const owned = snap.fetchRemove(key) orelse continue;
+        try out.append(alloc, try std.fmt.allocPrint(alloc, "removed:{s}", .{owned.key}));
+        alloc.free(owned.key);
     }
 }
 
@@ -449,4 +537,55 @@ test "fs_watch(macos): diff 产出 added/modified/removed" {
     try testDiff(&snap, testing.allocator, "sub", &third, &out);
     try testing.expectEqual(@as(usize, 1), out.items.len);
     try testing.expectEqualStrings("added:sub/x.txt", out.items[0]);
+}
+
+test "fs_watch(macos): v1.0.1-d 同 inode 消失+新增配对为 renamed_old/renamed_new" {
+    var snap: std.StringHashMapUnmanaged(Entry) = .empty;
+    defer {
+        var it = snap.iterator();
+        while (it.next()) |kv| testing.allocator.free(kv.key_ptr.*);
+        snap.deinit(testing.allocator);
+    }
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer {
+        for (out.items) |s| testing.allocator.free(s);
+        out.deinit(testing.allocator);
+    }
+
+    // 首次：old.txt(inode=7) 与 keep.txt(inode=9)
+    var first = [_]ScanEntry{ scan("old.txt", 100, 10), scan("keep.txt", 200, 20) };
+    first[0].inode = 7;
+    first[1].inode = 9;
+    try testDiff(&snap, testing.allocator, "", &first, &out);
+    for (out.items) |s| testing.allocator.free(s);
+    out.clearRetainingCapacity();
+
+    // 第二次：old.txt → new.txt（同 inode 7），keep.txt 不变
+    var second = [_]ScanEntry{ scan("new.txt", 100, 10), scan("keep.txt", 200, 20) };
+    second[0].inode = 7;
+    second[1].inode = 9;
+    try testDiff(&snap, testing.allocator, "", &second, &out);
+    try testing.expectEqual(@as(usize, 2), out.items.len);
+    try testing.expectEqualStrings("renamed_old:old.txt", out.items[0]);
+    try testing.expectEqualStrings("renamed_new:new.txt", out.items[1]);
+    // 快照：旧键已移除，新键存在且带 inode
+    try testing.expect(snap.get("old.txt") == null);
+    try testing.expectEqual(@as(u64, 7), snap.get("new.txt").?.inode);
+
+    // 第三次：同 inode 但类型不同（目录 vs 文件）不配对 → removed + added
+    for (out.items) |s| testing.allocator.free(s);
+    out.clearRetainingCapacity();
+    var third = [_]ScanEntry{ scan("dir_or_file", 100, 10), scan("keep.txt", 200, 20) };
+    third[0].inode = 7;
+    third[0].is_dir = true;
+    third[1].inode = 9;
+    try testDiff(&snap, testing.allocator, "", &third, &out);
+    try testing.expectEqual(@as(usize, 2), out.items.len);
+    var has_old = false;
+    var has_new = false;
+    for (out.items) |s| {
+        if (std.mem.eql(u8, s, "removed:new.txt")) has_old = true;
+        if (std.mem.eql(u8, s, "added:dir_or_file")) has_new = true;
+    }
+    try testing.expect(has_old and has_new);
 }

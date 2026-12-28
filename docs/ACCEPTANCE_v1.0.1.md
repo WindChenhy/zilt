@@ -43,7 +43,15 @@
 
 ## 1.0.1-d macOS 平台一致性 I：autostart / 窗口行为 / fs_watch
 
-- [ ] macOS `autostart`（LaunchAgent）、`window_key_bindings`、`resize_dragging`、`prevent_overflow`、`hide_on_focus_lost`；`fs_watch` rename 合成 `renamed_old/renamed_new`；能力清单/文档计数同步。
+- [x] `src/zilt/platform/macos/autostart.zig`：LaunchAgent 路径（`~/Library/LaunchAgents/<app_id>.plist`）、plist 渲染（XML 转义 + 多参数）、解析与状态判定；后端 `system_fn .autostart` 实现 query / enable / disable / toggle（返回 `{enabled, command}` 与 Linux/Windows 同语义）。
+- [x] `src/zilt/keybinding.zig`：窗口级按键绑定纯匹配（单字符大写 / F1-F12；修饰符必须完全一致）；macOS `ZiltWindow` 运行时子类覆写 `keyDown:` / `performKeyEquivalent:`（未匹配时经 `class_getInstanceMethod` + `method_getImplementation` 调用 `NSWindow` 父类实现），匹配后发送 `windowKeyBinding {id}`；`window.create({keyBindings})` 存入 `WinState.key_bindings`。
+- [x] `resize_dragging`：主线程 `nextEventMatchingMask` 鼠标跟踪循环（`NSLeftMouseDragged`/`NSLeftMouseUp` + `mouseLocation` 绝对位移），几何计算提取到 `src/zilt/window_geometry.zig`（`resizeByEdge` 四边/角 + 最小 120×80）；替换原“AppKit 无 startResize API”占位。
+- [x] `prevent_overflow`：`windowDidMove` / `windowDidResize` 后按 `NSScreen.visibleFrame` 调用 `clampToVisible` 夹回工作区（无变化不触发 setFrame，避免通知循环）。
+- [x] `hide_on_focus_lost`：`windowDidResignKey` 时对带标记窗口 `orderOut:`。
+- [x] `src/zilt/platform/macos/fs_watch.zig`：`Entry`/`ScanEntry` 记录 inode；同一次重扫内消失+新增同 inode 同类型配对为 `renamed_old` + `renamed_new`（其余仍 `removed`/`added`）；递归新目录补挂 watch；纯 `testDiff` 同步支持并新增 rename 配对用例（含类型不同不配对的反例）。
+- [x] 能力清单/文档同步：`macos_target_capabilities` 新增 `autostart` / `window_key_bindings` / `resize_dragging` / `prevent_overflow` / `hide_on_focus_lost`（41→46），`must_have`/`must_not_have` 漂移测试、ZILT §2 表与计数、README 平台表/能力矩阵、`API_FREEZE.md` 计数同步。
+- [x] 本地验证：`zig test src/zilt/keybinding.zig` 2/2、`zig test src/zilt/window_geometry.zig` 2/2、`zig build test` **664/667**（2 skip，仅既有 AppContainer 失败）、`zig build check-docs` / `check-governance` 通过、`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 与 11 个 macOS 测试二进制编译通过。
+- [ ] 远端 CI 取证（推送后回填 run ID）：macOS 冒烟（修正 `registerClasses` 顺序后 `ZiltWebView` 子类注册失败回归已修）、Windows / Linux GTK4 单测全绿。
 
 ## 1.0.1-e macOS 平台一致性 II 与 WebView profile
 

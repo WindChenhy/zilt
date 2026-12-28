@@ -99,7 +99,7 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 |---|---|---|---|
 | Windows | 10 / 11 | WebView2（四供应模式：download / embed / offline / skip） | 63 |
 | Linux | GTK4 + WebKitGTK 6.0（Ubuntu 24.04 / Debian 13+） | WebKitGTK；GTK3 legacy 一周期 | 54 |
-| macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 41 |
+| macOS | 10.13+（`LSMinimumSystemVersion` 默认值） | WKWebView（另提供 MAS 变体） | 46 |
 | iOS / iPadOS | 15.0+ | WKWebView | 28 |
 | Android | 8.0+（minSdk 26，targetSdk 35） | Android WebView | 28 |
 
@@ -110,11 +110,11 @@ zilt mobile run -p android --dry-run   # 只打印命令（CI / 排查用）
 
 | 能力组 | 项数 | Win | Linux | macOS | iOS | Android |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|
-| 窗口与外观 | 11 | 11/11 | 10/11 | 5/11 | 2/11 | 2/11 |
+| 窗口与外观 | 11 | 11/11 | 10/11 | 9/11 | 2/11 | 2/11 |
 | WebView / 内容 | 16 | 16/16 | 13/16 | 9/16 | 0/16 | 0/16 |
 | IPC / 资产 | 4 | 4/4 | 3/4 | 3/4 | 2/4 | 2/4 |
 | 安全 / 数据 | 7 | 7/7 | 7/7 | 7/7 | 6/7 | 6/7 |
-| 系统集成 | 17 | 17/17 | 16/17 | 14/17 | 4/17 | 4/17 |
+| 系统集成 | 17 | 17/17 | 16/17 | 15/17 | 4/17 | 4/17 |
 | 运行 / 更新 / 分发 | 8 | 8/8 | 5/8 | 3/8 | 0/8 | 0/8 |
 | 移动专属 | 14 | 0/14 | 0/14 | 0/14 | 14/14 | 14/14 |
 

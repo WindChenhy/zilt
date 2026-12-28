@@ -41,6 +41,9 @@ const fs_shared = @import("../../fs_shared.zig");
 const http_shared = @import("../../http_shared.zig");
 const mac_sqlite = @import("../../sqlite_ffi.zig");
 const fs_watch_mod = @import("fs_watch.zig");
+const launch_agent = @import("autostart.zig");
+const keybinding = @import("../../keybinding.zig");
+const geom = @import("../../window_geometry.zig");
 const ws_std = @import("../../ws_std.zig");
 const net = @import("../../net.zig");
 const builtin = @import("builtin");
@@ -207,15 +210,17 @@ fn Backend(comptime config: Config) type {
             inst.app = msg0(Id, objc.cls("NSApplication"), "sharedApplication");
             // NSApplicationActivationPolicyRegular = 0：无 .app bundle 也能进 Dock/前台
             _ = msg1(bool, inst.app, "setActivationPolicy:", @as(c_long, 0));
+            // 冒烟模式手动泵事件、不走 [NSApp run]，必须显式 finishLaunching
+            //（否则窗口不参与显示、截图空白）；正常模式交给 run 自己完成。
+            // 注意顺序：finishLaunching 必须先于 registerClasses（否则 WebKit 的
+            // WKWebView 类尚未就绪，defineSubclass("ZiltWebView","WKWebView") 失败）。
+            if (inst.smoke_ms != 0) msg0(void, inst.app, "finishLaunching");
+            log.print("[macos] NSApplication ready (policy=regular)", .{});
             registerClasses();
             // v1.0.1-c：设置 NSApplication delegate——Finder 双击/拖到 Dock 打开关联文件时
             // 系统调用 application:openFiles:，后端转发为 openFiles 事件（{files:[...]}）。
             inst.app_delegate = objc.allocInit(objc.cls("ZiltAppDelegate"));
             _ = msg1(void, inst.app, "setDelegate:", inst.app_delegate);
-            // 冒烟模式手动泵事件、不走 [NSApp run]，必须显式 finishLaunching
-            //（否则窗口不参与显示、截图空白）；正常模式交给 run 自己完成。
-            if (inst.smoke_ms != 0) msg0(void, inst.app, "finishLaunching");
-            log.print("[macos] NSApplication ready (policy=regular)", .{});
             // v0.5.8：单实例锁先于菜单/托盘/热键——第二实例不该先建一遍托盘再退出
             if (config.single_instance and !inst.acquireSingleLock()) {
                 log.print("[macos] single instance: lock held, exiting", .{});
@@ -270,6 +275,10 @@ fn Backend(comptime config: Config) type {
             win: Id,
             webview: Id,
             saved: SavedFrame = .{},
+            // v1.0.1-d：window.create 选项 → 失焦隐藏 / 溢出夹取 / 窗口级按键绑定
+            hide_on_focus_lost: bool = false,
+            prevent_overflow: bool = false,
+            key_bindings: []const Config.Hotkey = &.{},
         };
 
         /// v0.10.7：`window.zilt.eval` 的待回包（JS 侧 postMessage 回传，避免 block ABI）
@@ -614,11 +623,207 @@ fn Backend(comptime config: Config) type {
             }
         }
 
+        fn stateForWindow(self: *Self, win: Id) ?*WinState {
+            for (self.wins.items) |*it| {
+                if (it.win == win) return it;
+            }
+            return null;
+        }
+
+        /// v1.0.1-d：prevent_overflow——把窗口夹回所在屏幕的 visibleFrame；发生夹取返回 true。
+        fn enforcePreventOverflow(self: *Self, win: Id) bool {
+            const st = self.stateForWindow(win) orelse return false;
+            if (!st.prevent_overflow) return false;
+            const screen = msg0(?Id, win, "screen") orelse (msg0(?Id, objc.cls("NSScreen"), "mainScreen") orelse return false);
+            const vis = structMsg(NSRect, screen, "visibleFrame");
+            const f = frameOf(win);
+            const cur = geom.Rect{ .x = f.origin.x, .y = f.origin.y, .w = f.size.w, .h = f.size.h };
+            const clamped = geom.clampToVisible(cur, .{
+                .x = vis.origin.x,
+                .y = vis.origin.y,
+                .w = vis.size.w,
+                .h = vis.size.h,
+            });
+            if (@abs(clamped.x - cur.x) < 0.001 and @abs(clamped.y - cur.y) < 0.001 and
+                @abs(clamped.w - cur.w) < 0.001 and @abs(clamped.h - cur.h) < 0.001) return false;
+            setFrame(win, .{
+                .origin = .{ .x = clamped.x, .y = clamped.y },
+                .size = .{ .w = clamped.w, .h = clamped.h },
+            });
+            return true;
+        }
+
+        /// v1.0.1-d：从窗口边缘拖拽缩放。AppKit 无公开 startResize API，这里在
+        /// 主线程用 nextEventMatchingMask 跟踪鼠标拖动/抬起，按绝对鼠标位移调整 frame。
+        fn startResizeDragging(self: *Self, win: Id, edge: []const u8) bool {
+            if (std.mem.indexOfAny(u8, edge, "nsew") == null) return false;
+            const start_rect = frameOf(win);
+            const base = geom.Rect{
+                .x = start_rect.origin.x,
+                .y = start_rect.origin.y,
+                .w = start_rect.size.w,
+                .h = start_rect.size.h,
+            };
+            const start_pt = structMsg(Pt, objc.cls("NSEvent"), "mouseLocation");
+            const mode = objc.nsStringZ("kCFRunLoopDefaultMode");
+            const distant = msg0(Id, objc.cls("NSDate"), "distantFuture");
+            // NSLeftMouseDragged(6) | NSLeftMouseUp(2)
+            const mask: c_ulong = (@as(c_ulong, 1) << 6) | (@as(c_ulong, 1) << 2);
+            while (true) {
+                const pool = objc.objc_autoreleasePoolPush();
+                defer objc.objc_autoreleasePoolPop(pool);
+                const ev = objc.msgSend(*const fn (Id, Sel, c_ulong, Id, Id, bool) callconv(.c) ?Id)(
+                    self.app,
+                    objc.sel("nextEventMatchingMask:untilDate:inMode:dequeue:"),
+                    mask,
+                    distant,
+                    mode,
+                    true,
+                ) orelse break;
+                const cur = structMsg(Pt, objc.cls("NSEvent"), "mouseLocation");
+                const next = geom.resizeByEdge(base, edge, cur.x - start_pt.x, cur.y - start_pt.y, 120, 80);
+                setFrame(win, .{
+                    .origin = .{ .x = next.x, .y = next.y },
+                    .size = .{ .w = next.w, .h = next.h },
+                });
+                const typ: c_ulong = msg0(c_ulong, ev, "type");
+                if (typ == 2) break; // NSLeftMouseUp
+            }
+            log.print("[macos] resize_dragging done edge={s}", .{edge});
+            return true;
+        }
+
+        /// v1.0.1-d：窗口级按键绑定匹配（keyDown / performKeyEquivalent）。
+        fn handleWindowKeyBinding(self: *Self, win: Id, event: Id) bool {
+            const st = self.stateForWindow(win) orelse return false;
+            if (st.key_bindings.len == 0) return false;
+            const typ: c_ulong = msg0(c_ulong, event, "type");
+            if (typ != 10) return false; // NSKeyDown
+            // NSEventModifierFlagShift/Control/Option/Command = 1<<17..1<<20
+            const flags: c_ulong = msg0(c_ulong, event, "modifierFlags");
+            const mods = keybinding.Mods{
+                .shift = (flags & (1 << 17)) != 0,
+                .ctrl = (flags & (1 << 18)) != 0,
+                .alt = (flags & (1 << 19)) != 0,
+                .win = (flags & (1 << 20)) != 0,
+            };
+            var kb_buf: [8]u8 = undefined;
+            const key: []const u8 = blk: {
+                const chars = msg0(?Id, event, "charactersIgnoringModifiers") orelse break :blk "";
+                const cs = msg0(?[*:0]const u8, chars, "UTF8String") orelse break :blk "";
+                const text = std.mem.span(cs);
+                if (text.len == 1) break :blk text;
+                const kc: c_ulong = msg0(c_ulong, event, "keyCode");
+                const fn_key = fnKeyName(@intCast(kc)) orelse break :blk text;
+                @memcpy(kb_buf[0..fn_key.len], fn_key);
+                break :blk kb_buf[0..fn_key.len];
+            };
+            const matched = keybinding.match(st.key_bindings, key, mods) orelse return false;
+            const id_json = std.json.Stringify.valueAlloc(self.alloc, matched, .{}) catch return false;
+            defer self.alloc.free(id_json);
+            const payload = std.fmt.allocPrint(self.alloc, "{{\"id\":{s}}}", .{id_json}) catch return false;
+            defer self.alloc.free(payload);
+            log.print("[keybinding] {s}", .{matched});
+            self.emitWindowEvent(st.id, "windowKeyBinding", payload);
+            return true;
+        }
+
+        fn fnKeyName(kc: u16) ?[]const u8 {
+            return switch (kc) {
+                122 => "F1",
+                120 => "F2",
+                99 => "F3",
+                118 => "F4",
+                96 => "F5",
+                97 => "F6",
+                98 => "F7",
+                100 => "F8",
+                101 => "F9",
+                109 => "F10",
+                103 => "F11",
+                111 => "F12",
+                else => null,
+            };
+        }
+
+        fn onWindowKeyEquivalent(win: Id, _: Sel, event: Id) callconv(.c) bool {
+            if (inst.handleWindowKeyBinding(win, event)) return true;
+            const impl = superImplementation("NSWindow", "performKeyEquivalent:") orelse return false;
+            const f: *const fn (Id, Sel, Id) callconv(.c) bool = @ptrCast(@alignCast(impl));
+            return f(win, objc.sel("performKeyEquivalent:"), event);
+        }
+
+        fn onWindowKeyDown(win: Id, _: Sel, event: Id) callconv(.c) void {
+            if (inst.handleWindowKeyBinding(win, event)) return;
+            const impl = superImplementation("NSWindow", "keyDown:") orelse return;
+            const f: *const fn (Id, Sel, Id) callconv(.c) void = @ptrCast(@alignCast(impl));
+            f(win, objc.sel("keyDown:"), event);
+        }
+
+        fn superImplementation(super_name: [*:0]const u8, sel_name: [*:0]const u8) ?*const anyopaque {
+            const c = objc.cls(super_name);
+            const m = objc.class_getInstanceMethod(c, objc.sel(sel_name)) orelse return null;
+            return objc.method_getImplementation(m);
+        }
+
+        /// v1.0.1-d：autostart（LaunchAgent plist）；返回 {enabled, command} 状态。
+        fn runAutostartOp(self: *Self, op: system_api.AutostartOp, alloc: std.mem.Allocator) !system_api.Result {
+            const io = fs_shared.sharedIo();
+            const exe = std.process.executablePathAlloc(io, self.alloc) catch return error.AutostartNotAvailable;
+            defer self.alloc.free(exe);
+            const path = launch_agent.plistPath(self.alloc, config.app_id) catch return error.AutostartNotAvailable;
+            defer self.alloc.free(path);
+            switch (op) {
+                .query => return try self.autostartResult(alloc, path, exe),
+                .enable => |args| {
+                    if (std.fs.path.dirname(path)) |dir| self.makeDirPath(dir);
+                    const text = launch_agent.renderPlist(self.alloc, config.app_id, exe, args) catch return error.AutostartNotAvailable;
+                    defer self.alloc.free(text);
+                    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text }) catch return error.AutostartNotAvailable;
+                    log.print("[autostart] enabled: {s}", .{path});
+                    return try self.autostartResult(alloc, path, exe);
+                },
+                .disable => {
+                    std.Io.Dir.cwd().deleteFile(io, path) catch {};
+                    log.print("[autostart] disabled (removed {s})", .{path});
+                    return .{ .state = .{ .enabled = false, .command = null } };
+                },
+                .toggle => {
+                    const cur = try self.autostartResult(alloc, path, exe);
+                    if (cur.state.enabled) {
+                        std.Io.Dir.cwd().deleteFile(io, path) catch {};
+                        log.print("[autostart] toggled off", .{});
+                        return .{ .state = .{ .enabled = false, .command = null } };
+                    }
+                    if (std.fs.path.dirname(path)) |dir| self.makeDirPath(dir);
+                    const text = launch_agent.renderPlist(self.alloc, config.app_id, exe, null) catch return error.AutostartNotAvailable;
+                    defer self.alloc.free(text);
+                    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text }) catch return error.AutostartNotAvailable;
+                    log.print("[autostart] toggled on", .{});
+                    return try self.autostartResult(alloc, path, exe);
+                },
+            }
+        }
+
+        fn autostartResult(self: *Self, alloc: std.mem.Allocator, path: []const u8, exe: []const u8) !system_api.Result {
+            const io = fs_shared.sharedIo();
+            const text = std.Io.Dir.cwd().readFileAlloc(io, path, self.alloc, .limited(64 * 1024)) catch null;
+            defer if (text) |t| self.alloc.free(t);
+            const st = launch_agent.stateFromText(text, exe);
+            if (st.command) |cmd| {
+                const cmd_copy = try alloc.dupe(u8, cmd);
+                return .{ .state = .{ .enabled = st.enabled, .command = cmd_copy } };
+            }
+            return .{ .state = .{ .enabled = false, .command = null } };
+        }
+
         /// system_fn：.store / .updater / .info / .cursor_position / .shell
         /// （其余 system_api 面随 v0.5.9+ 对等补，降级为 SystemNotAvailable）。
         fn systemEntry(backend_ptr: *anyopaque, window_id: u32, alloc: std.mem.Allocator, req: system_api.Request) anyerror!system_api.Result {
             const self: *Self = @ptrCast(@alignCast(backend_ptr));
             switch (req) {
+                // v1.0.1-d：开机自启（LaunchAgent plist：~/Library/LaunchAgents/<app_id>.plist）
+                .autostart => |op| return self.runAutostartOp(op, alloc),
                 .store => |op| return self.runStoreOp(op, alloc),
                 .updater => |op| return self.runUpdaterOp(op, alloc),
                 .info => |kind| return .{ .json = try self.collectSystemInfo(kind, alloc, window_id) },
@@ -791,8 +996,8 @@ fn Backend(comptime config: Config) type {
         // v0.10.6：fs.watch / unwatch（kqueue + 目录 diff）
         //
         // 语义与 Linux inotify 对齐：`fsEvent {id, action, path}`（action =
-        // added/modified/removed）；**不产生** renamed_old/renamed_new——kqueue
-        // 不区分 rename 与 delete+create（见 fs_watch.zig 头注释）。
+        // added/modified/removed/renamed_old/renamed_new）；v1.0.1-d 起同一次
+        // 重扫内按 inode 把 delete+create 配对为 rename（见 fs_watch.zig）。
         // 事件在监视线程触发，经 deliverAsync 封送到主线程（同 http 的做法，
         // 不走 emitWindowEvent：它会转发插件宿主，非线程安全）。
         const FsWatchCtx = struct {
@@ -1891,7 +2096,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn createWindow(self: *Self) !void {
-            const raw = msg0(Id, objc.cls("NSWindow"), "alloc");
+            const raw = msg0(Id, objc.cls("ZiltWindow"), "alloc");
             // styleMask: titled(1)|closable(2)|miniaturizable(4)|resizable(8)
             var mask: c_ulong = 1 | 2 | 4;
             if (config.resizable) mask |= 8;
@@ -2898,9 +3103,9 @@ fn Backend(comptime config: Config) type {
                     log.print("[macos] icon: NSWindow 无 per-window icon", .{});
                     return false;
                 },
-                .resize_dragging => {
-                    log.print("[macos] resize_dragging: AppKit 无 startResize API", .{});
-                    return false;
+                .resize_dragging => |edge| {
+                    // v1.0.1-d：主线程鼠标跟踪循环（nextEventMatchingMask 消费拖动/抬起）
+                    return self.startResizeDragging(win, edge);
                 },
                 .simple_fullscreen => |on| {
                     const saved = self.savedPtr(window_id) orelse return false;
@@ -3486,7 +3691,7 @@ fn Backend(comptime config: Config) type {
         }
 
         fn newNSWindow(_: *Self, title: []const u8, w: u32, h: u32, resizable: bool) !Id {
-            const raw = msg0(Id, objc.cls("NSWindow"), "alloc");
+            const raw = msg0(Id, objc.cls("ZiltWindow"), "alloc");
             var mask: c_ulong = 1 | 2 | 4;
             if (resizable) mask |= 8;
             const win = objc.msgSend(*const fn (Id, Sel, Rect, c_ulong, c_ulong, bool) callconv(.c) Id)(
@@ -3523,7 +3728,18 @@ fn Backend(comptime config: Config) type {
             self.loadUrlIn(wv, opts.url) catch {};
             const id = self.next_win_id;
             self.next_win_id += 1;
-            self.wins.append(self.alloc, .{ .id = id, .win = win, .webview = wv }) catch return null;
+            const kb_copy: []const Config.Hotkey = if (opts.key_bindings) |kb|
+                (self.alloc.dupe(Config.Hotkey, kb) catch &.{})
+            else
+                &.{};
+            self.wins.append(self.alloc, .{
+                .id = id,
+                .win = win,
+                .webview = wv,
+                .hide_on_focus_lost = opts.hide_on_focus_lost,
+                .prevent_overflow = opts.prevent_overflow,
+                .key_bindings = kb_copy,
+            }) catch return null;
             if (!opts.visible) _ = msg1(void, win, "orderOut:", @as(?Id, null));
             log.print("[macos] window created id={d} {d}x{d}", .{ id, opts.width, opts.height });
             return id;
@@ -3617,6 +3833,11 @@ fn Backend(comptime config: Config) type {
         // 运行时类 + 回调
         // ------------------------------------------------------------------
         fn registerClasses() void {
+            // v1.0.1-d：NSWindow 子类——窗口级按键绑定（window.create({keyBindings})）
+            _ = objc.defineSubclass("ZiltWindow", "NSWindow", &.{}, &.{
+                .{ .name = "performKeyEquivalent:", .imp = imp(&onWindowKeyEquivalent), .types = "c@:@" },
+                .{ .name = "keyDown:", .imp = imp(&onWindowKeyDown), .types = "v@:@" },
+            });
             _ = objc.defineClass("ZiltWindowDelegate", null, &.{
                 .{ .name = "windowWillClose:", .imp = imp(&onWindowClose), .types = "v@:@" },
                 .{ .name = "windowDidMove:", .imp = imp(&onWindowDidMove), .types = "v@:@" },
@@ -3667,6 +3888,8 @@ fn Backend(comptime config: Config) type {
             // 窗口 delegate 的 did*: 传的是 NSNotification，不是 NSWindow
             const window = msg0(?Id, note, "object") orelse return;
             inst.ev_moved += 1;
+            // v1.0.1-d：prevent_overflow——夹回显示器工作区（setFrame 触发的下一次通知带最终位置）
+            if (inst.enforcePreventOverflow(window)) return;
             // v0.10.7：moveDebounce（前缘节流；0 = 关闭）
             if (inst.move_debounce_ms > 0) {
                 const now = std.Io.Timestamp.now(fs_shared.sharedIo(), .real).toMilliseconds();
@@ -3688,6 +3911,8 @@ fn Backend(comptime config: Config) type {
             // 窗口 delegate 的 did*: 传的是 NSNotification，不是 NSWindow
             const window = msg0(?Id, note, "object") orelse return;
             inst.ev_resized += 1;
+            // v1.0.1-d：prevent_overflow——尺寸/位置超工作区时夹回
+            if (inst.enforcePreventOverflow(window)) return;
             const f = frameOf(window);
             const id = inst.windowIdOfWindow(window);
             const payload = std.fmt.allocPrint(inst.alloc, "{{\"id\":{d},\"width\":{d},\"height\":{d}}}", .{
@@ -3717,6 +3942,10 @@ fn Backend(comptime config: Config) type {
             const payload = std.fmt.allocPrint(inst.alloc, "{{\"id\":{d}}}", .{id}) catch return;
             defer inst.alloc.free(payload);
             inst.emitWindowEvent(id, "windowBlur", payload);
+            // v1.0.1-d：hide_on_focus_lost（托盘弹窗类窗口失焦即隐藏）
+            if (inst.stateForWindow(window)) |st| {
+                if (st.hide_on_focus_lost) _ = msg1(void, window, "orderOut:", @as(?Id, null));
+            }
         }
 
         fn onWindowClose(_: Id, _: Sel, window: Id) callconv(.c) void {

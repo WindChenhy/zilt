@@ -17,6 +17,9 @@ pub extern "c" fn objc_msgSend_stret() void;
 pub extern "c" fn objc_allocateClassPair(super: ?Class, name: [*:0]const u8, extra: usize) ?Class;
 pub extern "c" fn objc_registerClassPair(cls: Class) void;
 pub extern "c" fn class_addMethod(cls: Class, name: Sel, imp: ?*const anyopaque, types: [*:0]const u8) bool;
+/// v1.0.1-d：在 NSWindow 子类覆写方法里取父类实现（keyDown: / performKeyEquivalent:）
+pub extern "c" fn class_getInstanceMethod(cls: ?Class, name: Sel) ?*anyopaque;
+pub extern "c" fn method_getImplementation(m: *anyopaque) ?*const anyopaque;
 pub extern "c" fn class_addProtocol(cls: Class, proto: ?Protocol) bool;
 pub extern "c" fn objc_getProtocol(name: [*:0]const u8) ?Protocol;
 /// v0.4.5 基建：手动 autorelease pool（libobjc 导出的 C 函数）

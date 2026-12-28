@@ -130,7 +130,11 @@ test {
     // v0.10.6：macOS kqueue 目录监视（diff 语义单测；真机事件由 CI 覆盖）
     if (builtin.os.tag == .macos) {
         _ = @import("platform/macos/fs_watch.zig");
+        _ = @import("platform/macos/autostart.zig");
     }
+    // v1.0.1-d：窗口级按键绑定匹配 / 窗口几何（纯逻辑）
+    _ = @import("keybinding.zig");
+    _ = @import("window_geometry.zig");
 
     // v0.7.0：插件 manifest（纯逻辑——解析/校验/ACL 装载层）+ 宿主协议纯逻辑
     _ = @import("plugin_manifest.zig");
