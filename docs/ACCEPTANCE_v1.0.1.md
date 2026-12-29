@@ -28,7 +28,7 @@
   - `Publish GitHub Release` 后用 `gh release view/edit` 把签名/公证状态段追加到 Release 说明；
   - Windows `test` 与 Linux GTK4 步骤新增 `Release signing state tests (v1.0.1)`。
 - [x] 文档：新增 [`RELEASE_PIPELINE.md`](RELEASE_PIPELINE.md)（流程、secrets 表、严格门禁、本地验证命令），同步 `ROADMAP.md` 与 `ZILT.md` 文档索引。
-- [x] 远端 CI 取证：提交 `37f6fa0` 的 CI run `52277251938` **success**（Windows / Linux GTK4 含 `Release signing state tests (v1.0.1)` 通过）、macOS run `52277251875` **success**（arm64 队列超时经 infra rerun 后通过）。tag 发布作业（`macos-release` 构建 + `release` 聚合/签名状态/Release 说明）在 1.0.1 发布时执行并回填。
+- [x] 远端 CI 取证：提交 `37f6fa0` 的 CI run `52277251938` **success**（Windows / Linux GTK4 含 `Release signing state tests (v1.0.1)` 通过）、macOS run `52277251875` **success**（arm64 队列超时经 infra rerun 后通过）。tag 发布作业（`macos-release` 构建 + `release` 聚合/签名状态/Release 说明）已在 1.0.1 发布时执行并验证，取证见 1.0.1-j。
 
 ## 1.0.1-c 桌面文件关联（macOS / Linux）
 
@@ -111,7 +111,12 @@
 - [x] 文档：新增 [`RELEASE_NOTES_1.0.1.md`](RELEASE_NOTES_1.0.1.md)；`COMPARISON_TAURI2_WAILS3.md` 收口行更新（开发体验 / 文件关联 / 更新器 / 命令行截图 / §10 映射状态）；`ROADMAP.md` 1.0.1 各切片状态回填。
 - [x] 本地门禁：`zig build test` **672/675**（2 skip，仅既有 AppContainer 环境失败）；`zig build check-docs` / `check-governance`；`node scripts/audit-selfcheck.mjs`（static）**OK**；`node scripts/check-security-evidence.mjs`（failures: []）；`zig build -Dtarget=aarch64-macos -p .zilt-out/macos`；`zig build mobile-ios-lib`；`zig build`。
 - [x] 远端全平台 CI：收口提交 `0bbbb53`：CI run `52287773297` **success**、iOS `52287773041` **success**、Android `52287773075` **success**；macOS `52287773037` 仅 `[plugin-menu] platform=macos location=tray ok=true` 断言失败（attach_window 模式未挂 statusItem.menu，插件探针改读 `tray_menu`）→ 修复提交 `0b74f5f`：macOS `52291438215` **success**、CI `52291438299` **success**（attempt 2；attempt 1 为既有 GTK3 legacy 冒烟抖动）。`0b74f5f` 仅改 macOS 探针，移动端代码与 `0bbbb53` 相同（末次 iOS/Android 均 success）。
-- [ ] tag `v1.0.1` 与 Release 验证：待打 annotated tag 并跑 tag 流水线（`Package`、`macos-release`、`release` 聚合 + `SHA256SUMS.txt` / `release-manifest.json`）；发布后核对附件、校验和与签名状态字段，回填 run ID 与 Release URL。
+- [x] tag `v1.0.1` 与 Release 验证：annotated tag `v1.0.1` 指向提交 `67f160d8e79b855182a989bf5309dc5684a187d1`；tag 发布 CI run `52526182495` **success**（Windows 单测/冒烟/NSIS+zip、Linux GTK4/GTK3/arm64 job、macOS `Package macOS (Universal DMG + MAS pkg)`、`Sign & Release` 全部 success）。`macos-release` 在 `macos-15-intel` 运行（发布过程中修复两处打包器宿主假设：`lipo` 改为显式交叉构建 `aarch64-macos`+`x86_64-macos` 双 slice 合并；`pack_macos.zig` `getEnv` 把空字符串 env 视同未配置，恢复 `ZILT_MACOS_IDENTITY=""` → ad-hoc `--sign -`），日志确认 `lipo` 双架构 `x86_64 arm64`、`CODESIGN=ok`、`Zilt.dmg`（7,687,821 B）、`Zilt.pkg`（6,457,839 B）。
+  - Release URL：<https://github.com/WindChenhy/zilt/releases/tag/v1.0.1>（非草稿，`generate_release_notes` + 自动追加「签名与公证状态」披露表）。
+  - 附件共 10 个：8 个规范命名二进制资产（`Zilt-1.0.1-universal.dmg`、`Zilt-1.0.1-universal.pkg`、`Zilt-1.0.1-x64-setup.exe`、`Zilt-1.0.1-x64.zip`、`Zilt-1.0.1-x64.deb`、`Zilt-1.0.1-x64.rpm`、`Zilt-1.0.1-x64.AppImage`、`Zilt-1.0.1-x64.squashfs`）+ `SHA256SUMS.txt` + `release-manifest.json`。
+  - 本地下载全部附件后执行 `node scripts/release-assets.mjs verify` → **`verify OK (8 assets)`**；manifest `version=1.0.1`、`commit=67f160d8e79b…` 与 tag 提交一致。
+  - 签名状态字段如实披露：`windows=unsigned`、`macos=unsigned`、`macos_notarized=not_configured`、`linux=unsigned`、`fully_signed=false`（仓库未配置签名 secrets，符合预期；未启用 `--require-signed`）。注意：本次签名状态中的 `unsigned` 指无 Developer ID / Authenticode / GPG 证书签名，macOS `.app` 二进制本身有 ad-hoc codesign（`CODESIGN=ok`），`.dmg`/`.pkg` 未公证。
+  - 边界说明：`linux-arm64` job 本次因 QEMU/镜像环境限制按脚本设计 **SKIP** 构建（步骤成功但产物未上传，`download-artifact` `continue-on-error` 兼容），故 Release 未含 Linux arm64 安装包；Android / iOS 的 tag run（`52526182513` / `52526182502`）为非发布资产附加验证，不计入桌面 Release 门禁。
 
 ## 明确不纳入（维护者 2026-12-27 决策）
 
