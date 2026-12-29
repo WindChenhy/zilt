@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# v0.5.5：macOS 上组装 .app、lipo Universal、ad-hoc 签名、产出拖装 DMG、公证（缺省跳过）。CI macos-15 调用。
+# v0.5.5：macOS 上组装 .app、lipo Universal、ad-hoc 签名、产出拖装 DMG、公证（缺省跳过）。CI macos-15-intel 调用。
 #
 #   bash scripts/macos/bundle.sh
 #
@@ -12,10 +12,17 @@ OUT="${ZILT_PACK_OUT:-.zilt-out/macos-dist}"
 echo "== 组装 .app + 签名/DMG 脚本（out=${OUT}）"
 ZILT_PACK_OUT="$OUT" zig build pack
 
-echo "== 构建 x86_64 slice + lipo 成 Universal"
+# 显式交叉构建两个 slice 再合并：不依赖宿主架构（arm64 或 intel runner 产物一致）。
+echo "== 显式构建 arm64 + x86_64 slice + lipo 成 Universal"
+ARM64_PREFIX=.zilt-out/macos-arm64
 X64_PREFIX=.zilt-out/macos-x64
+zig build -Dtarget=aarch64-macos -p "$ARM64_PREFIX"
 zig build -Dtarget=x86_64-macos -p "$X64_PREFIX"
-bash "$OUT/universal.sh" "$(pwd)/$X64_PREFIX/bin/zilt-app"
+APP_EXE="$(find "$OUT" -maxdepth 4 -type f -path '*.app/Contents/MacOS/*' | head -1)"
+[ -n "$APP_EXE" ]
+lipo -create -output "$APP_EXE.universal" "$ARM64_PREFIX/bin/zilt-app" "$X64_PREFIX/bin/zilt-app"
+mv "$APP_EXE.universal" "$APP_EXE"
+lipo -info "$APP_EXE"
 
 echo "== codesign .app（ad-hoc，hardened runtime + entitlements）"
 bash "$OUT/codesign.sh"

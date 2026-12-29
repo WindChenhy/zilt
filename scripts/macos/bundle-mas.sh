@@ -14,10 +14,16 @@ rm -rf "$OUT"
 echo "== MAS pack (out=${OUT})"
 ZILT_MAS=1 ZILT_PACK_OUT="$OUT" zig build pack
 
-echo "== Universal（lipo arm64 + x86_64 slice）"
+echo "== Universal（显式交叉构建 arm64 + x86_64 slice，不依赖宿主架构）"
+ARM64_PREFIX=".zilt-out/macos-mas-arm64"
 X64_PREFIX=".zilt-out/macos-mas-x64"
+zig build -Dtarget=aarch64-macos -p "$ARM64_PREFIX"
 zig build -Dtarget=x86_64-macos -p "$X64_PREFIX"
-bash "$OUT/universal.sh" "$(pwd)/$X64_PREFIX/bin/zilt-app"
+APP_EXE="$(find "$OUT" -maxdepth 4 -type f -path '*.app/Contents/MacOS/*' | head -1)"
+[ -n "$APP_EXE" ]
+lipo -create -output "$APP_EXE.universal" "$ARM64_PREFIX/bin/zilt-app" "$X64_PREFIX/bin/zilt-app"
+mv "$APP_EXE.universal" "$APP_EXE"
+lipo -info "$APP_EXE"
 
 echo "== sandbox entitlements 校验"
 plutil -lint "$OUT/mas-entitlements.plist"
