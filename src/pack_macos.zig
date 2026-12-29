@@ -36,7 +36,11 @@ fn readFileAlloc(alloc: Allocator, path: []const u8, max: usize) ?[]u8 {
 
 fn getEnv(alloc: Allocator, key: [:0]const u8) ?[]u8 {
     const v = std.c.getenv(key.ptr) orelse return null;
-    return alloc.dupe(u8, std.mem.span(v)) catch null;
+    const s = std.mem.span(v);
+    // CI 未配置的 secret 会以空字符串 env 注入（非 unset）；空串一律视同未配置，
+    // 避免 ZILT_MACOS_IDENTITY="" 生成 `--sign ""`（codesign 报 item could not be found in keychain）。
+    if (s.len == 0) return null;
+    return alloc.dupe(u8, s) catch null;
 }
 
 fn pathJoin(alloc: Allocator, a: []const u8, b: []const u8) ![]u8 {

@@ -22,7 +22,7 @@
 - [x] `scripts/test-release-signing.mjs`：**23/23 断言全过**（三平台全量/缺失/半配置、`signingArgs`、`detectPlatforms`、`renderSigningSummary`、与 `release-assets` 的 `--require-signed` 联动、CLI args/json/summary）。
 - [x] `scripts/linux/sign-release-packages.sh`：用 `LINUX_GPG_KEY_ID` + `LINUX_GPG_PRIVATE_KEY` 在临时 `GNUPGHOME` 内就地签 `dist/*_amd64.deb`（`_gpgorigin`）与 `dist/*.rpm`（`rpmsign --addsign`），并用 `gpg --verify` / 独立 rpmdb `rpm -K` 校验。
 - [x] `.github/workflows/ci.yml`：
-  - 新增 `macos-release` 作业（`v*` tag，macos-15）：secret-gated 导入 Developer ID 证书到临时 keychain → `bundle.sh`（Universal `.app` + DMG + codesign/公证）→ `bundle-mas.sh`（MAS pkg）→ 上传 `zilt-macos-universal`（`.dmg` + `.pkg`）→ 清理 keychain；
+  - 新增 `macos-release` 作业（`v*` tag，`macos-15-intel`——规避 macos-15 arm64 队列饥饿；`bundle.sh`/`bundle-mas.sh` 显式交叉构建 `aarch64-macos` + `x86_64-macos` 双 slice 后 `lipo -create`，宿主架构无关）：secret-gated 导入 Developer ID 证书到临时 keychain → `bundle.sh`（Universal `.app` + DMG + codesign/公证）→ `bundle-mas.sh`（MAS pkg）→ 上传 `zilt-macos-universal`（`.dmg` + `.pkg`）→ 清理 keychain；
   - `linux-test` 作业新增 `LINUX_GPG_*` env 与 `Sign release packages (GPG, secret-gated)` 步骤（无 secrets 跳过）；
   - `release` 作业 `needs` 增加 `macos-release`，下载 `zilt-macos-universal` 到 `dist/release-input/macos`；新增 `Resolve signing state` 步骤；`stage` 增加 `--require-platforms windows,linux,macos`，由 `workflow_dispatch.inputs.require_signed` 或 `vars.ZILT_REQUIRE_SIGNED == 'true'` 控制 `--require-signed`；
   - `Publish GitHub Release` 后用 `gh release view/edit` 把签名/公证状态段追加到 Release 说明；
@@ -39,7 +39,7 @@
 - [x] `src/tools/bundle.zig`：Windows NSIS `ZILT_INSTALLER_EXT` 改为 `parseFileExts` 支持多扩展名（旧单值兼容）。
 - [x] 单测：`zig test src/zilt/pack_formats.zig` **36/36**（新增 `v1.0.1-c` 3 项：ext 规范化/MIME、Info.plist 文档类型、`.desktop` MimeType/%U）；Linux `deep_link.zig` 既有测试覆盖文件路径参数分类到 `deepLink.files`。
 - [x] 交叉编译：`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build` 通过。
-- [x] 远端 CI 取证：提交 `75adae0`（含 c + d）macOS run `52279726025` **success**（macOS 冒烟通过，验证 c 的 `openFiles` delegate/注册顺序修复与 d 的全部 macOS 变更）；CI run 对 c 的 Linux GTK3 legacy 出现既有 `Plugin v2 checks` 偶发失败（与 c 无关，见后续汇总）。Linux 打包元数据随 `zig build pack` 步骤生成，待该 CI run 收口回填。
+- [x] 远端 CI 取证：提交 `75adae0`（含 c + d）macOS run `52279726025` **success**（macOS 冒烟通过，验证 c 的 `openFiles` delegate/注册顺序修复与 d 的全部 macOS 变更）；主 CI `52279725882`（`75adae0`）与 `52304105206`（`9cef67e`）**success**，Linux GTK4 `Packaging (deb / AppDir / squashfs / flatpak / rpm spec)` 步骤 success（含 `.desktop` MimeType/%U/postinst 生成链）。
 
 ## 1.0.1-d macOS 平台一致性 I：autostart / 窗口行为 / fs_watch
 
@@ -51,7 +51,7 @@
 - [x] `src/zilt/platform/macos/fs_watch.zig`：`Entry`/`ScanEntry` 记录 inode；同一次重扫内消失+新增同 inode 同类型配对为 `renamed_old` + `renamed_new`（其余仍 `removed`/`added`）；递归新目录补挂 watch；纯 `testDiff` 同步支持并新增 rename 配对用例（含类型不同不配对的反例）。
 - [x] 能力清单/文档同步：`macos_target_capabilities` 新增 `autostart` / `window_key_bindings` / `resize_dragging` / `prevent_overflow` / `hide_on_focus_lost`（41→46），`must_have`/`must_not_have` 漂移测试、ZILT §2 表与计数、README 平台表/能力矩阵、`API_FREEZE.md` 计数同步。
 - [x] 本地验证：`zig test src/zilt/keybinding.zig` 2/2、`zig test src/zilt/window_geometry.zig` 2/2、`zig build test` **664/667**（2 skip，仅既有 AppContainer 失败）、`zig build check-docs` / `check-governance` 通过、`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 与 11 个 macOS 测试二进制编译通过。
-- [ ] 远端 CI 取证：macOS run `52279726025`（提交 `75adae0`，含 c+d）**success**（macOS 冒烟覆盖 d 的 autostart/按键/拖拽/溢出/失焦/fs_watch）；主 CI（Windows / Linux GTK4 单测，run `52279725882` 等）待复跑收口回填。
+- [x] 远端 CI 取证：macOS run `52279726025`（提交 `75adae0`，含 c+d）**success**（macOS 冒烟覆盖 d 的 autostart/按键/拖拽/溢出/失焦/fs_watch）；主 CI `52279725882`（`75adae0`，Windows / Linux GTK4 单测）与 `52304105206`（`9cef67e`）均 **success**。
 
 ## 1.0.1-e macOS 平台一致性 II 与 WebView profile
 
@@ -64,7 +64,7 @@
 - [x] iOS：`window.create({partition, incognito})`（`WinProfile` 按窗口登记，`onViewDidLoad` 应用 `WKWebsiteDataStore`；scene 断开释放）；`webview_request_fn` 挂 `webviewRequestImpl` 实现 `clearStorage`（分区删除 / 默认存储全量清理）；`ios_capabilities` 增 `data_partition`、`incognito`。
 - [x] 能力清单/文档同步：`macos_target_capabilities` 46→50（新增 `data_partition`/`child_webview`/`window_mask`/`tray_attach_window`；`per_window_proxy` 因 WebKit 边界不登记，1.0.1-i 再 +`binary_ipc`→51）、`ios_capabilities` 28→30；`must_have`/`must_not_have` 更新；移动端对等检查允许**平台独占项**（`data_partition`/`incognito` 仅 iOS——Android WebView 无每窗存储/无痕 API，`clearStorage` 仍只清全量），`check_docs` 在清单不等时必须匹配 README 的「移动端（iOS N / Android M，对等 K 项…）」如实说明；`docs/ZILT.md` §2/§4.14/§5.2、`README.md`、`docs/API_FREEZE.md` 计数同步。
 - [x] 本地验证：`zig test src/zilt/webview_profile.zig` 3/3；`zig build test` **669/672**（2 skip，仅既有 AppContainer 环境失败）；`zig build check-docs` / `check-governance` 通过；`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build mobile-ios-lib` 通过。
-- [x] macOS 冒烟新增断言（`runProfileProbe`，并入 window ops `good`）：`tray attach`（主窗口可见性 toggle 并恢复）、`data partition`（partition/proxy 不同 UUID 返回不同且非默认的 store）、`per-window proxy`（信息性日志 `supported=false`，不计入 `ok`）、`profile clear`（`clearStorage({partition})` 返回 `{}`）、`child webview`（create/list/setBounds/focus/setUserAgent/remove + `child_webviews` 计数）、`window mask`（1x1 PNG → mask layer 挂载 + 窗口非 opaque）——**首轮远端结果待回填**。
+- [x] macOS 冒烟新增断言（`runProfileProbe`，并入 window ops `good`）：`tray attach`（主窗口可见性 toggle 并恢复）、`data partition`（partition/proxy 不同 UUID 返回不同且非默认的 store）、`per-window proxy`（信息性日志 `supported=false`，不计入 `ok`）、`profile clear`（`clearStorage({partition})` 返回 `{}`）、`child webview`（create/list/setBounds/focus/setUserAgent/remove + `child_webviews` 计数）、`window mask`（1x1 PNG → mask layer 挂载 + 窗口非 opaque）——远端实测结果见下条取证。
 - [x] 远端 CI 取证：提交 `2073c5d`：CI run `52284069052` **success**（Windows / Linux GTK4 单测）、Android `52284069031` **success**；macOS `52284069325` 仅 `per-window proxy` 探针失败（`WKProxyConfiguration class missing`）→ 按边界改探测并移出能力清单；iOS `52284069060` cancelled（队列基础设施抖动，后续 `f99ee10` iOS `52285182752`、`0bbbb53` iOS `52287773041` **success**）。修复后提交 `0b74f5f`：macOS `52291438215` **success**，冒烟日志确认 `tray attach ok=true` / `data partition ok=true` / `profile clear ok=true` / `child webview ok=true` / `window mask ok=true` / `window ops ok=true`（`per-window proxy supported=false` 为文档化边界）。
 - [ ] 未纳入本切片：Android 窗口级 profile 隔离/删除（WebView 数据目录进程级、无每窗无痕 API；已在 §2.8/README 边界说明，后续若 Android 提供 API 再补）；macOS `per_window_proxy`（WebKit Swift-overlay API 边界，见上）。
 
@@ -73,7 +73,7 @@
 - [x] macOS `src/zilt/platform/macos/backend.zig`：`ZiltUIDelegate` 注册 `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:`；按 `config.webview.new_window` 四态处理并发送 `webview.new_window {url, policy, request_id?, is_user_initiated}`：`deny` 拒绝；`external` 经 `openShellTarget(.url)`（NSWorkspace）打开系统浏览器；`new_window` 经 `spawnPolicyWindow`（`spawnWindowEntry`）新建 Zilt 窗口加载目标 URL；`hook` 登记 `pending_new_windows` 并回传 `request_id`，`webviewRequest` 新增 `.new_window_decision` 分支按回传决策执行（缺省/未知 rid 报 `UnknownNewWindowRequest`，fail-closed 不打开窗口）。
 - [x] 本地编译：`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过（macOS 后端 + 测试二进制编译在 CI 中由 macos.yml 复核）。
 - [ ] iOS / Android 等价策略钩子：**未实施**（本轮仅 macOS；移动端保持平台 WebView 默认行为，边界已写入 ZILT §4.14 与 §2）。
-- [ ] 远端 CI 取证（推送后回填 run ID）：macOS 冒烟无回退。
+- [x] 远端 CI 取证：提交 `b68fa56`（f）CI `52280958609` **success**、macOS `52280958493` **success**；后续含 e 修复的最终提交 `0b74f5f` macOS `52291438215` **success**、CI `52291438299` **success**（macOS 冒烟无回退）。
 
 ## 1.0.1-g 插件宿主 IPC 强制隔离
 
@@ -81,7 +81,7 @@
 - [x] manifest scope 逐项强制：`zilt/fs` 资源命中 `permissions.fs` glob 否则 `ScopeDenied`；`zilt/http` 完整 URL 命中 `permissions.http` glob 否则 `Blocked`；`zilt/settings` 仅按 `contributes.settings` schema 读写；事件出站按 `subscribes` 白名单、入站 `zilt/plugin-event` 按 `provides.events` 白名单。
 - [x] 拒绝审计：新增 `proxyErrorMessage()`（零分配提取 `error.message`）；`proxyWorker` 对错误响应写入插件日志 `proxy <fs|http|settings> denied: <msg>`，`handleReverseLine` 对未知方法写 `reverse RPC denied: MethodNotFound`。
 - [x] 单测：新增 `v1.0.1-g: 反向 RPC 拒绝审计消息提取`（ScopeDenied / Blocked / MethodNotFound / 成功响应不触发 / 畸形错误行）；`zig build test` **665/668**（2 skip，仅既有 AppContainer 失败）。
-- [ ] 远端 CI 取证（推送后回填 run ID）：Windows / Linux GTK4 的 `plugin-registry-e2e`、`plugin-v2-e2e` 与 `zig build test` 全绿。
+- [x] 远端 CI 取证：CI run `52291438299`（`0b74f5f`）与 `52304105206`（`9cef67e`）**success**，Windows / Linux GTK4 的 `Plugin v2 checks (API docs / official plugins / E2E)` 与 `Unit tests` 步骤均 success。
 
 ## 1.0.1-h 跨平台自动化：`zilt shot` macOS/Linux + Agent 非 Windows 输入
 
@@ -90,7 +90,7 @@
 - [x] Linux `src/zilt/platform/linux/backend.zig`：读取 `ZILT_SHOT_*` 并挂超时定时器；主窗口 `load-finished` 后 `maybeArmShot` → settle 定时器 → `startShotSnapshot`（`SnapshotTask.shot=true`）；`snapshotDone` 成功路径写 PNG 并退出、失败路径 `snapshotFail`；GTK4 X11 像素回退 `x11SnapshotFallback(..., shot)` 同样支持落盘退出。
 - [x] Agent MCP：`shot` 工具取消 `win32` 限制（`scripts/agent-mcp.mjs`、`agent-mcp-core.mjs` 描述、`test-agent-mcp.mjs` 断言）；虚拟输入 `input.*` 保持显式 `NotImplemented`（Windows CDP `Input.*`；其它平台文案与平台矩阵文档化）。
 - [x] 本地验证：`zig build` 通过、`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过、`node scripts/test-agent-mcp.mjs` 全过、`zig ast-check src/zilt/platform/linux/backend.zig` 通过。
-- [ ] 远端 CI 取证（推送后回填 run ID）：Windows / Linux GTK4 / macOS 构建、单测与冒烟；Linux / macOS `zilt shot` 实机冒烟由既有 CI 构建与后续人工验证覆盖。
+- [x] 远端 CI 取证：CI run `52291438299`（`0b74f5f`）/ `52304105206`（`9cef67e`）Windows、Linux GTK4 构建/单测/冒烟全 success；macOS `52291438215` 构建/冒烟 success；Linux / macOS `zilt shot` 独立 CLI 冒烟未在 CI 单独执行（如实保留人工验证边界）。
 
 ## 1.0.1-i 跨平台二进制 IPC 与 macOS 更新器补齐
 
@@ -98,7 +98,7 @@
 - [x] runtime（`src/zilt/ipc.zig` 尾部）：注入 `window.__ziltBinaryFrame(adJson, b64)`——逐帧校验 magic/长度/fnv1a32 → 按 rid 累积 → total 核对 → 发射既有 `__zilt.sharedBuffer {rid,size,sum,match}`；**旧 `__ziltSharedBufferArrived` 单次 base64 入口保留回退兼容**。
 - [x] macOS（`src/zilt/platform/macos/backend.zig`）：`context()` 接 `post_binary_fn = postBinaryEntry`；载荷 `binary_frame.encodeAll` → 逐帧 base64 → `bin_queue` 经主线程 `drain` 用 `window.__ziltBinaryFrame` 投递（不重入 evaluate）；冒烟 `probe_js` 增 `window.zilt.binary.request(16 KiB)` 断言 `binOk` 并入 `ipc_ok`。
 - [x] Linux（`src/zilt/platform/linux/backend.zig`）：`binaryPostIdle` 从单次 `__ziltSharedBufferArrived` 切换为逐帧 `__ziltBinaryFrame`（既有 smoke.js `binipc` 断言保持）。
-- [x] 能力清单/文档：`macos_target_capabilities` 51→52、`linux_target_capabilities` 54→55（新增 `binary_ipc`；`must_have`/`must_not_have` 更新）；`ZILT.md` §2.3/§4.14/§5.2、`README.md` 平台表/矩阵/边界、`API_FREEZE.md` 计数同步；非零拷贝边界（仍 base64 文本、32 KiB/帧、帧级校验）明确文档化。
+- [x] 能力清单/文档：`macos_target_capabilities` 50→51、`linux_target_capabilities` 54→55（新增 `binary_ipc`；`must_have`/`must_not_have` 更新）；`ZILT.md` §2.3/§4.14/§5.2、`README.md` 平台表/矩阵/边界、`API_FREEZE.md` 计数同步；非零拷贝边界（仍 base64 文本、32 KiB/帧、帧级校验）明确文档化。
 - [x] macOS 更新器差分：`tryPatchUpdateMacos`（裸二进制：基线 sha 校验 → 补丁下载 → sha256+ed25519 验签 → `patch.applyPatch` → 结果 sha256+ed25519 复核 → `stageBytes`；任一步失败回退全量）；`updaterFlow` 接入 `m.patch` 优先路径；**`.app` 束跳过差分**（codesign/公证覆盖整束，单文件替换会使签名失效 → 日志说明并全量 staging，边界文档化）。
 - [x] macOS 更新器 `auto_restart`：`initUpdater` 记录 `Config.Update.auto_restart`；暂存成功且启用时 `restartToApply` 经 `spawnDetachedMacos` 拉起 `<exe> --zilt-restart <exe>`；`main()` 最早期经 `NSProcessInfo.arguments` 识别 `--zilt-restart` → `runRestartHelperMacos`（等 ppid==1 → 拉起新版观察 3s：退出码 5 重试 ≤5 次、非 0 退出 `rollbackStagedMacos`（`.app` 束或裸二进制）后重拉、存活视为健康）。
 - [x] 本地验证：`zig test src/zilt/binary_frame.zig` 3/3；`zig build test` **672/675**（2 skip，仅既有 AppContainer 环境失败）；`zig build check-docs` / `check-governance`；`zig build -Dtarget=aarch64-macos -p .zilt-out/macos` 通过；`zig build mobile-ios-lib` 通过。

@@ -10,7 +10,7 @@ push tag vX.Y.Z
   ├─ test (Windows)        → 单测/冒烟 + release-assets / release-signing 单测
   ├─ linux-test (GTK4)     → 打包 deb/rpm/AppImage/squashfs/flatpak + （有 secrets 时）GPG 签名 deb/rpm
   ├─ linux-arm64 (QEMU)    → arm64 产物（环境不足时 SKIP）
-  ├─ macos-release (macos-15) → Universal .app + DMG（有证书时 Developer ID 签名 + notarytool 公证）
+  ├─ macos-release (macos-15-intel；脚本显式交叉构建 arm64+x86_64 slice 后 lipo) → Universal .app + DMG（有证书时 Developer ID 签名 + notarytool 公证）
   │                             + MAS pkg（有 MAS identity 时签名）
   ├─ package (Windows)     → NSIS setup.exe + 便携 zip
   └─ release (windows-latest, needs 上述全部)
