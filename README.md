@@ -172,7 +172,7 @@ const g = await window.zilt.invoke('greet', { name: 'Zilt' });   // 或使用生
 
 ## 社区与交流
 
-📖 **官方文档与社区站**：<https://windchenhy.github.io/zilt/>（由 `website/` 通过 GitHub Pages 自动发布）
+📖 **官方文档与社区站**：中文 <https://windchenhy.github.io/zilt/> · English <https://windchenhy.github.io/zilt/en/>（共支持 11 种语言，由 `website/` 通过 GitHub Pages 自动发布）
 
 官方社区直接建在 GitHub 上，欢迎参与讨论、提问和展示作品：
 

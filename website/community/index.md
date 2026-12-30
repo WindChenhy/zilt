@@ -45,7 +45,15 @@ Zilt 的决策、API 冻结承诺与验收证据全部公开在仓库 `docs/` �
 - 📝 [RELEASE_NOTES_1.0.1.md](https://github.com/WindChenhy/zilt/blob/main/docs/RELEASE_NOTES_1.0.1.md)：最新发布说明
 - 🔐 [SECURITY.md](https://github.com/WindChenhy/zilt/blob/main/SECURITY.md)：安全策略与披露流程
 
-## 5. 改善文档就是最简单的第一次贡献
+## 5. 多语言与文档翻译
+
+本网站支持 **11 种语言**（右上角语言切换器可直接切换）：简体中文（根路径）、English（`/en/`）、繁體中文（`/zh-tw/`）、日本語（`/ja/`）、한국어（`/ko/`）、Español（`/es/`）、Français（`/fr/`）、Deutsch（`/de/`）、Português BR（`/pt/`）、Русский（`/ru/`）、Bahasa Indonesia（`/id/`）。
+
+- **全站 8 页已完整翻译**：简体中文、English、繁體中文、日本語。
+- **核心 4 页已完整翻译**（首页、快速开始、平台能力矩阵、社区指南）：韩、西、法、德、巴葡、俄、印尼。这 7 种语言的侧边栏中带有 `(English)` 后缀的条目会明确跳转到英文原文，不伪造翻译内容。
+- 欢迎帮助补全翻译（无需改配置文件）：这 7 种语言的进阶页目前是「英文原文 + 顶部本地语言提示横幅」，frontmatter 带 `i18nFallback: true`。直接打开 `website/<locale>/guide/<slug>.md` 翻译正文（代码块保持原样），删掉提示横幅和 `i18nFallback: true` 标记，重新构建后侧栏会自动去掉 `(English)` 标记并换成该语言标题。
+
+## 6. 改善文档就是最简单的第一次贡献
 
 本网站托管于 GitHub Pages，所有页面源码都在仓库 `website/` 目录下：
 

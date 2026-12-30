@@ -47,4 +47,13 @@ node scripts/test-release-signing.mjs
 3. 在本地跑通上面的验证命令后推送，提交 PR 并填写模板（尤其是未验证平台的说明）。
 4. CI 全绿后维护者会 review；涉及平台特定行为时，可能会请有对应设备的同学协助验证。
 
+## 5. 网站与多语言翻译贡献
+
+官网源码在 `website/`（VitePress，GitHub Pages 自动部署，配置见 `website/.vitepress/config.mts`）。目前支持 11 种语言（root 简中、`en`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`、`id`）。
+
+- **全量语言（`root` / `en` / `zh-tw` / `ja`）**：所有 8 个页面均在本语言目录下存在。修改中文或英文源页时，请尽量同步 `zh-tw`（可脚本辅助后人工校对）或其他语种的核心表述；新增页面需各全量语言目录都有对应文件，否则 VitePress 死链校验会失败。
+- **部分翻译语言（`ko` / `es` / `fr` / `de` / `pt` / `ru` / `id`）**：核心 4 页（`index.md`、`guide/getting-started.md`、`guide/platform-matrix.md`、`community/index.md`）已是该语言正文；其余 4 篇进阶页目前是「英文原文 + 本地语言顶部提示横幅」，frontmatter 带有 `i18nFallback: true`，侧栏会自动标注 `(English)`。
+  - **补翻方法（不需要改任何配置文件）**：直接编辑 `website/<locale>/guide/<slug>.md` 翻译正文（代码块保持原样），删掉顶部的提示横幅块和 frontmatter 里的 `i18nFallback: true` 行。重新构建时侧栏会自动去掉 `(English)` 标记并显示该语言的标题。
+- 本地验证：在 `website/` 下运行 `npm ci && npm run build`，构建内置死链检查，必须 0 错误。
+
 再次感谢你的贡献！
