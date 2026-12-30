@@ -1,0 +1,80 @@
+name: "功能请求（方案已较明确）"
+description: 提交边界清晰、可直接评估排期的框架功能需求；头脑风暴或 API 争议较大的想法请先去 Discussions Ideas
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **小提示**：如果需求边界还比较模糊，或者想听听社区对 API 形态的意见，建议先发到 [Discussions Ideas](https://github.com/WindChenhy/zilt/discussions/categories/ideas) 讨论；收敛后再转成本 Issue，维护者会关联原讨论。
+
+  - type: checkboxes
+    id: ack
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 Issues、Discussions 和 ROADMAP，确认没有被重复规划或否决
+          required: true
+        - label: 已了解 Zilt 的能力边界清单（docs/ZILT.md §9），本提案不与已声明的诚实边界冲突（若旨在突破边界，已说明实现思路）
+          required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 涉及平台 / 范围
+      multiple: true
+      options:
+        - 跨桌面平台（Windows / macOS / Linux）
+        - Windows（WebView2）
+        - macOS（WKWebView）
+        - Linux（GTK4 / WebKitGTK）
+        - iOS
+        - Android
+        - 移动端跨端一致性
+        - CLI / 脚手架 / 打包 / 签名 / 更新器
+        - 插件体系 / 官方插件 / MCP 与 Agent 工具
+        - 前端运行时（`window.zilt.*`）或模板
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: 使用场景与痛点
+      description: 你想在应用里实现什么效果？目前 Zilt 缺了什么导致做不到或很难做？（请讲场景，而不只是丢一个名词）
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的 API / 行为提案
+      description: 给出你心目中的调用方式或行为描述，越具体越容易评估（可直接写 Zig 或 JS 伪代码）
+      placeholder: |
+        // 例如
+        try zilt.someFeature(...);
+        window.zilt.someFeature(...);
+      render: zig
+
+  - type: textarea
+    id: reference
+    attributes:
+      label: 竞品参考与实现思路
+      description: Tauri 2 / Wails 3 / 原生系统 API 是否有类似实现？你知道的底层 API（如 WebView2 / WKWebView / GTK / Android SDK）限制也可以写在这里
+
+  - type: textarea
+    id: compat
+    attributes:
+      label: 兼容性与边界说明
+      description: 是否会影响已冻结 API（docs/API_FREEZE.md）？若部分平台做不到（例如 WebKit 未暴露对应 API），能否接受部分平台登记为「不支持」并如实写入能力清单？
+
+  - type: dropdown
+    id: help
+    attributes:
+      label: 你能提供的帮助
+      multiple: true
+      options:
+        - 愿意提交 PR 实现（或参与分成切片开发）
+        - 有对应平台真机/环境，愿意帮忙验证
+        - 只能提供需求描述与场景反馈

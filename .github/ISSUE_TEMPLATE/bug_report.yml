@@ -1,0 +1,122 @@
+name: "Bug 报告（框架缺陷）"
+description: 报告 Zilt 本身的崩溃、行为异常、平台能力不一致或构建/打包工具链问题
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢报告！请先确认该走哪个渠道：
+        - **不确定是 Bug 还是用法不对 / 环境配置问题** → 请先去 [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a) 提问，那里响应更轻量。
+        - **未修复的安全漏洞** → 严禁公开提交，请走 [私有 Security Advisory](https://github.com/WindChenhy/zilt/security/advisories/new)。
+
+  - type: checkboxes
+    id: ack
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 Issues 和 Discussions，确认没有相同问题
+          required: true
+        - label: 这是框架本身的异常行为（而非纯使用咨询或新功能建议）
+          required: true
+        - label: 本 Issue 不包含未公开的安全漏洞细节
+          required: true
+
+  - type: dropdown
+    id: host_os
+    attributes:
+      label: 开发宿主系统
+      multiple: true
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - Windows on ARM
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (Ubuntu / Debian 系)
+        - Linux (Fedora / RHEL 系)
+        - Linux (Arch 系)
+        - 其他（请在日志栏补充发行版与版本）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: target_platform
+    attributes:
+      label: 受影响的目标平台
+      description: 在哪个平台运行或打包时出现问题（可多选）
+      multiple: true
+      options:
+        - Windows（WebView2）
+        - macOS（WKWebView）
+        - Linux GTK4 / WebKitGTK 6.0
+        - Linux GTK3 legacy
+        - iOS
+        - Android
+        - 跨平台一致性问题
+        - CLI / 打包 / 更新器 / 插件工具链
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Zilt 版本与 Zig 版本
+      description: 例如 `Zilt 1.0.1 (commit 67f160d)` / `Zig 0.17.1`
+      placeholder: "Zilt: 1.0.1 | Zig: 0.17.1"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题概述
+      description: 一句话说清楚什么功能在什么平台出现了什么异常行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 最小复现步骤
+      description: 按编号列出可操作的步骤；如果方便，强烈建议附一个最小复现仓库链接（比贴大段代码更容易被快速修复）
+      placeholder: |
+        1. `npm create zilt-app ...` 或基于 hello 模板创建项目
+        2. 修改 `src/main.zig` 中的 ...（或附最小复现仓库链接）
+        3. 执行 `zig build run`
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: 期望行为 vs 实际行为
+      placeholder: |
+        **期望**：……
+        **实际**：……（如有报错码、崩溃信息请贴完整原文）
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`zilt doctor` 与构建日志输出"
+      description: 在项目目录运行 `zilt doctor`，把输出粘贴进来；如果是 `zig build` 编译失败，请贴完整的编译错误块
+      render: shell
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 截图 / 补充信息
+      description: 可贴截图、窗口截图（`zilt shot`）、相关配置片段（zilt.json / build.zig.zon）或已知规避方法
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: 是否愿意协助定位或修复？
+      multiple: true
+      options:
+        - 我可以提供真机/特定系统环境帮忙测试验证
+        - 我愿意尝试提交修复 PR（可先在 Issue 下留言讨论方案）
+        - 暂时只能提供问题反馈

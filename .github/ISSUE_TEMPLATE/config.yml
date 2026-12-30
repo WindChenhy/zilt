@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用求助 / 环境搭建 / 报错排查（Discussions Q&A）
+    url: https://github.com/WindChenhy/zilt/discussions/categories/q-a
+    about: 「怎么用」「跑不起来但不是框架 Bug」的问题请发到 Q&A，支持采纳最佳答案，方便后来的人搜索。
+  - name: 新功能想法 / API 设计讨论（Discussions Ideas）
+    url: https://github.com/WindChenhy/zilt/discussions/categories/ideas
+    about: 尚未定型的想法、方案权衡和 RFC 先在这里讨论，方案收敛后再转为 Issue 跟踪开发。
+  - name: 作品展示与经验分享（Show and tell）
+    url: https://github.com/WindChenhy/zilt/discussions/categories/show-and-tell
+    about: 晒出你用 Zilt 做的应用、分享实战踩坑经验。
+  - name: 安全漏洞（GitHub 私有安全公告，切勿公开提交）
+    url: https://github.com/WindChenhy/zilt/security/advisories/new
+    about: 未修复的安全漏洞严禁发公开 Issue 或 Discussion，请通过私有 Security Advisory 报告（见 SECURITY.md）。
