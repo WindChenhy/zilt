@@ -172,6 +172,8 @@ const g = await window.zilt.invoke('greet', { name: 'Zilt' });   // 或使用生
 
 ## 社区与交流
 
+📖 **官方文档与社区站**：<https://windchenhy.github.io/zilt/>（由 `website/` 通过 GitHub Pages 自动发布）
+
 官方社区直接建在 GitHub 上，欢迎参与讨论、提问和展示作品：
 
 - 💬 **[Discussions](https://github.com/WindChenhy/zilt/discussions)**：使用求助去 [Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a)（可标记最佳答案）、新功能想法去 [Ideas](https://github.com/WindChenhy/zilt/discussions/categories/ideas)、作品展示去 [Show and tell](https://github.com/WindChenhy/zilt/discussions/categories/show-and-tell)，版本动态看 [Announcements](https://github.com/WindChenhy/zilt/discussions/categories/announcements)。

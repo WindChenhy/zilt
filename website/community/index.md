@@ -1,0 +1,53 @@
+# Zilt 社区门户
+
+Zilt 的社区完全建立在 **GitHub** 上：不需要注册额外账号，不需要翻墙进封闭群，所有有价值的问答都会公开沉淀、可被搜索引擎找到。
+
+👉 **直达社区广场**：[github.com/WindChenhy/zilt/discussions](https://github.com/WindChenhy/zilt/discussions)
+
+## 1. 去哪里聊什么事？
+
+| 版块 | 链接 | 适合发布的内容 |
+|---|---|---|
+| 📣 Announcements | [版本公告](https://github.com/WindChenhy/zilt/discussions/categories/announcements) | 新版本发布说明、路线图变更、社区规则（新人可从 [欢迎帖](https://github.com/WindChenhy/zilt/discussions/1) 开始） |
+| 🙋 Q&A | [提问求助](https://github.com/WindChenhy/zilt/discussions/categories/q-a) | 环境搭建失败、API 不会用、编译/运行报错。解决后请点击 **Mark as answer** 方便后来人 |
+| 💡 Ideas | [功能与提案](https://github.com/WindChenhy/zilt/discussions/categories/ideas) | 还没定型的功能点子、API 设计方案讨论、RFC |
+| 🎨 Show and tell | [作品展示](https://github.com/WindChenhy/zilt/discussions/categories/show-and-tell) | 晒你用 Zilt 写的应用！截图、安装包、源码仓库都欢迎 |
+| 🗳️ Polls | [社区投票](https://github.com/WindChenhy/zilt/discussions/categories/polls) | 投票决定下一个切片优先做哪个平台/插件 |
+| 💬 General | [综合交流](https://github.com/WindChenhy/zilt/discussions/categories/general) | 自我介绍、技术闲聊、不确定发哪个分类的帖子 |
+
+也欢迎直接用**英文**发帖，海外用户与 Zig 开发者可以直接参与。
+
+## 2. 提问前看一眼：怎样得到最快解答？
+
+社区目前由作者独立维护（solo），信息越完整，定位越快。建议在 Q&A 或 Bug Issue 中附上：
+
+1. **Zig 版本**（`zig version`，当前要求 `0.17.1`）与 **Zilt 版本 / commit**。
+2. **宿主操作系统**（如 Windows 11 x64、macOS 15 arm64、Ubuntu 24.04）与**目标运行平台**。
+3. **环境自检输出**：运行 `zilt doctor`（或框架仓库内 `zig build doctor`）的完整输出。
+4. **最小复现**：一个最小复现 GitHub 仓库链接（效果最好），或精简后的命令/配置片段。
+5. **期望 vs 实际**：完整报错文本（不要只截半截），截图或 `zilt shot` 图片。
+
+## 3. Issues 与贡献入口
+
+- **Bug 表单**：[新建 Issue](https://github.com/WindChenhy/zilt/issues/new/choose) → 选择「Bug 报告」。已确认缺陷请用表单提交，方便打标签和追踪进度。
+- **功能请求**：边界明确的需求用「功能请求」表单；模糊想法请先去 Ideas 讨论。
+- **安全漏洞**：**严禁公开提交**，请走 [私有安全公告](https://github.com/WindChenhy/zilt/security/advisories/new)。
+- **新手友好的代码任务**：[good first issue 列表](https://github.com/WindChenhy/zilt/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)。
+- **贡献指南**：[CONTRIBUTING.md](https://github.com/WindChenhy/zilt/blob/main/CONTRIBUTING.md)（含本地测试门禁、能力清单同步规则与 PR 流程）。
+
+## 4. 公开路线图与治理文档
+
+Zilt 的决策、API 冻结承诺与验收证据全部公开在仓库 `docs/` 目录（这些文档随 Git 版本演进，保证与代码一致）：
+
+- 📅 [ROADMAP.md](https://github.com/WindChenhy/zilt/blob/main/docs/ROADMAP.md)：版本切片规划与当前进度
+- 🧊 [API_FREEZE.md](https://github.com/WindChenhy/zilt/blob/main/docs/API_FREEZE.md)：1.0 冻结 API 清单（弃用承诺提前 ≥2 个 minor 版本）
+- 🧪 [ACCEPTANCE_v1.0.1.md](https://github.com/WindChenhy/zilt/blob/main/docs/ACCEPTANCE_v1.0.1.md)：当前版本的测试与 CI 验收记录
+- 📝 [RELEASE_NOTES_1.0.1.md](https://github.com/WindChenhy/zilt/blob/main/docs/RELEASE_NOTES_1.0.1.md)：最新发布说明
+- 🔐 [SECURITY.md](https://github.com/WindChenhy/zilt/blob/main/SECURITY.md)：安全策略与披露流程
+
+## 5. 改善文档就是最简单的第一次贡献
+
+本网站托管于 GitHub Pages，所有页面源码都在仓库 `website/` 目录下：
+
+- 点击任意文档页右下角的 **「在 GitHub 上编辑此页」** 链接可直接发起修改。
+- 改完后 GitHub Actions 会自动构建并发布到 `https://windchenhy.github.io/zilt/`，无需手动部署。

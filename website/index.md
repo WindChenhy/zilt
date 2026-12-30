@@ -1,0 +1,45 @@
+---
+layout: home
+
+hero:
+  name: Zilt
+  text: Zig + 系统 WebView 跨平台应用框架
+  tagline: 无 GC 单二进制 · 极小安装包 · 严格权限 ACL · 差分回滚更新 · 桌面与移动五平台
+  image:
+    src: /logo.svg
+    alt: Zilt Logo
+  actions:
+    - theme: brand
+      text: 快速开始
+      link: /guide/getting-started
+    - theme: alt
+      text: 浏览平台能力矩阵
+      link: /guide/platform-matrix
+    - theme: alt
+      text: 加入社区讨论
+      link: https://github.com/WindChenhy/zilt/discussions
+
+features:
+  - icon: ⚡
+    title: 极小产物与原生性能
+    details: 后端使用 Zig 编写，无运行时 GC 负担，直接驱动系统 WebView（WebView2 / WKWebView / WebKitGTK）。v1.0.1 Windows NSIS 安装包约 1.37 MB。
+  - icon: 🔒
+    title: 默认严格的细粒度 ACL
+    details: 前后端命令、事件订阅与接收均按 capability 白名单授权；支持 Isolation Pattern 隔离、CSP、插件运行时权限申请与撤销。
+  - icon: 🔄
+    title: 内置差分更新与回滚
+    details: 支持二进制差分补丁（ed25519 验签 + SHA256 复核）、健康检查失败自动回滚与自动重启，可直接配合 GitHub Releases 做免费分发。
+  - icon: 🖥️
+    title: 五平台能力矩阵
+    details: Windows / macOS / Linux（默认 GTK4）桌面三端 + iOS / Android 移动端，共登记 77 项独立能力，支持多窗口、子 WebView 与窗口 mask。
+  - icon: 🧩
+    title: 插件平台 v2 与开放生态
+    details: 进程外插件监督、权限矩阵、反向 RPC 与 10 个官方插件，支持进程内命令与外部插件协同。
+  - icon: 🤖
+    title: 为 Agent 时代设计
+    details: 内置 MCP stdio 直连与 Agent 生命周期工具面，配合命令内省与 `zilt shot` 截图能力，让 AI 工具也能驱动和调试桌面应用。
+---
+
+::: tip 社区与文档
+官方文档与社区均托管在 GitHub 免费基础设施上。使用过程中遇到任何问题，欢迎前往 [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a) 提问，或到 [社区门户](/community/) 了解如何参与。
+:::
