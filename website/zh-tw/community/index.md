@@ -45,7 +45,15 @@ Zilt 的決策、API 凍結承諾與驗收證據全部公開在倉庫 `docs/` �
 - 📝 [RELEASE_NOTES_1.0.1.md](https://github.com/WindChenhy/zilt/blob/main/docs/RELEASE_NOTES_1.0.1.md)：最新發布說明
 - 🔐 [SECURITY.md](https://github.com/WindChenhy/zilt/blob/main/SECURITY.md)：安全策略與披露流程
 
-## 5. 改善文檔就是最簡單的第一次貢獻
+## 5. 多語言與文檔翻譯
+
+本網站支援 **11 種語言**（右上角語言切換器可直接切換）：簡體中文（根路徑）、English（`/en/`）、繁體中文（`/zh-tw/`）、日本語（`/ja/`）、한국어（`/ko/`）、Español（`/es/`）、Français（`/fr/`）、Deutsch（`/de/`）、Português BR（`/pt/`）、Русский（`/ru/`）、Bahasa Indonesia（`/id/`）。
+
+- **全站 8 頁已完整翻譯**：簡體中文、English、繁體中文、日本語。
+- **核心 4 頁已完整翻譯**（首頁、快速開始、平臺能力矩陣、社區指南）：韓、西、法、德、巴葡、俄、印尼。這 7 種語言的側邊欄中帶有 `(English)` 後綴的條目會明確跳轉到英文原文，不偽造翻譯內容。
+- 歡迎幫助補全翻譯（無需改配置文件）：這 7 種語言的進階頁目前是「英文原文 + 頂部本地語言提示橫幅」，frontmatter 帶 `i18nFallback: true`。直接打開 `website/<locale>/guide/<slug>.md` 翻譯正文（代碼塊保持原樣），刪掉提示橫幅和 `i18nFallback: true` 標記，重新建置後側欄會自動去掉 `(English)` 標記並換成該語言標題。
+
+## 6. 改善文檔就是最簡單的第一次貢獻
 
 本網站託管於 GitHub Pages，所有頁面源碼都在倉庫 `website/` 目錄下：
 

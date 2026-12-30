@@ -64,6 +64,6 @@ zig build pack        # Empacota para a plataforma atual
 
 ## 5. Próximos passos
 
-- Guias avançados (por enquanto em inglês): [Comandos e IPC](/guide/commands-ipc) (em inglês), [Segurança e ACL](/guide/security-acl) (em inglês), [Empacotamento e atualizações](/guide/packaging-updates) (em inglês).
+- Guias avançados (por enquanto em inglês): [Comandos e IPC](/pt/guide/commands-ipc) (em inglês), [Segurança e ACL](/pt/guide/security-acl) (em inglês), [Empacotamento e atualizações](/pt/guide/packaging-updates) (em inglês).
 - Em português: [Matriz de plataformas](/pt/guide/platform-matrix) e [Comunidade](/pt/community/).
 - Ficou com dúvida? Publique a saída de `zilt doctor` em [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a).

@@ -64,6 +64,6 @@ zig build pack        # 현재 OS 패키지 생성
 
 ## 5. 다음 단계
 
-- 고급 가이드(현재 영문 제공): [명령어와 IPC](/guide/commands-ipc)(영문), [보안과 ACL](/guide/security-acl)(영문), [패키징과 업데이트](/guide/packaging-updates)(영문)
+- 고급 가이드(현재 영문 제공): [명령어와 IPC](/ko/guide/commands-ipc)(영문), [보안과 ACL](/ko/guide/security-acl)(영문), [패키징과 업데이트](/ko/guide/packaging-updates)(영문)
 - 한국어 제공 가이드: [플랫폼 지원 현황](/ko/guide/platform-matrix), [커뮤니티 허브](/ko/community/)
 - 질문하기: `zilt doctor` 출력을 첨부하여 [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a)에 남겨주세요.

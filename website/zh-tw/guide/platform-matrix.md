@@ -1,5 +1,21 @@
 # 平臺能力矩陣與已知邊界
 
+## 0. 我該看哪一頁？（使用手冊速查）
+
+按你想做的事直接跳對應實戰章節，裡面都有可直接抄的代碼示例：
+
+| 你想做什麼 | 去哪看 |
+|---|---|
+| 搭建專案、改包名/圖標/前端目錄、dev 熱更、升級框架版本 | [快速開始與專案配置](/zh-tw/guide/getting-started) |
+| 寫 Zig 命令、前後端互傳數據、流式進度推送、HTML 屬性綁定按鈕 | [命令與前後端 IPC](/zh-tw/guide/commands-ipc) |
+| 限制頁面權限、配 CSP、文件/網路白名單、Isolation 隔離、外鏈策略 | [安全模型與 ACL](/zh-tw/guide/security-acl) |
+| 無邊框窗口、自定義標題欄、多窗口、內嵌子 WebView 面板 | [多窗口與子 WebView](/zh-tw/guide/windows-webviews) |
+| 存設置、讀寫文件、SQLite/MySQL 數據庫、HTTP/WS、選文件彈窗、跑子進程 | [數據存儲、文件與網路](/zh-tw/guide/data-storage-network) |
+| 托盤彈窗、菜單欄/右鍵菜單、全局快捷鍵、URL Scheme 深鏈接、單實例 | [托盤、菜單、快捷鍵與深鏈接](/zh-tw/guide/menus-tray-hotkeys) |
+| 加載第三方插件、寫插件 manifest、管理插件權限與設置 | [插件體系](/zh-tw/guide/plugins) |
+| 打安裝包、配簽名證書、配 GitHub Releases 自動更新與回滾 | [打包、簽名與自動更新](/zh-tw/guide/packaging-updates) |
+| 做 iOS/Android 應用、接 AI 助手（MCP）調用應用命令、自動截圖 | [移動端、MCP 與偵錯](/zh-tw/guide/mobile-mcp-agent) |
+
 Zilt 維護一份唯一的機器可讀能力清單（`src/zilt/platform/interface.zig`），並強制執行**防漏登記、防虛報**：已實現的能力必須登記，未實現的能力禁止登記。文檔中的數字由 `zig build check-docs` 強制與源碼保持一致。
 
 當前（v1.0.1）共登記 **77 項獨立能力**，各平臺已實現計數如下：

@@ -1,5 +1,21 @@
 # Platform Capability Matrix & Boundaries
 
+## 0. Which Guide Do I Read? (Handbook Index)
+
+Jump straight to the hands-on chapter with copy-pasteable code for what you want to build:
+
+| What you want to do | Read |
+|---|---|
+| Scaffold a project, change app name/icon/frontend dirs, dev HMR, upgrade Zilt | [Getting Started & Config](/en/guide/getting-started) |
+| Write Zig commands, pass data, stream progress, bind buttons via HTML attributes | [Commands & IPC](/en/guide/commands-ipc) |
+| Lock down page permissions, CSP, fs/http allowlists, Isolation, external links | [Security & ACL](/en/guide/security-acl) |
+| Frameless titlebars, multi-window, embedded child WebView panels | [Windows & WebViews](/en/guide/windows-webviews) |
+| Settings, file read/write, SQLite/MySQL, HTTP/WS, file dialogs, subprocesses | [Data, Storage, Files & Network](/en/guide/data-storage-network) |
+| Tray popovers, menus/context menus, global hotkeys, deep links, single instance | [Tray, Menus, Hotkeys & Deep Links](/en/guide/menus-tray-hotkeys) |
+| Load third-party plugins, write plugin manifests, manage permissions/settings | [Plugins](/en/guide/plugins) |
+| Build installers, sign packages, configure GitHub Releases auto-updates & rollback | [Packaging & Updates](/en/guide/packaging-updates) |
+| Build iOS/Android apps, let AI assistants call your commands (MCP), automate screenshots | [Mobile, MCP & Debugging](/en/guide/mobile-mcp-agent) |
+
 Zilt maintains a single machine-readable capability source of truth (`src/zilt/platform/interface.zig`) with strict CI rules: **implemented features must be registered, and unimplemented features must not be claimed.** All numbers below are enforced against source by `zig build check-docs`.
 
 As of v1.0.1, Zilt defines **77 unique capabilities** across platforms:

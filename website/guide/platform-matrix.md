@@ -1,5 +1,21 @@
 # 平台能力矩阵与已知边界
 
+## 0. 我该看哪一页？（使用手册速查）
+
+按你想做的事直接跳对应实战章节，里面都有可直接抄的代码示例：
+
+| 你想做什么 | 去哪看 |
+|---|---|
+| 搭建项目、改包名/图标/前端目录、dev 热更、升级框架版本 | [快速开始与项目配置](/guide/getting-started) |
+| 写 Zig 命令、前后端互传数据、流式进度推送、HTML 属性绑定按钮 | [命令与前后端 IPC](/guide/commands-ipc) |
+| 限制页面权限、配 CSP、文件/网络白名单、Isolation 隔离、外链策略 | [安全模型与 ACL](/guide/security-acl) |
+| 无边框窗口、自定义标题栏、多窗口、内嵌子 WebView 面板 | [多窗口与子 WebView](/guide/windows-webviews) |
+| 存设置、读写文件、SQLite/MySQL 数据库、HTTP/WS、选文件弹窗、跑子进程 | [数据存储、文件与网络](/guide/data-storage-network) |
+| 托盘弹窗、菜单栏/右键菜单、全局快捷键、URL Scheme 深链接、单实例 | [托盘、菜单、快捷键与深链接](/guide/menus-tray-hotkeys) |
+| 加载第三方插件、写插件 manifest、管理插件权限与设置 | [插件体系](/guide/plugins) |
+| 打安装包、配签名证书、配 GitHub Releases 自动更新与回滚 | [打包、签名与自动更新](/guide/packaging-updates) |
+| 做 iOS/Android 应用、接 AI 助手（MCP）调用应用命令、自动截图 | [移动端、MCP 与调试](/guide/mobile-mcp-agent) |
+
 Zilt 维护一份唯一的机器可读能力清单（`src/zilt/platform/interface.zig`），并强制执行**防漏登记、防虚报**：已实现的能力必须登记，未实现的能力禁止登记。文档中的数字由 `zig build check-docs` 强制与源码保持一致。
 
 当前（v1.0.1）共登记 **77 项独立能力**，各平台已实现计数如下：

@@ -64,6 +64,6 @@ zig build pack        # Mengemas untuk platform saat ini
 
 ## 5. Langkah Berikutnya
 
-- Panduan lanjutan (saat ini dalam bahasa Inggris): [Perintah dan IPC](/guide/commands-ipc) (bahasa Inggris), [Keamanan dan ACL](/guide/security-acl) (bahasa Inggris), [Pengemasan dan pembaruan](/guide/packaging-updates) (bahasa Inggris).
+- Panduan lanjutan (saat ini dalam bahasa Inggris): [Perintah dan IPC](/id/guide/commands-ipc) (bahasa Inggris), [Keamanan dan ACL](/id/guide/security-acl) (bahasa Inggris), [Pengemasan dan pembaruan](/id/guide/packaging-updates) (bahasa Inggris).
 - Dalam bahasa Indonesia: [Matriks platform](/id/guide/platform-matrix) dan [Komunitas](/id/community/).
 - Butuh bantuan? Sertakan keluaran `zilt doctor` di [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a).

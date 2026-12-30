@@ -22,6 +22,16 @@ interface LocaleTexts {
   securityAcl: string
   plugins: string
   packaging: string
+  groupDesktop: string
+  windowsWebviews: string
+  dataNetwork: string
+  menusTray: string
+  mobileMcp: string
+  groupDesktop: string
+  windowsWebviews: string
+  dataNetwork: string
+  menusTray: string
+  mobileMcp: string
   platformMatrix: string
   communityHome: string
   communityGroup: string
@@ -56,6 +66,11 @@ const enShared: Partial<LocaleTexts> = {
   securityAcl: 'Security & ACL',
   plugins: 'Plugins',
   packaging: 'Packaging & Updates',
+  groupDesktop: 'Windows & System APIs',
+  windowsWebviews: 'Windows & WebViews',
+  dataNetwork: 'Data, Files & Network',
+  menusTray: 'Tray, Menus & Hotkeys',
+  mobileMcp: 'Mobile, MCP & Debugging',
   englishNote: '(English)',
 }
 
@@ -254,6 +269,91 @@ for (const [k, overrides] of Object.entries(advancedTitles)) {
   Object.assign(specs[k].texts, overrides)
 }
 
+
+const extraSidebarTitles: Record<string, Partial<LocaleTexts>> = {
+  root: {
+    groupDesktop: '窗口与系统能力',
+    windowsWebviews: '多窗口与子 WebView',
+    dataNetwork: '数据存储、文件与网络',
+    menusTray: '托盘、菜单、快捷键与深链接',
+    mobileMcp: '移动端、MCP 与调试',
+  },
+  en: {
+    groupDesktop: 'Windows & System APIs',
+    windowsWebviews: 'Windows & WebViews',
+    dataNetwork: 'Data, Storage, Files & Network',
+    menusTray: 'Tray, Menus, Hotkeys & Deep Links',
+    mobileMcp: 'Mobile, MCP & Debugging',
+  },
+  'zh-tw': {
+    groupDesktop: '視窗與系統能力',
+    windowsWebviews: '多視窗與子 WebView',
+    dataNetwork: '資料儲存、檔案與網路',
+    menusTray: '托盤、選單、快速鍵與深連結',
+    mobileMcp: '行動端、MCP 與偵錯',
+  },
+  ja: {
+    groupDesktop: 'ウィンドウとシステム機能',
+    windowsWebviews: 'マルチウィンドウと子 WebView',
+    dataNetwork: 'データ保存・ファイル・ネットワーク',
+    menusTray: 'トレイ・メニュー・ホットキー・ディープリンク',
+    mobileMcp: 'モバイル・MCP・デバッグ',
+  },
+  ko: {
+    groupDesktop: '창과 시스템 기능',
+    windowsWebviews: '다중 창과 하위 WebView',
+    dataNetwork: '데이터 저장·파일·네트워크',
+    menusTray: '트레이·메뉴·단축키·딥링크',
+    mobileMcp: '모바일·MCP·디버깅',
+  },
+  es: {
+    groupDesktop: 'Ventanas y APIs del sistema',
+    windowsWebviews: 'Multi-ventana y sub-WebViews',
+    dataNetwork: 'Datos, archivos y red',
+    menusTray: 'Bandeja, menús, atajos y enlaces profundos',
+    mobileMcp: 'Móvil, MCP y depuración',
+  },
+  fr: {
+    groupDesktop: 'Fenêtres et API système',
+    windowsWebviews: 'Multi-fenêtres et sous-WebViews',
+    dataNetwork: 'Données, fichiers et réseau',
+    menusTray: 'Barre d’état, menus, raccourcis et liens profonds',
+    mobileMcp: 'Mobile, MCP et débogage',
+  },
+  de: {
+    groupDesktop: 'Fenster und System-APIs',
+    windowsWebviews: 'Multi-Fenster und Sub-WebViews',
+    dataNetwork: 'Daten, Dateien und Netzwerk',
+    menusTray: 'Tray, Menüs, Hotkeys und Deep Links',
+    mobileMcp: 'Mobil, MCP und Debugging',
+  },
+  pt: {
+    groupDesktop: 'Janelas e APIs do sistema',
+    windowsWebviews: 'Multi-janela e sub-WebViews',
+    dataNetwork: 'Dados, arquivos e rede',
+    menusTray: 'Bandeja, menus, atalhos e links profundos',
+    mobileMcp: 'Mobile, MCP e depuração',
+  },
+  ru: {
+    groupDesktop: 'Окна и системные API',
+    windowsWebviews: 'Мультиоконность и дочерние WebView',
+    dataNetwork: 'Данные, файлы и сеть',
+    menusTray: 'Трей, меню, горячие клавиши и ссылки',
+    mobileMcp: 'Мобильная разработка, MCP и отладка',
+  },
+  id: {
+    groupDesktop: 'Jendela dan API Sistem',
+    windowsWebviews: 'Multi-jendela dan Sub-WebView',
+    dataNetwork: 'Data, file, dan jaringan',
+    menusTray: 'Baki sistem, menu, pintasan, dan tautan dalam',
+    mobileMcp: 'Seluler, MCP, dan debugging',
+  },
+}
+for (const [k, overrides] of Object.entries(extraSidebarTitles)) {
+  Object.assign(specs[k].texts, overrides)
+}
+
+
 const websiteDir = fileURLToPath(new URL('..', import.meta.url))
 
 function isFallbackPage(key: string, slug: string): boolean {
@@ -293,11 +393,10 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
     nav.splice(3, 0, { text: 'English', link: '/en/' })
   }
 
-  const guideItem = (slug: string, titleKey: 'commandsIpc' | 'securityAcl' | 'plugins' | 'packaging'): DefaultTheme.SidebarItem => {
+  type GuideTitleKey = 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
+  const guideItem = (slug: string, titleKey: GuideTitleKey): DefaultTheme.SidebarItem => {
     const fallback = isFallbackPage(key, slug)
-    const label = titleKey === 'commandsIpc' || titleKey === 'securityAcl' || titleKey === 'plugins' || titleKey === 'packaging'
-      ? t[titleKey]
-      : t.gettingStarted
+    const label = t[titleKey]
     return {
       text: fallback ? `${label} ${t.englishNote}` : label,
       link: p(`/guide/${slug}`),
@@ -309,9 +408,18 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
       text: t.groupCore,
       collapsed: false,
       items: [
-        { text: t.gettingStarted, link: p('/guide/getting-started') },
+        guideItem('getting-started', 'gettingStarted'),
         guideItem('commands-ipc', 'commandsIpc'),
         guideItem('security-acl', 'securityAcl'),
+      ],
+    },
+    {
+      text: t.groupDesktop,
+      collapsed: false,
+      items: [
+        guideItem('windows-webviews', 'windowsWebviews'),
+        guideItem('data-storage-network', 'dataNetwork'),
+        guideItem('menus-tray-hotkeys', 'menusTray'),
       ],
     },
     {
@@ -320,7 +428,8 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
       items: [
         guideItem('plugins', 'plugins'),
         guideItem('packaging-updates', 'packaging'),
-        { text: t.platformMatrix, link: p('/guide/platform-matrix') },
+        guideItem('platform-matrix', 'platformMatrix'),
+        guideItem('mobile-mcp-agent', 'mobileMcp'),
       ],
     },
   ]

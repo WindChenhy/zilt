@@ -64,6 +64,6 @@ zig build pack        # Сборка пакета для текущей плат
 
 ## 5. Что дальше
 
-- Углублённые руководства (пока на английском): [Команды и IPC](/guide/commands-ipc) (на английском), [Безопасность и ACL](/guide/security-acl) (на английском), [Упаковка и обновления](/guide/packaging-updates) (на английском).
+- Углублённые руководства (пока на английском): [Команды и IPC](/ru/guide/commands-ipc) (на английском), [Безопасность и ACL](/ru/guide/security-acl) (на английском), [Упаковка и обновления](/ru/guide/packaging-updates) (на английском).
 - Доступно на русском: [Матрица платформ](/ru/guide/platform-matrix) и [Сообщество](/ru/community/).
 - Нужна помощь? Приложите вывод `zilt doctor` и задайте вопрос в [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a).

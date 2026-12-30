@@ -64,6 +64,6 @@ zig build pack        # Release-Paket für das aktuelle System erstellen
 
 ## 5. Nächste Schritte
 
-- Fortgeschrittene Themen (derzeit auf Englisch): [Befehle und IPC](/guide/commands-ipc) (auf Englisch), [Sicherheit und ACL](/guide/security-acl) (auf Englisch), [Paketierung und Updates](/guide/packaging-updates) (auf Englisch).
+- Fortgeschrittene Themen (derzeit auf Englisch): [Befehle und IPC](/de/guide/commands-ipc) (auf Englisch), [Sicherheit und ACL](/de/guide/security-acl) (auf Englisch), [Paketierung und Updates](/de/guide/packaging-updates) (auf Englisch).
 - Auf Deutsch verfügbar: [Plattform-Matrix](/de/guide/platform-matrix) und [Community](/de/community/).
 - Hilfe gesucht? Poste die Ausgabe von `zilt doctor` in [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a).

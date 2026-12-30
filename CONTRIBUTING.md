@@ -51,7 +51,9 @@ node scripts/test-release-signing.mjs
 
 官网源码在 `website/`（VitePress，GitHub Pages 自动部署，配置见 `website/.vitepress/config.mts`）。目前支持 11 种语言（root 简中、`en`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`、`id`）。
 
-- **全量语言（`root` / `en` / `zh-tw` / `ja`）**：所有 8 个页面均在本语言目录下存在。修改中文或英文源页时，请尽量同步 `zh-tw`（可脚本辅助后人工校对）或其他语种的核心表述；新增页面需各全量语言目录都有对应文件，否则 VitePress 死链校验会失败。
+- **规范页面集合共 12 个文件**（`index.md`、`community/index.md` 和 10 个 `guide/*.md`）。**每个语言目录下这 12 个文件都存在**（保证 VitePress 默认语言切换器按当前路径换 locale 前缀时绝不 404）。
+- **全量翻译语言（`root` / `en` / `zh-tw` / `ja`）**：12 个文件都是本语言正文。修改中文或英文源页时，请尽量同步 `zh-tw`（OpenCC 辅助后人工校对）或其他语种。
+- **新增一个指南页面时的硬规则**：必须同时补齐 `root` 和 `en` 的完整正文、`zh-tw`/`ja` 的正文；其余 7 个部分翻译语言也必须放入带 `i18nFallback: true` 的英文兜底文件（可复制英文页并加顶部提示横幅），并在 `config.mts` 侧栏 `guideGroup` 注册 slug。漏任何一个语言目录都会导致从该页切换语言 404。
 - **部分翻译语言（`ko` / `es` / `fr` / `de` / `pt` / `ru` / `id`）**：核心 4 页（`index.md`、`guide/getting-started.md`、`guide/platform-matrix.md`、`community/index.md`）已是该语言正文；其余 4 篇进阶页目前是「英文原文 + 本地语言顶部提示横幅」，frontmatter 带有 `i18nFallback: true`，侧栏会自动标注 `(English)`。
   - **补翻方法（不需要改任何配置文件）**：直接编辑 `website/<locale>/guide/<slug>.md` 翻译正文（代码块保持原样），删掉顶部的提示横幅块和 frontmatter 里的 `i18nFallback: true` 行。重新构建时侧栏会自动去掉 `(English)` 标记并显示该语言的标题。
 - 本地验证：在 `website/` 下运行 `npm ci && npm run build`，构建内置死链检查，必须 0 错误。
