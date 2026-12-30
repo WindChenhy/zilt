@@ -82,7 +82,7 @@ body:
       label: 最小复现步骤
       description: 按编号列出可操作的步骤；如果方便，强烈建议附一个最小复现仓库链接（比贴大段代码更容易被快速修复）
       placeholder: |
-        1. `npm create zilt-app ...` 或基于 hello 模板创建项目
+        1. 基于模板创建项目（如 `zig build init` 或 `zilt new`）
         2. 修改 `src/main.zig` 中的 ...（或附最小复现仓库链接）
         3. 执行 `zig build run`
     validations:
@@ -102,7 +102,7 @@ body:
     id: doctor
     attributes:
       label: "`zilt doctor` 与构建日志输出"
-      description: 在项目目录运行 `zilt doctor`，把输出粘贴进来；如果是 `zig build` 编译失败，请贴完整的编译错误块
+      description: 运行 `zilt doctor`（若 CLI 在 PATH 中），或在框架源码目录运行 `zig build doctor`，把完整输出粘贴进来；如果是 `zig build` 编译失败，请贴完整的编译错误块
       render: shell
 
   - type: textarea
