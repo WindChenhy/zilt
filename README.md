@@ -170,9 +170,18 @@ const g = await window.zilt.invoke('greet', { name: 'Zilt' });   // 或使用生
 - 插件 API 参考（manifest v2 / 反向 RPC / 权限矩阵）由 `zig build gen-plugin-api` 生成，
   `zig build check-plugin-api` 保证它与源码不漂移
 
+## 社区与交流
+
+官方社区直接建在 GitHub 上，欢迎参与讨论、提问和展示作品：
+
+- 💬 **[Discussions](https://github.com/WindChenhy/zilt/discussions)**：使用求助去 [Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a)（可标记最佳答案）、新功能想法去 [Ideas](https://github.com/WindChenhy/zilt/discussions/categories/ideas)、作品展示去 [Show and tell](https://github.com/WindChenhy/zilt/discussions/categories/show-and-tell)，版本动态看 [Announcements](https://github.com/WindChenhy/zilt/discussions/categories/announcements)。
+- 👋 新同学先看 **[欢迎帖与社区指南](https://github.com/WindChenhy/zilt/discussions/1)**。
+- 🐛 已确认的 Bug 与边界清晰的功能任务请提交 [GitHub Issues](https://github.com/WindChenhy/zilt/issues)（请使用对应表单模板）。
+- 🔒 安全漏洞请勿公开发帖，请按 [`SECURITY.md`](SECURITY.md) 走 [私有安全公告](https://github.com/WindChenhy/zilt/security/advisories/new)。
+
 ## 贡献
 
-提交前请先开 issue 确认方向，然后：
+详细贡献指南见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。大型功能或 API 变更建议先在 [Discussions Ideas](https://github.com/WindChenhy/zilt/discussions/categories/ideas) 讨论确认方向，然后：
 
 ```sh
 zig build test                 # 单测：0 失败
@@ -199,7 +208,7 @@ Copyright (c) 2026 WindChenhy
 
 ## 状态
 
-当前 **v1.0.0**（2026-12-27 发布：tag `v1.0.0` + GitHub Release，Windows x64 `setup.exe` / `zip` 附件；macOS / Linux 公证包不随附件分发）：桌面三平台、
+当前最新发布为 **v1.0.1**（v1.0.0 于 2026-12-27 发布，v1.0.1 已发布 Universal macOS `.dmg`/`.pkg` 等三桌面平台 Release 附件，详见 [`docs/RELEASE_NOTES_1.0.1.md`](docs/RELEASE_NOTES_1.0.1.md)）：桌面三平台、
 iOS / Android 移动端、插件平台 v2、独立 Zig 包（6 个）、多源 registry 与 10 个官方插件精选集、
 Agent 生命周期 MCP 与虚拟输入闭环、热重载状态保留与菜单/托盘模板图标均已交付。
 
@@ -207,4 +216,4 @@ Agent 生命周期 MCP 与虚拟输入闭环、热重载状态保留与菜单/�
 - API 冻结清单（[`docs/API_FREEZE.md`](docs/API_FREEZE.md) + `zig build check-governance`）、弃用矩阵（[`docs/GOVERNANCE.md`](docs/GOVERNANCE.md) / [`docs/DEPRECATIONS.md`](docs/DEPRECATIONS.md)，≥2 minor 窗口）、安全策略与 CVE 流程（[`SECURITY.md`](SECURITY.md)）。
 - 安全审计：[`docs/security/AUDIT-2026-12.md`](docs/security/AUDIT-2026-12.md)（0.11.6 内部自查）、[`docs/security/AUDIT-2026-12-26.md`](docs/security/AUDIT-2026-12-26.md)（0.13.x 深度审计执行与整改：11 项发现全部修复带回归）、[`docs/security/THREAT_MODEL_0.13.md`](docs/security/THREAT_MODEL_0.13.md)、[`docs/security/EVIDENCE_PACK_0.13.md`](docs/security/EVIDENCE_PACK_0.13.md)。**独立第三方认证外审未委托、未执行（R-7 如实保留，发布材料不得宣称已通过外部审计）**。
 - 1.0 就绪清单与验收：[`docs/RELEASE_1.0_CHECKLIST.md`](docs/RELEASE_1.0_CHECKLIST.md)、[`docs/ACCEPTANCE_v1.0.md`](docs/ACCEPTANCE_v1.0.md)、发布说明 [`docs/RELEASE_NOTES_1.0.0.md`](docs/RELEASE_NOTES_1.0.0.md)；已知边界：macOS / Linux / iOS 真机验证按既定纪律暂缓（模拟器/emulator CI + 编译对齐验证）。
-- 不排期：需真机验证的能力、社区 / 多语言文档运营
+- 暂缓：需真机设备验证的能力验证项；多语言文档仍在规划（社区渠道已开放，见上文「社区与交流」）
