@@ -704,7 +704,9 @@ fn buildUserDataFolder(alloc: std.mem.Allocator, override_root: ?[]const u8, app
 pub fn originOf(uri: []const u8) []const u8 {
     const sep = std.mem.indexOf(u8, uri, "://") orelse return uri;
     const rest = uri[sep + 3 ..];
-    const end = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
+    // 查询串/片段也属于「路径之后」——dev URL 形如 `http://127.0.0.1:5173?zilt_dev=1`
+    // （无尾斜杠）时不能把 `?zilt_dev=1` 算进 origin，否则重启状态参数会让 IPC 来源校验误拒。
+    const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
     return uri[0 .. sep + 3 + end];
 }
 
@@ -8789,6 +8791,8 @@ test "originOf: 提取 scheme://host[:port]" {
     try testing.expectEqualStrings("https://zilt.app", originOf("https://zilt.app"));
     try testing.expectEqualStrings("https://zilt.app", originOf("https://zilt.app/"));
     try testing.expectEqualStrings("http://localhost:5173", originOf("http://localhost:5173/@vite/client"));
+    try testing.expectEqualStrings("http://localhost:5173", originOf("http://localhost:5173?zilt_dev=1"));
+    try testing.expectEqualStrings("http://localhost:5173", originOf("http://localhost:5173#frag"));
     try testing.expectEqualStrings("weird", originOf("weird")); // 无 :// → 原样
 }
 
