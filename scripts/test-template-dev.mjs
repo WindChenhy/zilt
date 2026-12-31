@@ -163,9 +163,20 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   function assertAppLog(dump) {
     const logPath = path.join(proj, 'zilt.log');
-    if (!fs.existsSync(logPath)) fail('zilt.log not produced', dump);
+    if (!fs.existsSync(logPath)) fail('zilt.log not produced', artifactDump(dump));
     const text = fs.readFileSync(logPath, 'utf8');
-    if (!text.includes('dev-e2e-ok')) fail('zilt.log missing frontend dev-e2e-ok marker', text + '\n' + dump);
+    if (!text.includes('dev-e2e-ok')) fail('zilt.log missing frontend dev-e2e-ok marker', artifactDump(dump));
+  }
+
+  function artifactDump(dump) {
+    let text = '';
+    const logPath = path.join(proj, 'zilt.log');
+    if (fs.existsSync(logPath)) {
+      text += '\n--- zilt.log (tail) ---\n' + fs.readFileSync(logPath, 'utf8').split(/\r?\n/).slice(-40).join('\n');
+    }
+    if (fs.existsSync(reqLog)) text += '\n--- requests.log ---\n' + fs.readFileSync(reqLog, 'utf8');
+    if (dump) text += '\n--- command output ---\n' + dump;
+    return text;
   }
 
   // ---- 3) direct: zig build dev ----
@@ -179,15 +190,22 @@ window.addEventListener('DOMContentLoaded', async () => {
     fs.writeFileSync(pzPath, pz, 'utf8');
     resetLogs();
 
+    // 先单独编译（冷缓存可能数分钟），把「编译失败」与「dev 运行时失败」分开计时
+    log('direct: zig build (compile template project)');
+    const br = run('zig', ['build'], { cwd: proj, env: baseEnv(), timeout: 480000 });
+    if (br.status !== 0) {
+      fail(`direct: zig build failed status=${br.status}`, (br.stdout || '') + (br.stderr || '') + (br.error ? `\n${br.error.message}` : ''));
+    }
+
     log(`direct: zig build dev (port ${port})`);
     const [cmd, args] = withXvfb('zig', ['build', 'dev']);
-    const r = run(cmd, args, { cwd: proj, env: baseEnv(), timeout: 600000 });
+    const r = run(cmd, args, { cwd: proj, env: baseEnv(), timeout: 90000 });
     const out = (r.stdout || '') + (r.stderr || '') + (r.error ? `\n${r.error.message}` : '');
     const devLines = out.split(/\r?\n/).filter((l) => l.includes('[dev]')).slice(0, 12);
     if (devLines.length) log(devLines.join('\n'));
-    if (r.status !== 0) fail(`direct: zig build dev exited status=${r.status} signal=${r.signal || ''}`, out);
-    if (!/\[dev\] ZILT_DEV_URL=http:\/\/127\.0\.0\.1:/.test(out)) fail('direct: missing [dev] ZILT_DEV_URL log', out);
-    if (!/zilt_dev=1/.test(out)) fail('direct: dev URL missing ?zilt_dev=1', out);
+    if (r.status !== 0) fail(`direct: zig build dev exited status=${r.status} signal=${r.signal || ''}`, artifactDump(out));
+    if (!/\[dev\] ZILT_DEV_URL=http:\/\/127\.0\.0\.1:/.test(out)) fail('direct: missing [dev] ZILT_DEV_URL log', artifactDump(out));
+    if (!/zilt_dev=1/.test(out)) fail('direct: dev URL missing ?zilt_dev=1', artifactDump(out));
     assertServerHit(/GET \//, out);
     assertAppLog(out);
     log('direct: PASS');
@@ -211,10 +229,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       'frontend',
       '1',
     ]);
-    const r = run(cmd, args, { cwd: proj, env: baseEnv(), timeout: 300000 });
+    const r = run(cmd, args, { cwd: proj, env: baseEnv(), timeout: 60000 });
     const out = (r.stdout || '') + (r.stderr || '') + (r.error ? `\n${r.error.message}` : '');
-    if (r.status !== 0) fail(`proxy: dev.sh exited status=${r.status} signal=${r.signal || ''}`, out);
-    if (!/\[dev\] ZILT_DEV_PROXY=http:\/\/127\.0\.0\.1:/.test(out)) fail('proxy: missing [dev] ZILT_DEV_PROXY log', out);
+    if (r.status !== 0) fail(`proxy: dev.sh exited status=${r.status} signal=${r.signal || ''}`, artifactDump(out));
+    if (!/\[dev\] ZILT_DEV_PROXY=http:\/\/127\.0\.0\.1:/.test(out)) fail('proxy: missing [dev] ZILT_DEV_PROXY log', artifactDump(out));
     assertServerHit(/GET \/index\.html/, out);
     assertAppLog(out);
     log('proxy: PASS');
