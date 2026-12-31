@@ -16,10 +16,21 @@ EXE="$1"; DEV_CMD="$2"; DEV_URL="$3"; WAIT_SECS="${4:-90}"; FRONTEND_DIR="$5"; P
 log() { echo "[dev] $*"; }
 DEV_PID=""; WATCH_PID=""; APP_PID=""
 MARKER="${TMPDIR:-/tmp}/.zilt-dev-marker-$$"
+# 递归终止进程树：dev 命令常再派生 node/npm/vite 子进程，只杀父进程会留下孤儿
+# （孤儿继承 stdout/stderr 会让 CI step 管道迟迟不 EOF，表现为步骤挂到超时）。
+kill_tree() {
+  local pid="$1" child
+  if command -v pgrep >/dev/null 2>&1; then
+    for child in $(pgrep -P "$pid" 2>/dev/null); do
+      kill_tree "$child"
+    done
+  fi
+  kill "$pid" 2>/dev/null
+}
 cleanup() {
-  [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null
-  [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null
-  [ -n "$DEV_PID" ] && kill "$DEV_PID" 2>/dev/null
+  [ -n "$APP_PID" ] && kill_tree "$APP_PID"
+  [ -n "$WATCH_PID" ] && kill_tree "$WATCH_PID"
+  [ -n "$DEV_PID" ] && kill_tree "$DEV_PID"
   rm -f "$MARKER" 2>/dev/null
   wait 2>/dev/null
 }
@@ -42,7 +53,7 @@ file_mtime() {
 # ---- 1) spawn dev 命令 ----
 if [ -n "$DEV_CMD" ] && [ "$DEV_CMD" != "-" ]; then
   log "frontend dev command: $DEV_CMD"
-  (cd "$FRONTEND_DIR" && sh -c "$DEV_CMD") &
+  (cd "$FRONTEND_DIR" && exec sh -c "$DEV_CMD") &
   DEV_PID=$!
   log "pid=$DEV_PID"
 fi
