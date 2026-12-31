@@ -99,6 +99,11 @@ jobs:
       - name: Dev hot-reload state E2E (v0.13.4)
         run: node scripts/test-dev-state.mjs
 
+      # 模板 dev 跨平台 E2E：zilt new → zig build dev（Windows zilt-dev；Linux/macOS scripts/dev.sh
+      # 直连 ZILT_DEV_URL + 反代 ZILT_DEV_PROXY；无参数时按平台自动选择 direct/proxy 组合）
+      - name: Template dev E2E (template dev direct + proxy)
+        run: node scripts/test-template-dev.mjs
+
       # v0.13.5：外审准备证据包确定性校验（冻结面 / 权限矩阵 / 源码守卫 / SBOM）
       - name: Pre-audit security evidence check (v0.13.5)
         run: node scripts/check-security-evidence.mjs
@@ -540,6 +545,11 @@ jobs:
       # v0.13.4：热重载状态保留（tab / 滚动 / 焦点 / 草稿）DOM 桩 E2E
       - name: Dev hot-reload state E2E (v0.13.4)
         run: node scripts/test-dev-state.mjs
+
+      # 模板 dev 跨平台 E2E：zilt new → zig build dev（Windows zilt-dev；Linux/macOS scripts/dev.sh
+      # 直连 ZILT_DEV_URL + 反代 ZILT_DEV_PROXY；无参数时按平台自动选择 direct/proxy 组合）
+      - name: Template dev E2E (template dev direct + proxy)
+        run: node scripts/test-template-dev.mjs
 
       # v0.13.5：外审准备证据包确定性校验（冻结面 / 权限矩阵 / 源码守卫 / SBOM）
       - name: Pre-audit security evidence check (v0.13.5)

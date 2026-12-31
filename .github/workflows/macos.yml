@@ -104,6 +104,11 @@ jobs:
           path: plugin-v2-e2e.log
           if-no-files-found: warn
 
+      # 模板 dev 跨平台 E2E：zilt new → zig build dev（scripts/dev.sh 直连 ZILT_DEV_URL）
+      # + scripts/dev.sh 反代模式（ZILT_DEV_PROXY → 后端 serveTask 转发上游）
+      - name: Template dev E2E (macOS template dev + dev proxy)
+        run: node scripts/test-template-dev.mjs direct proxy
+
       - name: Smoke (window + WKWebView + asset + IPC roundtrip + screenshot)
         # 前面的插件检查失败时仍跑冒烟：GUI 侧插件回环（[macos] plugin ok）是
         # 判断「插件二进制坏了」还是「headless 上下文问题」的关键对照。
