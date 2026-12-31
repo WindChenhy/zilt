@@ -184,6 +184,17 @@ fn windowsOnlyStep(b: *std.Build, name: []const u8, desc: []const u8, target_os:
     return step;
 }
 
+/// macOS 系统框架（objc/AppKit/WebKit 等符号由平台后端调用）。
+/// stubs 目录随 src/zilt 一并拷贝（非 macOS 宿主交叉编译检查用最小链接桩）。
+fn linkMacosFrameworks(b: *std.Build, module: *std.Build.Module) void {
+    module.link_libc = true; // std.c.getenv
+    const stubs = b.path("src/zilt/platform/macos/stubs");
+    module.addLibraryPath(stubs);
+    module.addFrameworkPath(stubs);
+    module.linkSystemLibrary("objc", .{});
+    for ([_][]const u8{ "AppKit", "Foundation", "Carbon", "UserNotifications", "IOKit", "CoreFoundation" }) |fw| module.linkFramework(fw, .{});
+}
+
 /// Win32 导入库（未声明的 extern 会在链接期报 undefined symbol，
 /// 因此按需显式列全；MinGW 自带这些导入库，无需 MSVC）。
 fn linkWindowsLibs(module: *std.Build.Module) void {
@@ -215,6 +226,7 @@ pub fn build(b: *std.Build) void {
     const target_os = target.result.os.tag;
     const is_windows = target_os == .windows;
     const is_linux = target_os == .linux;
+    const is_macos = target_os == .macos;
 
     // ---- Linux：GTK 变体（v0.6.1 起默认 GTK4；GTK3 legacy 一周期）----
     const gtk_variant = b.option([]const u8, "gtk", "GTK toolkit variant: gtk4 (default) | gtk3 (legacy)") orelse "gtk4";
@@ -314,6 +326,7 @@ pub fn build(b: *std.Build) void {
     });
     // v0.12.4：packages/ 下独立 Zig 包模块接入（框架仓库与 vendored 工程同一接线实现）
     @import("src/tools/package_imports.zig").addTo(b, zilt_mod, target, optimize);
+    if (is_macos) linkMacosFrameworks(b, zilt_mod); // 平台后端 objc/AppKit 符号（exe/tests/cli 共用）
 
     // v0.6.0b/c：window/security overlay → 内容寻址的 flavor 模块
     const flavor_mod = flavor_build.addFlavorModule(b, zilt_mod, resolved.merged, target, optimize);
@@ -624,6 +637,8 @@ pub fn build(b: *std.Build) void {
         addAppIconResource(b, rel_app_mod, identity.icon, identity);
     } else if (is_linux) {
         linkLinuxWebviewLibs(b, rel_app_mod);
+    } else if (is_macos) {
+        linkMacosFrameworks(b, rel_app_mod);
     }
 
     // ---- v0.1.17：zilt CLI（doctor / info / version）----
