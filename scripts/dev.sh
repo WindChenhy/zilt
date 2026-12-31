@@ -38,11 +38,15 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# bash 内建 /dev/tcp 直连探测；个别平台/构建无此特性时退回 nc -z（无 curl 依赖）
+# bash 内建 /dev/tcp 直连探测（仅在子 shell 内打开，退出自动关闭，不在父 shell exec 关 fd——
+# macOS bash 3.2 下父 shell 关未开启的 fd 会直接终止脚本）；无 /dev/tcp 特性时退回 nc -z。
 tcp_probe() {
-  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && { exec 3>&- 3<&- 2>/dev/null; return 0; }
+  local port="$1"
+  if (exec 3<>"/dev/tcp/127.0.0.1/$port") >/dev/null 2>&1; then
+    return 0
+  fi
   if command -v nc >/dev/null 2>&1; then
-    nc -z 127.0.0.1 "$1" >/dev/null 2>&1 && return 0
+    nc -z 127.0.0.1 "$port" >/dev/null 2>&1 && return 0
   fi
   return 1
 }
