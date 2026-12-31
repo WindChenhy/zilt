@@ -11,7 +11,7 @@ Zilt 的社區完全建立在 **GitHub** 上：不需要註冊額外賬號，不
 | 你現在的狀態 | 從這裡開始 |
 |---|---|
 | 第一次接觸 Zilt，不知道從哪學起 | [學習路徑與核心概念](/zh-tw/guide/learning-path) — 專案結構、核心概念與七步學習路線 |
-| 想跟著完整範例做出一個應用 | [實戰教學：第一個完整應用](/zh-tw/guide/first-app) — 從零做待辦清單並打包 |
+| 想按範本跟著具體教學做出應用 | [教學總覽](/zh-tw/guide/tutorials) — 筆記應用（Vanilla）、待辦清單（Vanilla）、待辦清單（React + TypeScript） |
 | 想查某個 API / 設定欄位 / 事件 | [API 速查與設定手冊](/zh-tw/guide/api-cheatsheet) |
 | 報錯、環境問題或平臺能力邊界 | [常見問題與疑難排解](/zh-tw/guide/faq)、[平臺能力矩陣](/zh-tw/guide/platform-matrix) |
 

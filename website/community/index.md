@@ -11,7 +11,7 @@ Zilt 的社区完全建立在 **GitHub** 上：不需要注册额外账号，不
 | 你现在的状态 | 从这里开始 |
 |---|---|
 | 第一次接触 Zilt，不知道从哪学起 | [学习路径与核心概念](/guide/learning-path) — 项目结构、核心概念与七步学习路线 |
-| 想跟着完整示例做出一个应用 | [实战教程：第一个完整应用](/guide/first-app) — 从零做待办清单并打包 |
+| 想按模板跟着具体教程做出应用 | [教程总览](/guide/tutorials) — 笔记应用（Vanilla）、待办清单（Vanilla）、待办清单（React + TypeScript） |
 | 想查某个 API / 配置字段 / 事件 | [API 速查与配置手册](/guide/api-cheatsheet) |
 | 报错、环境问题或平台能力边界 | [常见问题与故障排查](/guide/faq)、[平台能力矩阵](/guide/platform-matrix) |
 

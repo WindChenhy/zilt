@@ -40,6 +40,15 @@ features:
     details: "内置 MCP stdio 直连与 Agent 生命周期工具面，配合命令内省与 `zilt shot` 截图能力，让 AI 工具也能驱动和调试桌面应用。"
 ---
 
+## 具体教程（按模板选）
+
+| 教程 | 模板 / 框架 | 你会做出什么 |
+|---|---|---|
+| [笔记应用](/guide/tutorial-notes) | Vanilla | 双栏笔记应用：原生文件对话框导入导出 JSON、500ms 防抖自动保存、字数统计 |
+| [待办清单（Vanilla）](/guide/first-app) | Vanilla | 托盘常驻待办：命令/事件、托盘菜单、全局快捷键、ACL、打包 |
+| [待办清单（React + TypeScript）](/guide/tutorial-react-todo) | react-ts | 自动生成 TS 类型绑定、React 集成、`zig build dev` HMR 开发 |
+| [教程总览](/guide/tutorials) | — | 按模板 / 框架 / 应用类型选择教程 |
+
 ## 从哪里开始学？
 
 | 你的目标 | 推荐入口 |

@@ -40,6 +40,15 @@ features:
     details: "Built-in MCP stdio server and agent lifecycle tooling, command introspection, and zilt shot screenshots so AI tools can drive and debug desktop apps."
 ---
 
+## Tutorials by Template
+
+| Tutorial | Template / framework | What you'll build |
+|---|---|---|
+| [Notes App](/en/guide/tutorial-notes) | Vanilla | Two-pane notes app with native file dialogs, JSON import/export, 500ms debounced autosave, word count |
+| [Todo List (Vanilla)](/en/guide/first-app) | Vanilla | Tray-resident todo app: commands/events, tray menu, global hotkey, ACL, packaging |
+| [Todo List (React + TypeScript)](/en/guide/tutorial-react-todo) | react-ts | Generated TS typed bindings, React integration, `zig build dev` HMR |
+| [Tutorials Overview](/en/guide/tutorials) | — | Pick a tutorial by template / framework / app type |
+
 ## Where to Start?
 
 | Your goal | Recommended entry |

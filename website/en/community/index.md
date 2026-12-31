@@ -13,7 +13,7 @@ Before asking, these docs help you get productive faster:
 | Where you are | Start here |
 |---|---|
 | First time with Zilt, not sure where to begin | [Learning Path & Core Concepts](/en/guide/learning-path) — project layout, core concepts and a seven-step roadmap |
-| Want a complete guided example | [Tutorial: Your First Complete App](/en/guide/first-app) — build and package a todo app from scratch |
+| Want a template-specific guided tutorial | [Tutorials Overview](/en/guide/tutorials) — Notes App (Vanilla), Todo List (Vanilla), Todo List (React + TypeScript) |
 | Looking for an API / config field / event | [API & Config Cheatsheet](/en/guide/api-cheatsheet) |
 | Errors, setup issues or platform limits | [FAQ & Troubleshooting](/en/guide/faq), [Platform Matrix](/en/guide/platform-matrix) |
 

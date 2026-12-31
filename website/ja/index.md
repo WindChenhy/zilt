@@ -40,6 +40,15 @@ features:
     details: "MCP stdio サーバーと Agent ライフサイクルツール、コマンド内省、`zilt shot` スクリーンショット機能を内蔵。"
 ---
 
+## テンプレート別チュートリアル
+
+| チュートリアル | テンプレート / フレームワーク | 作るもの |
+|---|---|---|
+| [ノートアプリ](/ja/guide/tutorial-notes) | Vanilla | 2 ペインのノートアプリ：ネイティブファイルダイアログで JSON 入出力、500ms デバウンス自動保存、文字数カウント |
+| [TODO リスト（Vanilla）](/ja/guide/first-app) | Vanilla | トレイ常駐の TODO：コマンド/イベント、トレイメニュー、グローバルホットキー、ACL、パッケージング |
+| [TODO リスト（React + TypeScript）](/ja/guide/tutorial-react-todo) | react-ts | 自動生成 TS 型バインディング、React 統合、`zig build dev` HMR |
+| [チュートリアル一覧](/ja/guide/tutorials) | — | テンプレート / フレームワーク / アプリ種別から選ぶ |
+
 ## どこから始めるか
 
 | 目的 | おすすめの入口 |

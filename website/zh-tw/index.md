@@ -40,6 +40,15 @@ features:
     details: "內置 MCP stdio 直連與 Agent 生命週期工具面，配合命令內省與 `zilt shot` 截圖能力，讓 AI 工具也能驅動和偵錯桌面應用。"
 ---
 
+## 具體教學（按範本選）
+
+| 教學 | 範本 / 框架 | 你會做出什麼 |
+|---|---|---|
+| [筆記應用](/zh-tw/guide/tutorial-notes) | Vanilla | 雙欄筆記應用：原生檔案對話框匯入匯出 JSON、500ms 防抖自動儲存、字數統計 |
+| [待辦清單（Vanilla）](/zh-tw/guide/first-app) | Vanilla | 托盤常駐待辦：命令/事件、托盤選單、全域快捷鍵、ACL、打包 |
+| [待辦清單（React + TypeScript）](/zh-tw/guide/tutorial-react-todo) | react-ts | 自動產生 TS 型別綁定、React 整合、`zig build dev` HMR 開發 |
+| [教學總覽](/zh-tw/guide/tutorials) | — | 按範本 / 框架 / 應用類型選擇教學 |
+
 ## 從哪裡開始學？
 
 | 你的目標 | 推薦入口 |
