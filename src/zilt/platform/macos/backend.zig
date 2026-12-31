@@ -291,11 +291,11 @@ fn Backend(comptime config: Config) type {
             inst.app = msg0(Id, objc.cls("NSApplication"), "sharedApplication");
             // NSApplicationActivationPolicyRegular = 0：无 .app bundle 也能进 Dock/前台
             _ = msg1(bool, inst.app, "setActivationPolicy:", @as(c_long, 0));
-            // 冒烟模式手动泵事件、不走 [NSApp run]，必须显式 finishLaunching
-            //（否则窗口不参与显示、截图空白）；正常模式交给 run 自己完成。
-            // 注意顺序：finishLaunching 必须先于 registerClasses（否则 WebKit 的
-            // WKWebView 类尚未就绪，defineSubclass("ZiltWebView","WKWebView") 失败）。
-            if (inst.smoke_ms != 0 or inst.shot_out != null) msg0(void, inst.app, "finishLaunching");
+            // 所有模式都先显式 finishLaunching：后续 registerClasses / createWebView
+            // 需要 WebKit 类已就绪（WKWebViewConfiguration 等），否则 objc.cls 会 panic
+            // （正常模式此前只依赖 [NSApp run] 内部调用，但 createWebView 早于 run）。
+            // 冒烟/截图模式不走 [NSApp run]，也依赖这里的显式调用。finishLaunching 幂等。
+            msg0(void, inst.app, "finishLaunching");
             log.print("[macos] NSApplication ready (policy=regular)", .{});
             registerClasses();
             // v1.0.1-c：设置 NSApplication delegate——Finder 双击/拖到 Dock 打开关联文件时
