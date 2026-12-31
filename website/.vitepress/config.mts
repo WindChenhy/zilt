@@ -18,6 +18,13 @@ interface LocaleTexts {
   groupCore: string
   groupEco: string
   groupReference: string
+  groupTutorials: string
+  groupHowto: string
+  groupConcepts: string
+  groupTroubleshooting: string
+  tutorialsOverview: string
+  tutorialNotes: string
+  tutorialReact: string
   learningPath: string
   firstApp: string
   cheatsheet: string
@@ -441,6 +448,145 @@ for (const [k, overrides] of Object.entries(newDocTitles)) {
   Object.assign(specs[k].texts, overrides)
 }
 
+// Wails 式信息架构：快速入门 / 教程 / 操作指南 / 核心概念 / API 参考 / 故障排除
+const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
+  root: {
+    groupCore: '快速入门',
+    groupTutorials: '教程',
+    groupHowto: '操作指南',
+    groupConcepts: '核心概念',
+    groupReference: 'API 参考',
+    groupTroubleshooting: '故障排除',
+    tutorialsOverview: '教程总览',
+    tutorialNotes: '笔记应用（Vanilla 模板）',
+    tutorialReact: '待办清单（React + TypeScript 模板）',
+    firstApp: '待办清单（Vanilla 模板）',
+  },
+  en: {
+    groupCore: 'Quick Start',
+    groupTutorials: 'Tutorials',
+    groupHowto: 'How-to Guides',
+    groupConcepts: 'Core Concepts',
+    groupReference: 'API Reference',
+    groupTroubleshooting: 'Troubleshooting',
+    tutorialsOverview: 'Tutorials Overview',
+    tutorialNotes: 'Notes App (Vanilla Template)',
+    tutorialReact: 'Todo List (React + TypeScript Template)',
+    firstApp: 'Todo List (Vanilla Template)',
+  },
+  'zh-tw': {
+    groupCore: '快速入門',
+    groupTutorials: '教學',
+    groupHowto: '操作指南',
+    groupConcepts: '核心概念',
+    groupReference: 'API 參考',
+    groupTroubleshooting: '疑難排解',
+    tutorialsOverview: '教學總覽',
+    tutorialNotes: '筆記應用（Vanilla 範本）',
+    tutorialReact: '待辦清單（React + TypeScript 範本）',
+    firstApp: '待辦清單（Vanilla 範本）',
+  },
+  ja: {
+    groupCore: 'クイックスタート',
+    groupTutorials: 'チュートリアル',
+    groupHowto: 'ハウツーガイド',
+    groupConcepts: '基本概念',
+    groupReference: 'API リファレンス',
+    groupTroubleshooting: 'トラブルシューティング',
+    tutorialsOverview: 'チュートリアル一覧',
+    tutorialNotes: 'ノートアプリ（Vanilla テンプレート）',
+    tutorialReact: 'TODO リスト（React + TypeScript テンプレート）',
+    firstApp: 'TODO リスト（Vanilla テンプレート）',
+  },
+  ko: {
+    groupCore: '빠른 시작',
+    groupTutorials: '튜토리얼',
+    groupHowto: '사용 가이드',
+    groupConcepts: '핵심 개념',
+    groupReference: 'API 참고',
+    groupTroubleshooting: '문제 해결',
+    tutorialsOverview: '튜토리얼 개요',
+    tutorialNotes: '노트 앱 (Vanilla 템플릿)',
+    tutorialReact: 'TODO 목록 (React + TypeScript 템플릿)',
+    firstApp: 'TODO 목록 (Vanilla 템플릿)',
+  },
+  es: {
+    groupCore: 'Inicio rápido',
+    groupTutorials: 'Tutoriales',
+    groupHowto: 'Guías prácticas',
+    groupConcepts: 'Conceptos clave',
+    groupReference: 'Referencia de API',
+    groupTroubleshooting: 'Solución de problemas',
+    tutorialsOverview: 'Resumen de tutoriales',
+    tutorialNotes: 'App de notas (plantilla Vanilla)',
+    tutorialReact: 'Lista de tareas (plantilla React + TypeScript)',
+    firstApp: 'Lista de tareas (plantilla Vanilla)',
+  },
+  fr: {
+    groupCore: 'Démarrage rapide',
+    groupTutorials: 'Tutoriels',
+    groupHowto: 'Guides pratiques',
+    groupConcepts: 'Concepts clés',
+    groupReference: 'Référence API',
+    groupTroubleshooting: 'Dépannage',
+    tutorialsOverview: 'Aperçu des tutoriels',
+    tutorialNotes: 'Application de notes (modèle Vanilla)',
+    tutorialReact: 'Liste de tâches (modèle React + TypeScript)',
+    firstApp: 'Liste de tâches (modèle Vanilla)',
+  },
+  de: {
+    groupCore: 'Schnellstart',
+    groupTutorials: 'Tutorials',
+    groupHowto: 'Praxis-Guides',
+    groupConcepts: 'Kernkonzepte',
+    groupReference: 'API-Referenz',
+    groupTroubleshooting: 'Fehlerbehebung',
+    tutorialsOverview: 'Tutorial-Übersicht',
+    tutorialNotes: 'Notizen-App (Vanilla-Vorlage)',
+    tutorialReact: 'Aufgabenliste (React + TypeScript-Vorlage)',
+    firstApp: 'Aufgabenliste (Vanilla-Vorlage)',
+  },
+  pt: {
+    groupCore: 'Início rápido',
+    groupTutorials: 'Tutoriais',
+    groupHowto: 'Guias práticos',
+    groupConcepts: 'Conceitos essenciais',
+    groupReference: 'Referência da API',
+    groupTroubleshooting: 'Solução de problemas',
+    tutorialsOverview: 'Visão geral dos tutoriais',
+    tutorialNotes: 'App de notas (modelo Vanilla)',
+    tutorialReact: 'Lista de tarefas (modelo React + TypeScript)',
+    firstApp: 'Lista de tarefas (modelo Vanilla)',
+  },
+  ru: {
+    groupCore: 'Быстрый старт',
+    groupTutorials: 'Руководства',
+    groupHowto: 'Практические руководства',
+    groupConcepts: 'Ключевые концепции',
+    groupReference: 'Справочник API',
+    groupTroubleshooting: 'Устранение неполадок',
+    tutorialsOverview: 'Обзор руководств',
+    tutorialNotes: 'Приложение заметок (шаблон Vanilla)',
+    tutorialReact: 'Список дел (шаблон React + TypeScript)',
+    firstApp: 'Список дел (шаблон Vanilla)',
+  },
+  id: {
+    groupCore: 'Mulai cepat',
+    groupTutorials: 'Tutorial',
+    groupHowto: 'Panduan praktis',
+    groupConcepts: 'Konsep inti',
+    groupReference: 'Referensi API',
+    groupTroubleshooting: 'Pemecahan masalah',
+    tutorialsOverview: 'Ikhtisar tutorial',
+    tutorialNotes: 'Aplikasi catatan (template Vanilla)',
+    tutorialReact: 'Daftar tugas (template React + TypeScript)',
+    firstApp: 'Daftar tugas (template Vanilla)',
+  },
+}
+for (const [k, overrides] of Object.entries(tutorialDocTitles)) {
+  Object.assign(specs[k].texts, overrides)
+}
+
 
 const websiteDir = fileURLToPath(new URL('..', import.meta.url))
 
@@ -461,6 +607,7 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
 
   const nav: DefaultTheme.NavItem[] = [
     { text: t.home, link: p('/') },
+    { text: t.groupTutorials, link: p('/guide/tutorials') },
     { text: t.guide, link: p('/guide/learning-path') },
     { text: t.platform, link: p('/guide/platform-matrix') },
     { text: t.community, link: p('/community/') },
@@ -478,10 +625,10 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
 
   // Root gets a direct English shortcut in the navbar alongside the language switcher.
   if (key === 'root') {
-    nav.splice(3, 0, { text: 'English', link: '/en/' })
+    nav.splice(4, 0, { text: 'English', link: '/en/' })
   }
 
-  type GuideTitleKey = 'learningPath' | 'firstApp' | 'cheatsheet' | 'faq' | 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
+  type GuideTitleKey = 'tutorialsOverview' | 'tutorialNotes' | 'tutorialReact' | 'learningPath' | 'firstApp' | 'cheatsheet' | 'faq' | 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
   const guideItem = (slug: string, titleKey: GuideTitleKey): DefaultTheme.SidebarItem => {
     const fallback = isFallbackPage(key, slug)
     const label = t[titleKey]
@@ -495,40 +642,51 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
     {
       text: t.groupCore,
       collapsed: false,
+      items: [guideItem('getting-started', 'gettingStarted')],
+    },
+    {
+      text: t.groupTutorials,
+      collapsed: false,
       items: [
-        guideItem('learning-path', 'learningPath'),
+        guideItem('tutorials', 'tutorialsOverview'),
+        guideItem('tutorial-notes', 'tutorialNotes'),
         guideItem('first-app', 'firstApp'),
-        guideItem('getting-started', 'gettingStarted'),
-        guideItem('commands-ipc', 'commandsIpc'),
-        guideItem('security-acl', 'securityAcl'),
+        guideItem('tutorial-react-todo', 'tutorialReact'),
       ],
     },
     {
-      text: t.groupDesktop,
+      text: t.groupHowto,
       collapsed: false,
       items: [
+        guideItem('commands-ipc', 'commandsIpc'),
         guideItem('windows-webviews', 'windowsWebviews'),
         guideItem('data-storage-network', 'dataNetwork'),
         guideItem('menus-tray-hotkeys', 'menusTray'),
+        guideItem('security-acl', 'securityAcl'),
+        guideItem('plugins', 'plugins'),
+        guideItem('packaging-updates', 'packaging'),
+        guideItem('mobile-mcp-agent', 'mobileMcp'),
       ],
     },
     {
-      text: t.groupEco,
+      text: t.groupConcepts,
       collapsed: false,
-      items: [
-        guideItem('plugins', 'plugins'),
-        guideItem('packaging-updates', 'packaging'),
-        guideItem('platform-matrix', 'platformMatrix'),
-        guideItem('mobile-mcp-agent', 'mobileMcp'),
-      ],
+      items: [guideItem('learning-path', 'learningPath')],
     },
     {
       text: t.groupReference,
       collapsed: false,
       items: [
         guideItem('api-cheatsheet', 'cheatsheet'),
-        guideItem('faq', 'faq'),
+        guideItem('platform-matrix', 'platformMatrix'),
+        { text: t.resPluginApi, link: `${repo}/blob/main/docs/PLUGIN_API.md` },
+        { text: t.resManual, link: `${repo}/blob/main/docs/ZILT.md` },
       ],
+    },
+    {
+      text: t.groupTroubleshooting,
+      collapsed: false,
+      items: [guideItem('faq', 'faq')],
     },
   ]
 
