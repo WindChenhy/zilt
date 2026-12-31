@@ -40,6 +40,16 @@ features:
     details: "内置 MCP stdio 直连与 Agent 生命周期工具面，配合命令内省与 `zilt shot` 截图能力，让 AI 工具也能驱动和调试桌面应用。"
 ---
 
+## 从哪里开始学？
+
+| 你的目标 | 推荐入口 |
+|---|---|
+| 第一次了解 Zilt | [学习路径与核心概念](/guide/learning-path)：10 分钟建立项目结构与核心概念，附七步学习路线 |
+| 马上动手做一个应用 | [实战教程：第一个完整应用](/guide/first-app)：从零做出带托盘、快捷键、ACL 安全收敛和打包的待办清单应用 |
+| 查 API / 配置 / 事件 / WML / ACL | [API 速查与配置手册](/guide/api-cheatsheet) |
+| 遇到报错或不确定平台是否支持 | [常见问题与故障排查](/guide/faq)、[平台能力矩阵](/guide/platform-matrix) |
+| 想参与社区 | [社区门户](/community/)：提问、提案、展示作品、翻译与贡献 |
+
 ::: tip 社区与文档
 官方文档与社区均托管在 GitHub 免费基础设施上。使用过程中遇到任何问题，欢迎前往 [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a) 提问，或到 [社区门户](/community/) 了解如何参与。
 :::

@@ -60,12 +60,16 @@ ZILT_INIT_TEMPLATE=vanilla ZILT_INIT_NAME=my-app zig build init
 ```sh
 cd ../my-app
 
-zig build dev         # 開発モード（dev flavor・フロントエンド HMR / リバースプロキシ）
+zig build dev         # 開発モード（生成プロジェクトのテンプレートでは Windows ホストのみ登録）
 zig build run         # 内蔵アセットで実行
 zig build gen         # TypeScript バインディングと能力マニフェストを生成
 zig build test        # テスト実行
 zig build pack        # 現在の OS 向けリリースパッケージを生成
 ```
+
+::: tip 初めての Zilt？
+まず [学習ロードマップと基本概念](/ja/guide/learning-path) で全体像を掴みましょう。手を動かしたい方は [実践チュートリアル：最初の完全なアプリ](/ja/guide/first-app) へ。Vite 系テンプレートでは先に `cd frontend && npm install` と `zig build frontend` を実行してから `zig build run` します（vanilla / htmx は不要）。エラーが出たら [FAQ・トラブルシューティング](/ja/guide/faq) を確認してください。
+:::
 
 ### 生成されるプロジェクト構成
 
@@ -83,7 +87,11 @@ my-app/
 
 ## 5. 次のステップ
 
+- 全体像と学習順序：[学習ロードマップと基本概念](/ja/guide/learning-path)
+- チュートリアルで 1 つのアプリを作る：[実践チュートリアル：最初の完全なアプリ](/ja/guide/first-app)
 - 前後端連携：[コマンドと IPC](/ja/guide/commands-ipc)
 - 権限の絞り込み：[セキュリティモデルと ACL](/ja/guide/security-acl)
 - 配布と自動更新：[パッケージング・署名・更新](/ja/guide/packaging-updates)
+- API・設定フィールド・イベント一覧：[API・設定チートシート](/ja/guide/api-cheatsheet)
+- エラー対処：[FAQ・トラブルシューティング](/ja/guide/faq)
 - 困ったときは：[Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a) へ `zilt doctor` の出力を添えて投稿してください

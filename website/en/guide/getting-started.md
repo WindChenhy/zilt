@@ -2,6 +2,10 @@
 
 This guide covers three things thoroughly: **how to scaffold a buildable project, where every configuration setting lives, and the daily development & framework upgrade workflow**. Everything matches Zilt 1.0.1's source and scaffold implementation.
 
+::: tip New to Zilt?
+Start with [Learning Path & Core Concepts](/en/guide/learning-path) for the big picture. If you prefer learning by building, follow [Tutorial: Your First Complete App](/en/guide/first-app) to create a todo app with tray, hotkeys, tightened ACL and packaging. Hitting errors? See [FAQ & Troubleshooting](/en/guide/faq).
+:::
+
 ## 1. Prerequisites & Environment Self-Check
 
 | Dependency | Requirement | Notes |
@@ -65,6 +69,22 @@ $env:ZILT_INIT_TEMPLATE="vue-ts"; $env:ZILT_INIT_NAME="my-app"; zig build init
 
 Generated projects are **vendored (self-contained)**: the framework runtime (`src/zilt`, `src/tools`) is copied into your project and builds offline without fetching Zig package hashes.
 
+First run after scaffolding:
+
+```sh
+cd ../my-app
+
+# Vite-based templates (vue / react / svelte / solid / preact / angular and TS variants):
+# install frontend deps and build frontend/dist first
+cd frontend && npm install && cd ..
+zig build frontend
+
+# vanilla / htmx templates have no npm deps or build step — just run:
+zig build run
+```
+
+See [Learning Path & Core Concepts](/en/guide/learning-path) for the generated project layout and what each file does.
+
 ## 3. Where Configuration Lives: `src/project.zig` vs `zilt.config.json`
 
 ### 3.1 `project.zig` — App metadata, icon, resources, frontend settings
@@ -125,7 +145,7 @@ At build time the framework generates `flavor_gen` with `window` and `security` 
 
 | Command | What it does | When to use |
 |---|---|---|
-| `zig build dev` | Dev mode: serves from disk or connects to `dev_url` / spawns `dev_command` | Frontend development with HMR / live reload |
+| `zig build dev` | Dev mode: spawns `dev_command` and waits for `dev_url` (**registered on Windows hosts only in the generated project template**; on macOS / Linux use `zig build run`) | Frontend development with HMR |
 | `zig build run` | Runs with embedded assets | Verifying embedded assets and custom-origin behavior |
 | `zig build frontend` | Runs frontend build and embeds output | After changing frontend for embedded runs |
 | `zig build test` | Runs Zig unit tests | Before every commit |
@@ -173,7 +193,11 @@ zig build test
 
 ## 7. Next Steps
 
+- Build the big picture / follow a structured path: [Learning Path & Core Concepts](/en/guide/learning-path)
+- Build a complete app step by step: [Tutorial: Your First Complete App](/en/guide/first-app)
 - Expose Zig functions to the frontend: [Commands & IPC](/en/guide/commands-ipc)
 - Frameless windows, multi-window, child webviews: [Windows & WebViews](/en/guide/windows-webviews)
 - Files, SQLite, HTTP, dialogs, subprocesses: [Data, Storage, Files & Network](/en/guide/data-storage-network)
 - Tray popovers, menus, global hotkeys, deep links: [Tray, Menus, Hotkeys & Deep Links](/en/guide/menus-tray-hotkeys)
+- Look up APIs / Config fields / events: [API & Config Cheatsheet](/en/guide/api-cheatsheet)
+- Hit an error: [FAQ & Troubleshooting](/en/guide/faq)

@@ -6,7 +6,11 @@
 
 | 你想做什么 | 去哪看 |
 |---|---|
+| 第一次接触 Zilt：建立核心概念 + 知道按什么顺序学 | [学习路径与核心概念](/guide/learning-path) |
+| 跟着完整教程做一个带托盘、快捷键、权限控制和打包的应用 | [实战教程：第一个完整应用](/guide/first-app) |
 | 搭建项目、改包名/图标/前端目录、dev 热更、升级框架版本 | [快速开始与项目配置](/guide/getting-started) |
+| 查 `window.zilt` API、`Config` 字段、CLI、ACL scope、WML 属性、事件清单 | [API 速查与配置手册](/guide/api-cheatsheet) |
+| 遇到报错（环境/构建/IPC 权限/打包更新/移动端） | [常见问题与故障排查](/guide/faq) |
 | 写 Zig 命令、前后端互传数据、流式进度推送、HTML 属性绑定按钮 | [命令与前后端 IPC](/guide/commands-ipc) |
 | 限制页面权限、配 CSP、文件/网络白名单、Isolation 隔离、外链策略 | [安全模型与 ACL](/guide/security-acl) |
 | 无边框窗口、自定义标题栏、多窗口、内嵌子 WebView 面板 | [多窗口与子 WebView](/guide/windows-webviews) |

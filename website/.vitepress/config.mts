@@ -17,6 +17,11 @@ interface LocaleTexts {
   resSecurity: string
   groupCore: string
   groupEco: string
+  groupReference: string
+  learningPath: string
+  firstApp: string
+  cheatsheet: string
+  faq: string
   gettingStarted: string
   commandsIpc: string
   securityAcl: string
@@ -353,6 +358,89 @@ for (const [k, overrides] of Object.entries(extraSidebarTitles)) {
   Object.assign(specs[k].texts, overrides)
 }
 
+const newDocTitles: Record<string, Partial<LocaleTexts>> = {
+  root: {
+    groupReference: '速查与排错',
+    learningPath: '学习路径与核心概念',
+    firstApp: '实战教程：第一个完整应用',
+    cheatsheet: 'API 速查与配置手册',
+    faq: '常见问题与故障排查',
+  },
+  en: {
+    groupReference: 'Reference & Help',
+    learningPath: 'Learning Path & Core Concepts',
+    firstApp: 'Tutorial: Your First Complete App',
+    cheatsheet: 'API & Config Cheatsheet',
+    faq: 'FAQ & Troubleshooting',
+  },
+  'zh-tw': {
+    groupReference: '速查與排錯',
+    learningPath: '學習路徑與核心概念',
+    firstApp: '實戰教學：第一個完整應用',
+    cheatsheet: 'API 速查與設定手冊',
+    faq: '常見問題與疑難排解',
+  },
+  ja: {
+    groupReference: 'リファレンスとヘルプ',
+    learningPath: '学習ロードマップと基本概念',
+    firstApp: '実践チュートリアル：最初の完全なアプリ',
+    cheatsheet: 'API・設定チートシート',
+    faq: 'FAQ・トラブルシューティング',
+  },
+  ko: {
+    groupReference: '참고 및 도움말',
+    learningPath: '학습 경로와 핵심 개념',
+    firstApp: '실전 튜토리얼: 첫 번째 완성 앱',
+    cheatsheet: 'API 및 설정 치트시트',
+    faq: 'FAQ 및 문제 해결',
+  },
+  es: {
+    groupReference: 'Referencia y ayuda',
+    learningPath: 'Ruta de aprendizaje y conceptos clave',
+    firstApp: 'Tutorial: tu primera aplicación completa',
+    cheatsheet: 'Chuleta de API y configuración',
+    faq: 'Preguntas frecuentes y solución de problemas',
+  },
+  fr: {
+    groupReference: 'Référence et aide',
+    learningPath: 'Parcours d’apprentissage et concepts clés',
+    firstApp: 'Tutoriel : votre première application complète',
+    cheatsheet: 'Aide-mémoire API et configuration',
+    faq: 'FAQ et dépannage',
+  },
+  de: {
+    groupReference: 'Referenz und Hilfe',
+    learningPath: 'Lernpfad und Kernkonzepte',
+    firstApp: 'Tutorial: Ihre erste vollständige App',
+    cheatsheet: 'API- und Konfigurations-Cheatsheet',
+    faq: 'FAQ und Fehlerbehebung',
+  },
+  pt: {
+    groupReference: 'Referência e ajuda',
+    learningPath: 'Trilha de aprendizado e conceitos essenciais',
+    firstApp: 'Tutorial: seu primeiro aplicativo completo',
+    cheatsheet: 'Guia rápido de API e configuração',
+    faq: 'Perguntas frequentes e solução de problemas',
+  },
+  ru: {
+    groupReference: 'Справка и помощь',
+    learningPath: 'Путь обучения и ключевые концепции',
+    firstApp: 'Руководство: первое полноценное приложение',
+    cheatsheet: 'Шпаргалка по API и конфигурации',
+    faq: 'ЧаВо и устранение неполадок',
+  },
+  id: {
+    groupReference: 'Referensi dan bantuan',
+    learningPath: 'Jalur belajar dan konsep inti',
+    firstApp: 'Tutorial: aplikasi lengkap pertama Anda',
+    cheatsheet: 'Lembar ringkas API dan konfigurasi',
+    faq: 'FAQ dan pemecahan masalah',
+  },
+}
+for (const [k, overrides] of Object.entries(newDocTitles)) {
+  Object.assign(specs[k].texts, overrides)
+}
+
 
 const websiteDir = fileURLToPath(new URL('..', import.meta.url))
 
@@ -373,7 +461,7 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
 
   const nav: DefaultTheme.NavItem[] = [
     { text: t.home, link: p('/') },
-    { text: t.guide, link: p('/guide/getting-started') },
+    { text: t.guide, link: p('/guide/learning-path') },
     { text: t.platform, link: p('/guide/platform-matrix') },
     { text: t.community, link: p('/community/') },
     {
@@ -393,7 +481,7 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
     nav.splice(3, 0, { text: 'English', link: '/en/' })
   }
 
-  type GuideTitleKey = 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
+  type GuideTitleKey = 'learningPath' | 'firstApp' | 'cheatsheet' | 'faq' | 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
   const guideItem = (slug: string, titleKey: GuideTitleKey): DefaultTheme.SidebarItem => {
     const fallback = isFallbackPage(key, slug)
     const label = t[titleKey]
@@ -408,6 +496,8 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
       text: t.groupCore,
       collapsed: false,
       items: [
+        guideItem('learning-path', 'learningPath'),
+        guideItem('first-app', 'firstApp'),
         guideItem('getting-started', 'gettingStarted'),
         guideItem('commands-ipc', 'commandsIpc'),
         guideItem('security-acl', 'securityAcl'),
@@ -432,6 +522,14 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
         guideItem('mobile-mcp-agent', 'mobileMcp'),
       ],
     },
+    {
+      text: t.groupReference,
+      collapsed: false,
+      items: [
+        guideItem('api-cheatsheet', 'cheatsheet'),
+        guideItem('faq', 'faq'),
+      ],
+    },
   ]
 
   const communityGroup: DefaultTheme.SidebarItem[] = [
@@ -440,7 +538,11 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
       collapsed: false,
       items: [
         { text: t.communityHome, link: p('/community/') },
+        { text: t.learningPath, link: p('/guide/learning-path') },
+        { text: t.firstApp, link: p('/guide/first-app') },
         { text: t.gettingStarted, link: p('/guide/getting-started') },
+        { text: t.cheatsheet, link: p('/guide/api-cheatsheet') },
+        { text: t.faq, link: p('/guide/faq') },
       ],
     },
   ]

@@ -2,6 +2,10 @@
 
 本指南讲清楚三件事：**怎么拿到可编译的项目骨架、项目的配置都放在哪、日常开发与升级工作流怎么跑**。所有命令均对照 Zilt 1.0.1 的源码与脚手架实现。
 
+::: tip 第一次接触 Zilt？
+建议先读 [学习路径与核心概念](/guide/learning-path) 建立整体心智模型；想直接动手，跟着 [实战教程：第一个完整应用](/guide/first-app) 从零做一个带托盘、快捷键、权限控制和打包的待办应用。遇到报错查 [常见问题与故障排查](/guide/faq)。
+:::
+
 ## 1. 环境准备与自检
 
 | 依赖 | 要求 | 说明 |
@@ -65,6 +69,22 @@ $env:ZILT_INIT_TEMPLATE="vue-ts"; $env:ZILT_INIT_NAME="my-app"; zig build init
 
 生成的项目是 **vendored（自包含）模式**：框架运行时（`src/zilt`、`src/tools`）已经拷进你的项目里，不依赖 Zig 包 hash 拉取。
 
+生成后的首次运行：
+
+```sh
+cd ../my-app
+
+# Vite 系模板（vue / react / svelte / solid / preact / angular 及 TS 变体）：
+# 先安装前端依赖并构建前端到 frontend/dist
+cd frontend && npm install && cd ..
+zig build frontend
+
+# vanilla / htmx 模板没有 npm 依赖与构建步骤，直接：
+zig build run
+```
+
+生成的工程结构、每个文件负责什么，见 [学习路径与核心概念 §2](/guide/learning-path)。
+
 ## 3. 配置文件都在哪：`src/project.zig` 与 `zilt.config.json`
 
 新手最容易迷糊的是「包名、版本、图标、前端目录在哪里改」。它们分两层：
@@ -127,7 +147,7 @@ pub const frontend = .{
 
 | 命令 | 作用 | 何时用 |
 |---|---|---|
-| `zig build dev` | dev 模式运行：磁盘服务或直连 `dev_url` / 启动 `dev_command` | 日常改前端，要 HMR 或免重打包 |
+| `zig build dev` | dev 模式运行：启动 `dev_command` 并等待 `dev_url`（生成项目模板中**仅 Windows 宿主注册**；macOS / Linux 宿主请用 `zig build run`） | 日常改前端，要 HMR |
 | `zig build run` | 以 embedded 内嵌资产模式运行 | 验证内嵌资源、自定义 origin 下的行为是否与发布版一致 |
 | `zig build frontend` | 执行前端构建并生成内嵌资产代码 | 改了前端要重新内嵌时 |
 | `zig build test` | 跑项目 Zig 单元测试 | 每次提交前 |
@@ -176,7 +196,11 @@ zig build check-docs      # 若项目内保留了该门禁
 
 ## 7. 下一步
 
+- 还没建立整体概念 / 想系统学习：[学习路径与核心概念](/guide/learning-path)
+- 想跟着完整教程做一个应用：[实战教程：第一个完整应用](/guide/first-app)
 - 写后端接口给前端调用：[命令与前后端 IPC](/guide/commands-ipc)
 - 做无边框窗口、多窗口、嵌入子 WebView：[多窗口与子 WebView](/guide/windows-webviews)
 - 读写文件、用 SQLite、发 HTTP 请求：[数据存储、文件与网络](/guide/data-storage-network)
 - 配托盘弹窗、菜单、全局快捷键：[托盘、菜单、快捷键与深链接](/guide/menus-tray-hotkeys)
+- 查 API / Config 字段 / 事件清单：[API 速查与配置手册](/guide/api-cheatsheet)
+- 遇到报错：[常见问题与故障排查](/guide/faq)

@@ -4,7 +4,7 @@
 [![macOS](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/macos.yml?label=macos&logo=apple)](https://github.com/WindChenhy/zilt/actions/workflows/macos.yml)
 [![Android](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/android.yml?label=android&logo=android)](https://github.com/WindChenhy/zilt/actions/workflows/android.yml)
 [![iOS](https://img.shields.io/github/actions/workflow/status/WindChenhy/zilt/mobile.yml?label=ios&logo=apple)](https://github.com/WindChenhy/zilt/actions/workflows/mobile.yml)
-[![version](https://img.shields.io/badge/version-v1.0.0-blue)](https://github.com/WindChenhy/zilt/releases)
+[![version](https://img.shields.io/badge/version-v1.0.1-blue)](https://github.com/WindChenhy/zilt/releases)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![zig](https://img.shields.io/badge/zig-0.17.1-orange)](https://ziglang.org)
 
@@ -40,13 +40,15 @@ IPC 与事件、资产服务、capability ACL、插件宿主、打包分发、�
 - **iOS**：macOS + 完整 Xcode（静态库 `zig build mobile-ios-lib` 可在任意平台做编译检查）
 - **Android**：JDK 17+、Android SDK、NDK r27
 
-新建项目（12 套模板：vue / react / svelte / solid / preact / angular / vanilla / htmx + TS 变体）：
+新建项目（12 套模板：vue / react / svelte / solid / preact / angular / vanilla / htmx + TS 变体；`create-zilt-app` npm 包尚未发布到 registry，先在仓库根目录构建 CLI 再生成）：
 
 ```sh
-npm create zilt-app my-app
-npm create zilt-app my-app -- --template solid
-cd my-app && npm install && zig build dev
+zig build                                    # 生成 zig-out/bin/zilt
+./zig-out/bin/zilt new ../my-app -t solid    # 模板名见 zilt new --list
+cd ../my-app && zig build run                # Vite 系模板先 cd frontend && npm install && cd .. && zig build frontend
 ```
+
+新手学习路线：[学习路径与核心概念](https://windchenhy.github.io/zilt/guide/learning-path) · [实战教程：第一个完整应用](https://windchenhy.github.io/zilt/guide/first-app) · [常见问题与故障排查](https://windchenhy.github.io/zilt/guide/faq) · [API 速查与配置手册](https://windchenhy.github.io/zilt/guide/api-cheatsheet)
 
 在本仓库开发示例应用：
 

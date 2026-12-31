@@ -40,6 +40,16 @@ features:
     details: "Built-in MCP stdio server and agent lifecycle tooling, command introspection, and zilt shot screenshots so AI tools can drive and debug desktop apps."
 ---
 
+## Where to Start?
+
+| Your goal | Recommended entry |
+|---|---|
+| First time hearing about Zilt | [Learning Path & Core Concepts](/en/guide/learning-path): build a mental model in 10 minutes, plus a seven-step roadmap |
+| Want to build an app right now | [Tutorial: Your First Complete App](/en/guide/first-app): build a todo app with tray, hotkeys, a tightened ACL and packaging from scratch |
+| Look up APIs / config / events / WML / ACL | [API & Config Cheatsheet](/en/guide/api-cheatsheet) |
+| Hit an error or unsure about platform support | [FAQ & Troubleshooting](/en/guide/faq), [Platform Matrix](/en/guide/platform-matrix) |
+| Want to join the community | [Community Hub](/en/community/): ask questions, propose ideas, show your work, translate and contribute |
+
 ::: tip Community & Docs
 Zilt's docs and community run on GitHub's free infrastructure. Ask questions in [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a), or visit our [Community Hub](/en/community/) to learn how to get involved. (简体中文文档在 [首页](/)。)
 :::

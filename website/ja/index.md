@@ -40,6 +40,16 @@ features:
     details: "MCP stdio サーバーと Agent ライフサイクルツール、コマンド内省、`zilt shot` スクリーンショット機能を内蔵。"
 ---
 
+## どこから始めるか
+
+| 目的 | おすすめの入口 |
+|---|---|
+| Zilt を初めて知った | [学習ロードマップと基本概念](/ja/guide/learning-path)：10 分でプロジェクト構成と基本概念を整理し、7 ステップのルートを提示 |
+| すぐにアプリを作りたい | [実践チュートリアル：最初の完全なアプリ](/ja/guide/first-app)：トレイ・ホットキー・ACL 強化・パッケージングを備えた Todo アプリをゼロから |
+| API / 設定 / イベント / WML / ACL を調べたい | [API・設定チートシート](/ja/guide/api-cheatsheet) |
+| エラーが出た、または対応プラットフォームを知りたい | [FAQ・トラブルシューティング](/ja/guide/faq)、[プラットフォーム能力と制限](/ja/guide/platform-matrix) |
+| コミュニティに参加したい | [コミュニティガイド](/ja/community/)：質問、提案、作品紹介、翻訳、コントリビューション |
+
 ::: tip コミュニティとドキュメント
 質問は [Discussions Q&A](https://github.com/WindChenhy/zilt/discussions/categories/q-a) へどうぞ（英語での投稿も歓迎です）。[コミュニティガイド](/ja/community/) もご覧ください。
 :::

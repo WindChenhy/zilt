@@ -6,7 +6,11 @@ Jump straight to the hands-on chapter with copy-pasteable code for what you want
 
 | What you want to do | Read |
 |---|---|
+| New to Zilt: build a mental model and a learning order | [Learning Path & Core Concepts](/en/guide/learning-path) |
+| Follow a complete tutorial: tray, hotkeys, ACL and packaging included | [Tutorial: Your First Complete App](/en/guide/first-app) |
 | Scaffold a project, change app name/icon/frontend dirs, dev HMR, upgrade Zilt | [Getting Started & Config](/en/guide/getting-started) |
+| Look up `window.zilt` APIs, `Config` fields, CLI, ACL scopes, WML, events | [API & Config Cheatsheet](/en/guide/api-cheatsheet) |
+| Hit an error (setup / build / IPC permissions / packaging / mobile) | [FAQ & Troubleshooting](/en/guide/faq) |
 | Write Zig commands, pass data, stream progress, bind buttons via HTML attributes | [Commands & IPC](/en/guide/commands-ipc) |
 | Lock down page permissions, CSP, fs/http allowlists, Isolation, external links | [Security & ACL](/en/guide/security-acl) |
 | Frameless titlebars, multi-window, embedded child WebView panels | [Windows & WebViews](/en/guide/windows-webviews) |

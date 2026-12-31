@@ -2,6 +2,10 @@
 
 本指南講清楚三件事：**怎麼拿到可編譯的專案骨架、專案的配置都放在哪、日常開發與升級工作流怎麼跑**。所有命令均對照 Zilt 1.0.1 的源碼與腳手架實現。
 
+::: tip 第一次接觸 Zilt？
+建議先讀 [學習路徑與核心概念](/zh-tw/guide/learning-path) 建立整體心智模型；想直接動手，跟著 [實戰教學：第一個完整應用](/zh-tw/guide/first-app) 從零做一個帶托盤、快捷鍵、權限控制和打包的待辦應用。遇到報錯查 [常見問題與疑難排解](/zh-tw/guide/faq)。
+:::
+
 ## 1. 環境準備與自檢
 
 | 依賴 | 要求 | 說明 |
@@ -65,6 +69,22 @@ $env:ZILT_INIT_TEMPLATE="vue-ts"; $env:ZILT_INIT_NAME="my-app"; zig build init
 
 生成的專案是 **vendored（自包含）模式**：框架執行時（`src/zilt`、`src/tools`）已經拷進你的專案裡，不依賴 Zig 包 hash 拉取。
 
+生成後的首次運行：
+
+```sh
+cd ../my-app
+
+# Vite 系模板（vue / react / svelte / solid / preact / angular 及 TS 變體）：
+# 先安裝前端依賴並構建前端到 frontend/dist
+cd frontend && npm install && cd ..
+zig build frontend
+
+# vanilla / htmx 模板沒有 npm 依賴與構建步驟，直接：
+zig build run
+```
+
+生成的工程結構、每個文件負責什麼，見 [學習路徑與核心概念](/zh-tw/guide/learning-path)。
+
 ## 3. 配置文件都在哪：`src/project.zig` 與 `zilt.config.json`
 
 新手最容易迷糊的是「包名、版本、圖標、前端目錄在哪裡改」。它們分兩層：
@@ -127,7 +147,7 @@ pub const frontend = .{
 
 | 命令 | 作用 | 何時用 |
 |---|---|---|
-| `zig build dev` | dev 模式執行：磁盤服務或直連 `dev_url` / 啟動 `dev_command` | 日常改前端，要 HMR 或免重打包 |
+| `zig build dev` | dev 模式執行：啟動 `dev_command` 並等待 `dev_url`（生成專案模板中**僅 Windows 宿主註冊**；macOS / Linux 宿主請用 `zig build run`） | 日常改前端，要 HMR |
 | `zig build run` | 以 embedded 內嵌資產模式執行 | 驗證內嵌資源、自定義 origin 下的行為是否與發佈版一致 |
 | `zig build frontend` | 執行前端建置並生成內嵌資產代碼 | 改了前端要重新內嵌時 |
 | `zig build test` | 跑專案 Zig 單元測試 | 每次提交前 |
@@ -176,7 +196,11 @@ zig build check-docs      # 若项目内保留了该门禁
 
 ## 7. 下一步
 
+- 還沒建立整體概念 / 想系統學習：[學習路徑與核心概念](/zh-tw/guide/learning-path)
+- 想跟著完整教學做一個應用：[實戰教學：第一個完整應用](/zh-tw/guide/first-app)
 - 寫後端接口給前端調用：[命令與前後端 IPC](/zh-tw/guide/commands-ipc)
 - 做無邊框窗口、多窗口、嵌入子 WebView：[多窗口與子 WebView](/zh-tw/guide/windows-webviews)
 - 讀寫文件、用 SQLite、發 HTTP 請求：[數據存儲、文件與網路](/zh-tw/guide/data-storage-network)
 - 配托盤彈窗、菜單、全局快捷鍵：[托盤、菜單、快捷鍵與深鏈接](/zh-tw/guide/menus-tray-hotkeys)
+- 查 API / Config 字段 / 事件清單：[API 速查與設定手冊](/zh-tw/guide/api-cheatsheet)
+- 遇到報錯：[常見問題與疑難排解](/zh-tw/guide/faq)
