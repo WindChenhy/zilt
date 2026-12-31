@@ -55,6 +55,7 @@ function baseEnv() {
   delete env.ZILT_DEV_WATCH;
   delete env.ZILT_DEV_URL;
   delete env.ZILT_DEV_PROXY;
+  env.ZILT_DEV_DEBUG = '1'; // scripts/dev.sh xtrace（诊断失败点；输出量很小）
   if (isLinux) {
     env.GDK_BACKEND = 'x11';
     env.WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS = '1';

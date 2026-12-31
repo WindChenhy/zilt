@@ -11,6 +11,8 @@
 # 参数（由 build.zig 的 dev step 注入，与 dev.zig 相同顺序）：
 #   dev.sh <exe-path> <dev-command|-> <dev-url|-> <wait-timeout-secs> <frontend-dir> [proxy-flag]
 set -u
+# 调试：ZILT_DEV_DEBUG=1 时把执行轨迹打到 stderr（CI 排障用，不影响正常输出）
+[ "${ZILT_DEV_DEBUG:-0}" = "1" ] && set -x
 EXE="$1"; DEV_CMD="$2"; DEV_URL="$3"; WAIT_SECS="${4:-90}"; FRONTEND_DIR="$5"; PROXY_FLAG="${6:--}"
 
 log() { echo "[dev] $*"; }
@@ -95,6 +97,10 @@ if [ -n "$DEV_URL" ] && [ "$DEV_URL" != "-" ]; then
     export ZILT_DEV_URL="$DEV_STATE_URL"
     log "ZILT_DEV_URL=$DEV_STATE_URL（热重载状态保留已启用）"
   fi
+fi
+if [ ! -x "$EXE" ]; then
+  log "app binary is not executable: $EXE"
+  exit 4
 fi
 log "launching app: $EXE"
 "$EXE" &
