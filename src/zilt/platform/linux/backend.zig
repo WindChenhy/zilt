@@ -244,10 +244,13 @@ fn dupeZ(alloc: std.mem.Allocator, s: []const u8) ![:0]u8 {
 fn reasonFor(status: u16) [:0]const u8 {
     return switch (status) {
         200 => "OK",
+        204 => "No Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
         500 => "Internal Server Error",
+        502 => "Bad Gateway",
         else => "OK",
     };
 }
@@ -837,6 +840,24 @@ pub fn run(comptime config: Config) !void {
             if (self.shot_settle_ms > 120_000) self.shot_settle_ms = 120_000;
             log.print("[shot] enabled out={s} settle={d}ms timeout={d}ms", .{ p, self.shot_settle_ms, self.shot_timeout_ms });
             _ = c.g_timeout_add(self.shot_timeout_ms, Self.shotTimeoutCb, self);
+        }
+    }
+    // dev 模式环境变量覆盖（无需重新编译；与 Windows 同语义）
+    if (std.c.getenv("ZILT_DEV_URL")) |u_raw| {
+        const u = std.mem.span(u_raw);
+        if (u.len > 0) {
+            self.dev_url = alloc.dupe(u8, u) catch null;
+            if (self.dev_url) |d| log.print("[dev] ZILT_DEV_URL={s}", .{d});
+        }
+    }
+    if (std.c.getenv("ZILT_DEV_PROXY")) |u_raw| {
+        const u = std.mem.span(u_raw);
+        if (u.len > 0) {
+            self.dev_proxy = alloc.dupe(u8, u) catch null;
+            if (self.dev_proxy) |d| {
+                if (self.dev_url != null) log.print("[dev] ZILT_DEV_PROXY 与 ZILT_DEV_URL 同时设置：反代优先", .{});
+                log.print("[dev] ZILT_DEV_PROXY={s}", .{d});
+            }
         }
     }
     // v0.7.0：进程外插件宿主（config.plugins 非空时装载；manifest/deny 校验在 loadAll）
@@ -1452,6 +1473,9 @@ fn Backend(comptime config: Config) type {
         shot_timeout_ms: u32 = 20000,
         shot_armed: bool = false,
         shot_started: bool = false,
+        /// dev 模式：ZILT_DEV_URL 直连前端 dev server / ZILT_DEV_PROXY 反代上游（与 Windows 对齐）
+        dev_url: ?[]u8 = null,
+        dev_proxy: ?[]u8 = null,
         /// 冒烟退出码（0 通过 / 1 失败），主循环结束后生效
         smoke_code: u8 = 1,
         /// gzip 资产的解压缓存（UI 线程独占，无锁）
@@ -1578,6 +1602,10 @@ fn Backend(comptime config: Config) type {
                 self.allocator.free(p.url);
             }
             self.pending_new_windows.deinit(self.allocator);
+            if (self.dev_url) |u| self.allocator.free(u);
+            if (self.dev_proxy) |u| self.allocator.free(u);
+            self.dev_url = null;
+            self.dev_proxy = null;
             // 主循环退出后可能仍有窗口未 destroy（ctx.quit 路径）→ 逐个释放记录
             while (self.windows.items.len != 0) self.freeWindowState(self.windows.items[0]);
             self.windows.deinit(self.allocator);
@@ -2905,7 +2933,12 @@ fn Backend(comptime config: Config) type {
             // 窗口状态恢复（v0.2.1）：位置/尺寸/最大化/全屏覆盖 opts 默认值
             self.restoreWindowState(st);
 
-            const url_z = try dupeZ(self.allocator, app_url);
+            // dev 直连模式：主窗口（id=1）直接加载前端 dev server；反代模式仍加载自有 scheme（由 serveScheme 转发）
+            const nav_url = if (id == 1 and self.dev_proxy == null)
+                (self.dev_url orelse app_url)
+            else
+                app_url;
+            const url_z = try dupeZ(self.allocator, nav_url);
             defer self.allocator.free(url_z);
             c.webkit_web_view_load_uri(view, url_z.ptr);
 
@@ -10291,7 +10324,7 @@ fn Backend(comptime config: Config) type {
                     if (enforce_acl and !security.allowed(
                         aclOptions(),
                         w.app_url,
-                        null,
+                        self.dev_url,
                         source,
                         w.label,
                         .command,
@@ -10322,7 +10355,7 @@ fn Backend(comptime config: Config) type {
                     if (enforce_acl and !security.allowed(
                         aclOptions(),
                         w.app_url,
-                        null,
+                        self.dev_url,
                         source,
                         w.label,
                         .event,
@@ -10417,12 +10450,12 @@ fn Backend(comptime config: Config) type {
         /// 只认 http(s)，不判它们会把应用初始加载拦死、把 `<a download>` 的
         /// data: 下载拦掉（两者均实测）；其余走共享 security.navigation
         /// （config.url 为应用 origin，与 Windows driverNavigation 同参）。
-        fn navigationPolicyFor(url: []const u8) security.ExternalLinks {
+        fn navigationPolicyFor(self: *Self, url: []const u8) security.ExternalLinks {
             if (std.mem.startsWith(u8, url, scheme ++ "://")) return .allow;
             inline for (.{ "data:", "blob:", "about:" }) |pfx| {
                 if (std.mem.startsWith(u8, url, pfx)) return .allow;
             }
-            return security.navigation(config.security, config.url, null, url);
+            return security.navigation(config.security, config.url, self.dev_url, url);
         }
 
         /// decide-policy：导航动作走 navigationPolicyFor 三态；新窗口动作走
@@ -10449,7 +10482,7 @@ fn Backend(comptime config: Config) type {
                     c.webkit_policy_decision_use(d);
                     return 1;
                 }
-                const policy = navigationPolicyFor(url);
+                const policy = self.navigationPolicyFor(url);
                 const redirected = c.webkit_navigation_action_is_redirect(action) != 0;
                 if (jsonStr(self.allocator, url)) |uj| {
                     defer self.allocator.free(uj);
@@ -10950,7 +10983,76 @@ fn Backend(comptime config: Config) type {
         // scheme 资产服务
         // ------------------------------------------------------------------
 
+        /// dev 反代模式：保持应用自身 origin（zilt://app），把资产请求转发到 dev_url 上游。
+        /// 同步 libsoup3 GET（与 Windows serveFromProxy 同语义；仅开发期使用）。
+        fn serveFromDevProxy(self: *Self, request: ?*c.WebKitURISchemeRequest, base: []const u8) void {
+            const uri_ptr = c.webkit_uri_scheme_request_get_uri(request);
+            const uri = if (uri_ptr != null) std.mem.span(uri_ptr) else "";
+            const path_with_query = asset_routes.pathWithQueryOf(uri);
+            const url = asset_routes.joinProxyUrl(self.allocator, base, path_with_query) catch {
+                return self.finishPlain(request, 500, "out of memory");
+            };
+            defer self.allocator.free(url);
+            const url_z = dupeZ(self.allocator, url) catch {
+                return self.finishPlain(request, 500, "out of memory");
+            };
+            defer self.allocator.free(url_z);
+            const method_z: [:0]const u8 = "GET";
+            const session = c.soup_session_new() orelse {
+                return self.finishPlain(request, 502, "zilt dev proxy: upstream unreachable (dev only)");
+            };
+            defer c.g_object_unref(session);
+            const msg = c.soup_message_new(method_z.ptr, url_z.ptr) orelse {
+                return self.finishPlain(request, 502, "zilt dev proxy: upstream unreachable (dev only)");
+            };
+            defer c.g_object_unref(msg);
+            // libsoup3：超时是 SoupSession 属性（秒）
+            c.g_object_set(session, "timeout", @as(c.guint, 15), @as(?*anyopaque, null));
+            var gerr: ?*c.GError = null;
+            const bytes = c.soup_session_send_and_read(session, msg, null, &gerr);
+            if (gerr) |e| {
+                c.g_error_free(e);
+                log.print("[proxy] GET {s} failed: upstream unreachable", .{url});
+                return self.finishPlain(request, 502, "zilt dev proxy: upstream unreachable (dev only)");
+            }
+            const gb = bytes orelse {
+                return self.finishPlain(request, 502, "zilt dev proxy: upstream unreachable (dev only)");
+            };
+            defer c.g_bytes_unref(gb);
+            var size: c.gsize = 0;
+            const data_ptr = c.g_bytes_get_data(gb, &size);
+            const body: []const u8 = blk: {
+                if (size > 0 and data_ptr != null) {
+                    break :blk @as([*]const u8, @ptrCast(data_ptr))[0..@intCast(size)];
+                }
+                break :blk "";
+            };
+            const status: u16 = @intCast(c.soup_message_get_status(msg));
+            var ct_buf: [128]u8 = undefined;
+            const path_for_ct = asset_routes.pathFromCustomScheme(uri, scheme) orelse "/index.html";
+            const ct: []const u8 = blk: {
+                const hdrs = c.soup_message_get_response_headers(msg);
+                if (hdrs != null) {
+                    const p = c.soup_message_headers_get_one(hdrs, "Content-Type");
+                    if (p != null) {
+                        const v = std.mem.span(p);
+                        if (v.len > 0 and v.len <= ct_buf.len) {
+                            @memcpy(ct_buf[0..v.len], v);
+                            break :blk ct_buf[0..v.len];
+                        }
+                    }
+                }
+                break :blk asset_routes.contentTypeOf(path_for_ct);
+            };
+            log.print("[proxy] GET {s} -> {d} ({s}) {d} bytes", .{ path_with_query, status, ct, body.len });
+            self.finishBytes(request, status, ct, body);
+        }
+
         fn serveScheme(self: *Self, request: ?*c.WebKitURISchemeRequest) void {
+            // dev 反代模式：主界面仍走自有 scheme，资产请求转发到上游 dev server
+            if (self.dev_proxy) |base| {
+                return self.serveFromDevProxy(request, base);
+            }
             const raw_ptr = c.webkit_uri_scheme_request_get_path(request);
             const raw = if (raw_ptr != null) std.mem.span(raw_ptr) else "/index.html";
             const path = asset_routes.decodePath(self.allocator, if (raw.len == 0) "/index.html" else raw) catch {

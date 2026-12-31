@@ -145,7 +145,7 @@ At build time the framework generates `flavor_gen` with `window` and `security` 
 
 | Command | What it does | When to use |
 |---|---|---|
-| `zig build dev` | Dev mode: spawns `dev_command` and waits for `dev_url` (**registered on Windows hosts only in the generated project template**; on macOS / Linux use `zig build run`) | Frontend development with HMR |
+| `zig build dev` | Dev mode: spawns `dev_command` and waits for `dev_url`, injecting `ZILT_DEV_URL` / `ZILT_DEV_PROXY` (built-in `zilt-dev` on Windows; project `scripts/dev.sh` on Linux / macOS) | Frontend development with HMR |
 | `zig build run` | Runs with embedded assets | Verifying embedded assets and custom-origin behavior |
 | `zig build frontend` | Runs frontend build and embeds output | After changing frontend for embedded runs |
 | `zig build test` | Runs Zig unit tests | Before every commit |

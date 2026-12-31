@@ -51,10 +51,10 @@ Check in order:
 
 ### Q8. `zig build dev` errors out, or the dev server times out
 
-- The generated project template registers `zig build dev` **only on Windows hosts**; on macOS / Linux use `zig build run` (for Vite templates run `zig build frontend` first). The framework repo itself supports `zig build dev` on Linux (`scripts/linux/dev.sh`).
-- On Windows, `dev` starts `frontend.dev_command` (default `npm run dev`) and waits for `frontend.dev_url` (default `http://localhost:5173`) up to `wait_timeout_secs` (default 90s). If the port is taken, change `dev_url` or stop the process using it.
-- If your frontend relies on same-origin cookies / Service Workers, set `frontend.dev_proxy = true` (reverse-proxy mode keeps the app origin).
-- `vanilla` / `htmx` templates have no dev server (`dev_command` / `dev_url` are `null`) — just use `zig build run`.
+- `zig build dev` works on all three desktop hosts: Windows uses the built-in `zilt-dev` orchestrator; Linux / macOS use the POSIX script `scripts/dev.sh`, copied into the project by `zilt new` (if missing, re-scaffold or copy `scripts/dev.sh` from the framework repo into your project's `scripts/`). The framework repo itself behaves the same way.
+- `dev` starts `frontend.dev_command` (default `npm run dev`) and waits for `frontend.dev_url` (default `http://localhost:5173`) up to `wait_timeout_secs` (default 90s). If the port is taken, change `dev_url` or stop the process using it. Linux / macOS need `bash` (built into macOS; port probing prefers `/dev/tcp` and falls back to `nc -z`).
+- If your frontend relies on same-origin cookies / Service Workers, set `frontend.dev_proxy = true` (reverse-proxy mode keeps the app origin; the backend forwards app-scheme requests to the dev server).
+- `vanilla` / `htmx` templates have no dev server (`dev_command` / `dev_url` are `null`); `zig build dev` simply runs the app with the current assets — use `zig build run` for daily work.
 
 ### Q9. Edits to `src/project.zig` don't apply / app name or icon unchanged
 

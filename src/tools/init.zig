@@ -118,6 +118,15 @@ pub fn scaffold(template: []const u8, name: []const u8, dest: ?[]const u8) !void
     // 2) 共享壳（.tmpl 占位符替换）
     try copyTree("templates/_common", dest_dir, true);
 
+    // 2b) 跨平台 dev 编排脚本（模板 build.zig 的 Linux / macOS dev step 使用）
+    {
+        const dev_script = try readFile("scripts/dev.sh");
+        defer alloc.free(dev_script);
+        const scripts_dir = try join2(dest_dir, "scripts");
+        mkDir(scripts_dir);
+        try writeFile(try join2(scripts_dir, "dev.sh"), dev_script);
+    }
+
     // 3) 模板前端 + 模板专属 project.zig（frontend 段按模板差异）
     // v0.3.11 F2：TS 变体 = 基础前端（vendored 框架复用）+ overlay 覆盖
     // （templates/<variant>/ 只放 TS 专属文件：src/*.ts、tsconfig、package.json）

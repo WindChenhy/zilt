@@ -973,10 +973,9 @@ pub fn build(b: *std.Build) void {
         dev_run.step.dependOn(b.getInstallStep());
         const dev_step = b.step("dev", "Run frontend dev server + app (HMR)");
         dev_step.dependOn(&dev_run.step);
-    } else if (is_macos) {
-        _ = macosPendingStep(b, "dev", "Run frontend dev server + app (HMR)", "v0.4.4 仅骨架，dev 编排随 WebView/IPC 落地");
-    } else if (!is_linux) {
-        // Linux 的 dev 在下方 rel_app 声明后注册（scripts/linux/dev.sh）
+    } else if (is_macos or is_linux) {
+        // macOS / Linux 的 dev 在下方 rel_app 声明后注册（scripts/dev.sh）
+    } else {
         _ = windowsOnlyStep(b, "dev", "frontend dev server + app (HMR)", target_os);
     }
 
@@ -1212,6 +1211,21 @@ pub fn build(b: *std.Build) void {
         const pack_macos_step = b.step("pack", "macOS packaging (.app bundle + bundle-dmg.sh; ZILT_PACK_OUT=<dir>)");
         pack_macos_step.dependOn(&pack_macos_run.step);
         _ = macosPendingStep(b, "init", "Create a new project from a template", "init 工具当前只在 Windows/Linux 分支安装");
+
+        // `zig build dev`（scripts/dev.sh 跨平台 POSIX 实现：等待 dev_url →
+        // 注入 ZILT_DEV_URL / ZILT_DEV_PROXY → 拉起应用；ZILT_DEV_WATCH=1 热重启）
+        const dev_sh_macos = b.addSystemCommand(&.{"bash"});
+        dev_sh_macos.addFileArg(b.path("scripts/dev.sh"));
+        dev_sh_macos.addArtifactArg(rel_app); // argv[1] = 应用 exe
+        dev_sh_macos.addArg(frontend.dev_command orelse "-");
+        dev_sh_macos.addArg(frontend.dev_url orelse "-");
+        dev_sh_macos.addArg(b.fmt("{d}", .{frontend.wait_timeout_secs}));
+        dev_sh_macos.addArg(frontend.dir);
+        dev_sh_macos.addArg(if (frontend.dev_proxy) "1" else "-");
+        dev_sh_macos.step.dependOn(&gen_run.step);
+        dev_sh_macos.step.dependOn(b.getInstallStep());
+        const dev_step_macos = b.step("dev", "Run frontend dev server + app (HMR) — macOS（scripts/dev.sh）");
+        dev_step_macos.dependOn(&dev_sh_macos.step);
     } else {
         // v0.3.1：更新签名/差分工具跨平台——Linux 发布流水线可生成补丁与清单
         b.installArtifact(keygen);
@@ -1245,10 +1259,10 @@ pub fn build(b: *std.Build) void {
         init_step_linux.dependOn(&init_run_linux.step);
         b.installArtifact(init_exe);
 
-        // v0.2.8：`zig build dev`（scripts/linux/dev.sh——与 dev.zig 同编排语义：
+        // v0.2.8：`zig build dev`（scripts/dev.sh——与 dev.zig 同编排语义：
         // spawn dev 命令 → TCP 等待 → 注入 ZILT_DEV_URL → 拉起；ZILT_DEV_WATCH=1 热重启）
         const dev_sh = b.addSystemCommand(&.{"bash"});
-        dev_sh.addFileArg(b.path("scripts/linux/dev.sh"));
+        dev_sh.addFileArg(b.path("scripts/dev.sh"));
         dev_sh.addArtifactArg(rel_app); // argv[1] = 应用 exe（zig-out/bin 稳定产物）
         dev_sh.addArg(frontend.dev_command orelse "-");
         dev_sh.addArg(frontend.dev_url orelse "-");
@@ -1257,7 +1271,7 @@ pub fn build(b: *std.Build) void {
         dev_sh.addArg(if (frontend.dev_proxy) "1" else "-");
         dev_sh.step.dependOn(&gen_run.step);
         dev_sh.step.dependOn(b.getInstallStep());
-        const dev_step_linux = b.step("dev", "Run frontend dev server + app (HMR) — Linux 实现（scripts/linux/dev.sh）");
+        const dev_step_linux = b.step("dev", "Run frontend dev server + app (HMR) — Linux（scripts/dev.sh）");
         dev_step_linux.dependOn(&dev_sh.step);
     }
 }

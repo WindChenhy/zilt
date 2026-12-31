@@ -530,6 +530,9 @@ pub fn build(b: *std.Build) void {
     }
 
     // ---- dev：spawn dev 命令 → TCP 等待 → 应用直连 devUrl（HMR） ----
+    // Windows 用内置编排工具 src/tools/dev.zig；Linux / macOS 用随脚手架拷贝的
+    // POSIX 脚本 scripts/dev.sh（同一编排语义：等待 dev_url → 注入 ZILT_DEV_URL /
+    // ZILT_DEV_PROXY → 拉起应用；ZILT_DEV_WATCH=1 热重启）。
     const dev_mod = b.createModule(.{
         .root_source_file = b.path("src/tools/dev.zig"),
         .target = target,
@@ -559,7 +562,19 @@ pub fn build(b: *std.Build) void {
         const dev_step = b.step("dev", "Run frontend dev server + app (HMR)");
         dev_step.dependOn(&dev_run.step);
     } else {
-        _ = windowsOnlyStep(b, "dev", "frontend dev server + app (HMR)", target_os);
+        const dev_sh = b.addSystemCommand(&.{"bash"});
+        dev_sh.addFileArg(b.path("scripts/dev.sh"));
+        dev_sh.addArg(b.fmt("zig-out/bin/{s}", .{exe.name}));
+        dev_sh.addArg(frontend.dev_command orelse "-");
+        dev_sh.addArg(frontend.dev_url orelse "-");
+        dev_sh.addArg(b.fmt("{d}", .{frontend.wait_timeout_secs}));
+        dev_sh.addArg(frontend.dir);
+        dev_sh.addArg(if (frontend.dev_proxy) "1" else "-");
+        dev_sh.setCwd(b.path("."));
+        dev_sh.step.dependOn(&gen_run.step);
+        dev_sh.step.dependOn(b.getInstallStep());
+        const dev_step = b.step("dev", "Run frontend dev server + app (HMR) — POSIX (scripts/dev.sh)");
+        dev_step.dependOn(&dev_sh.step);
     }
 
     // ---- 单元测试（框架 + 工具） ----

@@ -213,6 +213,9 @@ fn Backend(comptime config: Config) type {
         shot_timeout_ms: u32 = 20000,
         shot_started: bool = false,
         shot_deadline: i64 = 0,
+        /// dev 模式：ZILT_DEV_URL 直连前端 dev server / ZILT_DEV_PROXY 反代上游（与 Windows/Linux 对齐）
+        dev_url: ?[]u8 = null,
+        dev_proxy: ?[]u8 = null,
         /// 冒烟模式无 config.tray 时仍建立探针托盘菜单
         tray_probe: bool = false,
         /// v1.0.1-e：子 WebView 注册表（window_id 归属：0 = 主窗口；>0 = wins.id）
@@ -265,6 +268,23 @@ fn Backend(comptime config: Config) type {
                     if (inst.shot_timeout_ms > 600_000) inst.shot_timeout_ms = 600_000;
                     if (inst.shot_settle_ms > 120_000) inst.shot_settle_ms = 120_000;
                     log.print("[shot] enabled out={s} settle={d}ms timeout={d}ms", .{ p, inst.shot_settle_ms, inst.shot_timeout_ms });
+                }
+            }
+
+            // dev 模式环境变量覆盖（无需重新编译；与 Windows/Linux 同语义）
+            if (env("ZILT_DEV_URL")) |u| {
+                if (u.len > 0) {
+                    inst.dev_url = inst.alloc.dupe(u8, u) catch null;
+                    if (inst.dev_url) |d| log.print("[dev] ZILT_DEV_URL={s}", .{d});
+                }
+            }
+            if (env("ZILT_DEV_PROXY")) |u| {
+                if (u.len > 0) {
+                    inst.dev_proxy = inst.alloc.dupe(u8, u) catch null;
+                    if (inst.dev_proxy) |d| {
+                        if (inst.dev_url != null) log.print("[dev] ZILT_DEV_PROXY 与 ZILT_DEV_URL 同时设置：反代优先", .{});
+                        log.print("[dev] ZILT_DEV_PROXY={s}", .{d});
+                    }
                 }
             }
 
@@ -2943,8 +2963,12 @@ fn Backend(comptime config: Config) type {
 
 
         /// 入口 URL：默认 `https://zilt.app/...` 映射到自有 scheme；其它 http(s)
-        /// （开发服务器）原样加载。
+        /// （开发服务器）原样加载。dev 直连模式（ZILT_DEV_URL）优先直连 dev server；
+        /// 反代模式（ZILT_DEV_PROXY）仍加载自有 scheme，由 serveTask 转发上游。
         fn entryUrl(self: *Self) ![]u8 {
+            if (self.dev_proxy == null) {
+                if (self.dev_url) |d| return self.alloc.dupe(u8, d);
+            }
             return asset_routes.resolveEntryUrl(self.alloc, config.url, scheme, scheme_host, "zilt.app");
         }
 
@@ -2968,6 +2992,11 @@ fn Backend(comptime config: Config) type {
             const raw_scheme = raw_url[0..sep];
             if (!std.mem.eql(u8, raw_scheme, scheme)) {
                 self.serveProtocol(task, req, url, raw_url, sep);
+                return;
+            }
+            // dev 反代模式：主界面仍走自有 scheme，资产请求转发到上游 dev server
+            if (self.dev_proxy != null) {
+                self.serveFromDevProxy(task, url, raw_url);
                 return;
             }
 
@@ -3003,6 +3032,70 @@ fn Backend(comptime config: Config) type {
                 log.print("[assets] {s} -> 404", .{path});
                 self.respondFull(task, url, 404, "text/plain; charset=utf-8", "not found", headers.items);
             }
+        }
+
+        /// dev 反代模式：把 `zilt://app/<path>?<query>` 转发到 dev_url 上游（同步 GET，dev 专用；
+        /// 与 Windows serveFromProxy / Linux serveFromDevProxy 同语义）。
+        fn serveFromDevProxy(self: *Self, task: Id, url: Id, raw_url: []const u8) void {
+            const base = self.dev_proxy orelse return;
+            const path_with_query = asset_routes.pathWithQueryOf(raw_url);
+            const target = asset_routes.joinProxyUrl(self.alloc, base, path_with_query) catch {
+                self.respondFull(task, url, 500, "text/plain; charset=utf-8", "out of memory", &.{});
+                return;
+            };
+            defer self.alloc.free(target);
+
+            var threaded: std.Io.Threaded = .init(self.alloc, .{});
+            defer threaded.deinit();
+            var client: std.http.Client = .{ .allocator = self.alloc, .io = threaded.io() };
+            defer client.deinit();
+
+            var ct_buf: ?[]u8 = null;
+            defer if (ct_buf) |ct| self.alloc.free(ct);
+            const body = proxyFetch(self.alloc, &client, target, &ct_buf) catch |err| {
+                log.print("[proxy] GET {s} failed: {s}", .{ path_with_query, @errorName(err) });
+                self.respondFull(task, url, 502, "text/plain; charset=utf-8", "zilt dev proxy: upstream unreachable (dev only)", &.{});
+                return;
+            };
+            defer self.alloc.free(body);
+
+            var headers: std.ArrayListUnmanaged(HeaderKV) = .empty;
+            defer headers.deinit(self.alloc);
+            if (config.security.csp) |csp| headers.append(self.alloc, .{ .name = "Content-Security-Policy", .value = csp }) catch {};
+            for (config.security.headers) |h| headers.append(self.alloc, .{ .name = h.name, .value = h.value }) catch {};
+            const path_for_ct = asset_routes.pathFromCustomScheme(raw_url, scheme) orelse "/index.html";
+            const ct: []const u8 = if (ct_buf) |v|
+                (if (v.len > 0) v else asset_routes.contentTypeOf(path_for_ct))
+            else
+                asset_routes.contentTypeOf(path_for_ct);
+            log.print("[proxy] GET {s} -> 200 ({s}) {d} bytes", .{ path_with_query, ct, body.len });
+            self.respondFull(task, url, 200, ct, body, headers.items);
+        }
+
+        /// dev 反代上游 GET（std.http.Client；与 Windows proxyFetchInner 同实现，含内容解压）。
+        fn proxyFetch(alloc: std.mem.Allocator, client: *std.http.Client, url: []const u8, out_ct: *?[]u8) ![]u8 {
+            const uri = try std.Uri.parse(url);
+            var req = try client.request(.GET, uri, .{ .redirect_behavior = @fromBackingInt(@intCast(3)) });
+            defer req.deinit();
+            try req.sendBodiless();
+            var redirect_buffer: [8192]u8 = undefined;
+            var response = try req.receiveHead(&redirect_buffer);
+            out_ct.* = if (response.head.content_type) |ct|
+                (alloc.dupe(u8, ct) catch null)
+            else
+                null;
+            const decompress_buf: []u8 = switch (response.head.content_encoding) {
+                .identity => &.{},
+                else => alloc.alloc(u8, std.compress.flate.max_window_len) catch &.{},
+            };
+            defer if (decompress_buf.len > 0) alloc.free(decompress_buf);
+            var transfer_buffer: [64]u8 = undefined;
+            var decompressor: std.http.Decompress = undefined;
+            const reader = response.readerDecompressing(&transfer_buffer, &decompressor, decompress_buf);
+            var aw: std.Io.Writer.Allocating = .init(alloc);
+            defer aw.deinit();
+            _ = try reader.streamRemaining(&aw.writer);
+            return aw.toOwnedSlice();
         }
 
         /// 自定义协议：`<name>://<path>?<query>`。WKURLSchemeTask 不暴露请求体，

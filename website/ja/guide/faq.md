@@ -51,10 +51,10 @@ sudo apt install pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev libxext
 
 ### Q8. `zig build dev` がエラーになる、または dev サーバーがタイムアウトする
 
-- 生成プロジェクトテンプレートの `zig build dev` は**現在 Windows ホストでのみ登録**されています。macOS / Linux の生成プロジェクトでは `zig build run` を使用（Vite テンプレートは先に `zig build frontend`）。Linux のフレームワークリポジトリ自体は `zig build dev` に対応（`scripts/linux/dev.sh`）。
-- Windows では `frontend.dev_command`（既定 `npm run dev`）を起動し `frontend.dev_url`（既定 `http://localhost:5173`）を `wait_timeout_secs`（既定 90 秒）まで待ちます。ポートが使用中なら `dev_url` を変更するかプロセスを終了。
-- フロントエンドが同一オリジンの Cookie / Service Worker に依存する場合は `frontend.dev_proxy = true`（アプリ自身のオリジンを保持するリバースプロキシ方式）。
-- `vanilla` / `htmx` テンプレートは dev サーバーなし（`dev_command` / `dev_url` が `null`）。そのまま `zig build run` で OK。
+- `zig build dev` は Windows / Linux / macOS の 3 デスクトップホストすべてに対応：Windows は内蔵の `zilt-dev`、Linux / macOS はスキャフォールドがプロジェクトへコピーする `scripts/dev.sh`（POSIX）が編成します（スクリプトが無い場合は再スキャフォールドするか、フレームワークリポジトリの `scripts/dev.sh` をプロジェクトの `scripts/` へコピー）。フレームワークリポジトリ自体も同様です。
+- `dev` は `frontend.dev_command`（既定 `npm run dev`）を起動し `frontend.dev_url`（既定 `http://localhost:5173`）を `wait_timeout_secs`（既定 90 秒）まで待ちます。ポートが使用中なら `dev_url` を変更するかプロセスを終了。Linux / macOS では `bash` が必要です（macOS は標準搭載。ポート探索は `/dev/tcp` 優先、使えない場合は `nc -z` にフォールバック）。
+- フロントエンドが同一オリジンの Cookie / Service Worker に依存する場合は `frontend.dev_proxy = true`（アプリ自身のオリジンを保持し、バックエンドがアプリ scheme のリクエストを dev サーバーへ転送）。
+- `vanilla` / `htmx` テンプレートは dev サーバーなし（`dev_command` / `dev_url` が `null`）。`zig build dev` は現在のアセットでそのまま実行するだけなので、通常は `zig build run` で OK。
 
 ### Q9. `src/project.zig` を変更しても反映されない / アプリ名・アイコンが変わらない
 

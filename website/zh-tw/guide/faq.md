@@ -51,10 +51,10 @@ sudo apt install pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev libxext
 
 ### Q8. `zig build dev` 報錯，或 dev server 等待逾時
 
-- 產生專案範本裡的 `zig build dev` **目前只在 Windows 宿主註冊**；macOS / Linux 上的產生專案請使用 `zig build run`（Vite 範本先 `zig build frontend` 再執行）。Linux 框架倉庫自身支援 `zig build dev`（`scripts/linux/dev.sh`）；
-- Windows 上 `dev` 會啟動 `frontend.dev_command`（預設 `npm run dev`）並等待 `frontend.dev_url`（預設 `http://localhost:5173`），超過 `wait_timeout_secs`（預設 90 秒）會逾時。連接埠被佔用時改 `dev_url` 或結束佔用連接埠的行程；
-- 前端依賴同源 Cookie / Service Worker 時，設定 `frontend.dev_proxy = true`（反向代理模式保持應用自身 origin）；
-- `vanilla` / `htmx` 範本沒有 dev server（`dev_command` / `dev_url` 為 `null`），直接 `zig build run` 即可。
+- `zig build dev` 在 Windows / Linux / macOS 三桌面宿主均可用：Windows 由內建 `zilt-dev` 編排，Linux / macOS 由腳手架隨專案拷貝的 `scripts/dev.sh`（POSIX）編排（缺少腳本時重新 `zilt new`，或從框架倉庫複製 `scripts/dev.sh` 到專案 `scripts/`）；框架倉庫自身同樣適用；
+- `dev` 會啟動 `frontend.dev_command`（預設 `npm run dev`）並等待 `frontend.dev_url`（預設 `http://localhost:5173`），超過 `wait_timeout_secs`（預設 90 秒）會逾時。連接埠被佔用時改 `dev_url` 或結束佔用連接埠的行程；Linux / macOS 需要 `bash`（macOS 自帶；連接埠探測優先 `/dev/tcp`，不可用時退回 `nc -z`）；
+- 前端依賴同源 Cookie / Service Worker 時，設定 `frontend.dev_proxy = true`（反向代理模式保持應用自身 origin，由後端把應用 scheme 請求轉發到 dev server）；
+- `vanilla` / `htmx` 範本沒有 dev server（`dev_command` / `dev_url` 為 `null`），`zig build dev` 等同以目前資產直接執行，日常開發用 `zig build run` 即可。
 
 ### Q9. 改了 `src/project.zig` 不生效 / 應用名、圖示沒變
 

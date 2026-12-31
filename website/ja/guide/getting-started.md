@@ -60,7 +60,7 @@ ZILT_INIT_TEMPLATE=vanilla ZILT_INIT_NAME=my-app zig build init
 ```sh
 cd ../my-app
 
-zig build dev         # 開発モード（生成プロジェクトのテンプレートでは Windows ホストのみ登録）
+zig build dev         # 開発モード（Windows は内蔵 zilt-dev、Linux / macOS は scripts/dev.sh）
 zig build run         # 内蔵アセットで実行
 zig build gen         # TypeScript バインディングと能力マニフェストを生成
 zig build test        # テスト実行

@@ -85,6 +85,23 @@ pub fn resolveEntryUrl(
     return std.fmt.allocPrint(alloc, "{s}://{s}{s}", .{ scheme, scheme_host, appEntryPath(url) });
 }
 
+/// 开发反代上游 URL 拼接：base 去尾 '/' + path（含 query，须以 '/' 开头）。
+pub fn joinProxyUrl(alloc: std.mem.Allocator, base: []const u8, path_with_query: []const u8) ![]u8 {
+    var b = base;
+    while (b.len > 0 and b[b.len - 1] == '/') b = b[0 .. b.len - 1];
+    return std.fmt.allocPrint(alloc, "{s}{s}", .{ b, path_with_query });
+}
+
+/// 从完整请求 URL 提取「路径 + 查询串」（反代转发用；缺路径回 `/`）。
+/// `zilt://app/src/main.ts?t=1` → `/src/main.ts?t=1`；`https://zilt.app` → `/`。
+pub fn pathWithQueryOf(url: []const u8) []const u8 {
+    const scheme_end = std.mem.indexOf(u8, url, "://") orelse return "/";
+    const rest = url[scheme_end + 3 ..];
+    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return "/";
+    const p = rest[slash..];
+    return if (p.len == 0) "/" else p;
+}
+
 /// 扩展名 → Content-Type（两平台共用；未知类型按二进制流）。
 pub fn contentTypeOf(path: []const u8) []const u8 {
     const base = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
@@ -168,6 +185,19 @@ test "appEntryPath: config.url 各形态" {
     try std.testing.expectEqualStrings("/sub/", appEntryPath("https://zilt.app/sub/"));
     try std.testing.expectEqualStrings("/index.html", appEntryPath("http://localhost:5173/?debug=1"));
     try std.testing.expectEqualStrings("/index.html", appEntryPath(""));
+}
+
+test "joinProxyUrl/pathWithQueryOf: 开发反代 URL 拼接" {
+    const a = std.testing.allocator;
+    const url1 = try joinProxyUrl(a, "http://localhost:5173/", "/index.html?x=1");
+    defer a.free(url1);
+    try std.testing.expectEqualStrings("http://localhost:5173/index.html?x=1", url1);
+    const url2 = try joinProxyUrl(a, "http://127.0.0.1:5173", "/src/main.ts");
+    defer a.free(url2);
+    try std.testing.expectEqualStrings("http://127.0.0.1:5173/src/main.ts", url2);
+    try std.testing.expectEqualStrings("/", pathWithQueryOf("https://zilt.app"));
+    try std.testing.expectEqualStrings("/index.html?a=1", pathWithQueryOf("https://zilt.app/index.html?a=1"));
+    try std.testing.expectEqualStrings("/@vite/client", pathWithQueryOf("zilt://app/@vite/client"));
 }
 
 test "resolveEntryUrl: 内嵌 vs 开发服务器" {

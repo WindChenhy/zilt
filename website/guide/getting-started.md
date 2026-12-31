@@ -147,7 +147,7 @@ pub const frontend = .{
 
 | 命令 | 作用 | 何时用 |
 |---|---|---|
-| `zig build dev` | dev 模式运行：启动 `dev_command` 并等待 `dev_url`（生成项目模板中**仅 Windows 宿主注册**；macOS / Linux 宿主请用 `zig build run`） | 日常改前端，要 HMR |
+| `zig build dev` | dev 模式运行：启动 `dev_command` 并等待 `dev_url`，注入 `ZILT_DEV_URL` / `ZILT_DEV_PROXY`（Windows 用内置 `zilt-dev`，Linux / macOS 用项目内 `scripts/dev.sh`） | 日常改前端，要 HMR |
 | `zig build run` | 以 embedded 内嵌资产模式运行 | 验证内嵌资源、自定义 origin 下的行为是否与发布版一致 |
 | `zig build frontend` | 执行前端构建并生成内嵌资产代码 | 改了前端要重新内嵌时 |
 | `zig build test` | 跑项目 Zig 单元测试 | 每次提交前 |
