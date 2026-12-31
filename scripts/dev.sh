@@ -99,7 +99,8 @@ if [ -n "$DEV_URL" ] && [ "$DEV_URL" != "-" ]; then
       *) DEV_STATE_URL="${DEV_URL}?zilt_dev=1" ;;
     esac
     export ZILT_DEV_URL="$DEV_STATE_URL"
-    log "ZILT_DEV_URL=$DEV_STATE_URL（热重载状态保留已启用）"
+    # 变量后紧跟非 ASCII 字符（全角括号）时必须加花括号：macOS bash 3.2 会把多字节字符吞进变量名
+    log "ZILT_DEV_URL=${DEV_STATE_URL}（热重载状态保留已启用）"
   fi
 fi
 if [ ! -x "$EXE" ]; then
