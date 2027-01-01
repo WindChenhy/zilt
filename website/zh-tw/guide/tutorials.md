@@ -43,5 +43,6 @@
 ## 下一步
 
 - 查 API / 配置字段 / 事件清单：[API 速查与配置手册](/zh-tw/guide/api-cheatsheet)
-- 遇到报错：[常见问题与故障排查](/zh-tw/guide/faq)
-- 想了解整体架构与学习顺序：[学习路径与核心概念](/zh-tw/guide/learning-path)
+- 遇到報錯：[常見問題與故障排查](/zh-tw/guide/faq)
+- 想了解整體架構與學習順序：[學習路徑與核心概念](/zh-tw/guide/learning-path)
+- 測試、效能與整合進階：[測試、日誌與除錯](/zh-tw/guide/testing-debugging) · [效能最佳化](/zh-tw/guide/performance) · [整合模式](/zh-tw/guide/integration-patterns)

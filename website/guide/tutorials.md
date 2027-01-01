@@ -45,3 +45,4 @@
 - 查 API / 配置字段 / 事件清单：[API 速查与配置手册](/guide/api-cheatsheet)
 - 遇到报错：[常见问题与故障排查](/guide/faq)
 - 想了解整体架构与学习顺序：[学习路径与核心概念](/guide/learning-path)
+- 测试、性能与集成进阶：[测试、日志与调试](/guide/testing-debugging) · [性能优化](/guide/performance) · [集成模式](/guide/integration-patterns)

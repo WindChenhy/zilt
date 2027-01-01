@@ -25,6 +25,9 @@ interface LocaleTexts {
   tutorialsOverview: string
   tutorialNotes: string
   tutorialReact: string
+  testingDebugging: string
+  performance: string
+  integrationPatterns: string
   learningPath: string
   firstApp: string
   cheatsheet: string
@@ -460,6 +463,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: '教程总览',
     tutorialNotes: '笔记应用（Vanilla 模板）',
     tutorialReact: '待办清单（React + TypeScript 模板）',
+    testingDebugging: '测试、日志与调试',
+    performance: '性能优化',
+    integrationPatterns: '集成模式（SQLite / HTTP / Sidecar）',
     firstApp: '待办清单（Vanilla 模板）',
   },
   en: {
@@ -472,6 +478,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: 'Tutorials Overview',
     tutorialNotes: 'Notes App (Vanilla Template)',
     tutorialReact: 'Todo List (React + TypeScript Template)',
+    testingDebugging: 'Testing, Logging & Debugging',
+    performance: 'Performance',
+    integrationPatterns: 'Integration Patterns (SQLite / HTTP / Sidecar)',
     firstApp: 'Todo List (Vanilla Template)',
   },
   'zh-tw': {
@@ -484,6 +493,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: '教學總覽',
     tutorialNotes: '筆記應用（Vanilla 範本）',
     tutorialReact: '待辦清單（React + TypeScript 範本）',
+    testingDebugging: '測試、日誌與除錯',
+    performance: '效能最佳化',
+    integrationPatterns: '整合模式（SQLite / HTTP / Sidecar）',
     firstApp: '待辦清單（Vanilla 範本）',
   },
   ja: {
@@ -496,6 +508,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: 'チュートリアル一覧',
     tutorialNotes: 'ノートアプリ（Vanilla テンプレート）',
     tutorialReact: 'TODO リスト（React + TypeScript テンプレート）',
+    testingDebugging: 'テスト・ログ・デバッグ',
+    performance: 'パフォーマンス最適化',
+    integrationPatterns: '統合パターン（SQLite / HTTP / Sidecar）',
     firstApp: 'TODO リスト（Vanilla テンプレート）',
   },
   ko: {
@@ -508,6 +523,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: '튜토리얼 개요',
     tutorialNotes: '노트 앱 (Vanilla 템플릿)',
     tutorialReact: 'TODO 목록 (React + TypeScript 템플릿)',
+    testingDebugging: '테스트, 로그 및 디버깅',
+    performance: '성능 최적화',
+    integrationPatterns: '통합 패턴 (SQLite / HTTP / Sidecar)',
     firstApp: 'TODO 목록 (Vanilla 템플릿)',
   },
   es: {
@@ -520,6 +538,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: 'Resumen de tutoriales',
     tutorialNotes: 'App de notas (plantilla Vanilla)',
     tutorialReact: 'Lista de tareas (plantilla React + TypeScript)',
+    testingDebugging: 'Pruebas, registros y depuración',
+    performance: 'Optimización del rendimiento',
+    integrationPatterns: 'Patrones de integración (SQLite / HTTP / Sidecar)',
     firstApp: 'Lista de tareas (plantilla Vanilla)',
   },
   fr: {
@@ -532,6 +553,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: 'Aperçu des tutoriels',
     tutorialNotes: 'Application de notes (modèle Vanilla)',
     tutorialReact: 'Liste de tâches (modèle React + TypeScript)',
+    testingDebugging: 'Tests, journaux et débogage',
+    performance: 'Optimisation des performances',
+    integrationPatterns: 'Modèles d’intégration (SQLite / HTTP / Sidecar)',
     firstApp: 'Liste de tâches (modèle Vanilla)',
   },
   de: {
@@ -544,6 +568,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: 'Tutorial-Übersicht',
     tutorialNotes: 'Notizen-App (Vanilla-Vorlage)',
     tutorialReact: 'Aufgabenliste (React + TypeScript-Vorlage)',
+    testingDebugging: 'Tests, Logging und Debugging',
+    performance: 'Leistungsoptimierung',
+    integrationPatterns: 'Integrationsmuster (SQLite / HTTP / Sidecar)',
     firstApp: 'Aufgabenliste (Vanilla-Vorlage)',
   },
   pt: {
@@ -556,6 +583,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: 'Visão geral dos tutoriais',
     tutorialNotes: 'App de notas (modelo Vanilla)',
     tutorialReact: 'Lista de tarefas (modelo React + TypeScript)',
+    testingDebugging: 'Testes, logs e depuração',
+    performance: 'Otimização de desempenho',
+    integrationPatterns: 'Padrões de integração (SQLite / HTTP / Sidecar)',
     firstApp: 'Lista de tarefas (modelo Vanilla)',
   },
   ru: {
@@ -568,6 +598,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: 'Обзор руководств',
     tutorialNotes: 'Приложение заметок (шаблон Vanilla)',
     tutorialReact: 'Список дел (шаблон React + TypeScript)',
+    testingDebugging: 'Тестирование, логи и отладка',
+    performance: 'Оптимизация производительности',
+    integrationPatterns: 'Шаблоны интеграции (SQLite / HTTP / Sidecar)',
     firstApp: 'Список дел (шаблон Vanilla)',
   },
   id: {
@@ -580,6 +613,9 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     tutorialsOverview: 'Ikhtisar tutorial',
     tutorialNotes: 'Aplikasi catatan (template Vanilla)',
     tutorialReact: 'Daftar tugas (template React + TypeScript)',
+    testingDebugging: 'Pengujian, log, dan debugging',
+    performance: 'Optimasi kinerja',
+    integrationPatterns: 'Pola integrasi (SQLite / HTTP / Sidecar)',
     firstApp: 'Daftar tugas (template Vanilla)',
   },
 }
@@ -628,7 +664,7 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
     nav.splice(4, 0, { text: 'English', link: '/en/' })
   }
 
-  type GuideTitleKey = 'tutorialsOverview' | 'tutorialNotes' | 'tutorialReact' | 'learningPath' | 'firstApp' | 'cheatsheet' | 'faq' | 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
+  type GuideTitleKey = 'tutorialsOverview' | 'tutorialNotes' | 'tutorialReact' | 'testingDebugging' | 'performance' | 'integrationPatterns' | 'learningPath' | 'firstApp' | 'cheatsheet' | 'faq' | 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
   const guideItem = (slug: string, titleKey: GuideTitleKey): DefaultTheme.SidebarItem => {
     const fallback = isFallbackPage(key, slug)
     const label = t[titleKey]
@@ -661,10 +697,13 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
         guideItem('commands-ipc', 'commandsIpc'),
         guideItem('windows-webviews', 'windowsWebviews'),
         guideItem('data-storage-network', 'dataNetwork'),
+        guideItem('integration-patterns', 'integrationPatterns'),
         guideItem('menus-tray-hotkeys', 'menusTray'),
         guideItem('security-acl', 'securityAcl'),
         guideItem('plugins', 'plugins'),
         guideItem('packaging-updates', 'packaging'),
+        guideItem('testing-debugging', 'testingDebugging'),
+        guideItem('performance', 'performance'),
         guideItem('mobile-mcp-agent', 'mobileMcp'),
       ],
     },

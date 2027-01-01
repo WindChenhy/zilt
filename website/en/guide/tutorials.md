@@ -45,3 +45,4 @@ Hands-on tutorials organized by **template / frontend framework / app type**. Ev
 - Look up APIs, config fields and events: [API & Config Cheatsheet](/en/guide/api-cheatsheet)
 - Hit an error: [FAQ & Troubleshooting](/en/guide/faq)
 - Architecture and learning order: [Learning Path & Core Concepts](/en/guide/learning-path)
+- Level up on testing, performance and integration: [Testing, Logging & Debugging](/en/guide/testing-debugging) · [Performance](/en/guide/performance) · [Integration Patterns](/en/guide/integration-patterns)
