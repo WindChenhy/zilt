@@ -36,6 +36,8 @@ interface LocaleTexts {
   commandsIpc: string
   securityAcl: string
   plugins: string
+  pluginAuthoring: string
+  officialPlugins: string
   packaging: string
   groupDesktop: string
   windowsWebviews: string
@@ -466,6 +468,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: '测试、日志与调试',
     performance: '性能优化',
     integrationPatterns: '集成模式（SQLite / HTTP / Sidecar）',
+    pluginAuthoring: '制作与导入插件',
+    officialPlugins: '官方插件目录',
     firstApp: '待办清单（Vanilla 模板）',
   },
   en: {
@@ -481,6 +485,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: 'Testing, Logging & Debugging',
     performance: 'Performance',
     integrationPatterns: 'Integration Patterns (SQLite / HTTP / Sidecar)',
+    pluginAuthoring: 'Authoring & Importing Plugins',
+    officialPlugins: 'Official Plugins Catalog',
     firstApp: 'Todo List (Vanilla Template)',
   },
   'zh-tw': {
@@ -496,6 +502,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: '測試、日誌與除錯',
     performance: '效能最佳化',
     integrationPatterns: '整合模式（SQLite / HTTP / Sidecar）',
+    pluginAuthoring: '製作與匯入外掛',
+    officialPlugins: '官方外掛目錄',
     firstApp: '待辦清單（Vanilla 範本）',
   },
   ja: {
@@ -511,6 +519,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: 'テスト・ログ・デバッグ',
     performance: 'パフォーマンス最適化',
     integrationPatterns: '統合パターン（SQLite / HTTP / Sidecar）',
+    pluginAuthoring: 'プラグインの作成と導入',
+    officialPlugins: '公式プラグイン一覧',
     firstApp: 'TODO リスト（Vanilla テンプレート）',
   },
   ko: {
@@ -526,6 +536,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: '테스트, 로그 및 디버깅',
     performance: '성능 최적화',
     integrationPatterns: '통합 패턴 (SQLite / HTTP / Sidecar)',
+    pluginAuthoring: '플러그인 제작 및 가져오기',
+    officialPlugins: '공식 플러그인 목록',
     firstApp: 'TODO 목록 (Vanilla 템플릿)',
   },
   es: {
@@ -541,6 +553,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: 'Pruebas, registros y depuración',
     performance: 'Optimización del rendimiento',
     integrationPatterns: 'Patrones de integración (SQLite / HTTP / Sidecar)',
+    pluginAuthoring: 'Crear e importar plugins',
+    officialPlugins: 'Catálogo de plugins oficiales',
     firstApp: 'Lista de tareas (plantilla Vanilla)',
   },
   fr: {
@@ -556,6 +570,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: 'Tests, journaux et débogage',
     performance: 'Optimisation des performances',
     integrationPatterns: 'Modèles d’intégration (SQLite / HTTP / Sidecar)',
+    pluginAuthoring: 'Créer et importer des plugins',
+    officialPlugins: 'Catalogue des plugins officiels',
     firstApp: 'Liste de tâches (modèle Vanilla)',
   },
   de: {
@@ -571,6 +587,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: 'Tests, Logging und Debugging',
     performance: 'Leistungsoptimierung',
     integrationPatterns: 'Integrationsmuster (SQLite / HTTP / Sidecar)',
+    pluginAuthoring: 'Plugins erstellen und importieren',
+    officialPlugins: 'Offizielle Plugin-Übersicht',
     firstApp: 'Aufgabenliste (Vanilla-Vorlage)',
   },
   pt: {
@@ -586,6 +604,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: 'Testes, logs e depuração',
     performance: 'Otimização de desempenho',
     integrationPatterns: 'Padrões de integração (SQLite / HTTP / Sidecar)',
+    pluginAuthoring: 'Criar e importar plugins',
+    officialPlugins: 'Catálogo de plugins oficiais',
     firstApp: 'Lista de tarefas (modelo Vanilla)',
   },
   ru: {
@@ -601,6 +621,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: 'Тестирование, логи и отладка',
     performance: 'Оптимизация производительности',
     integrationPatterns: 'Шаблоны интеграции (SQLite / HTTP / Sidecar)',
+    pluginAuthoring: 'Создание и импорт плагинов',
+    officialPlugins: 'Каталог официальных плагинов',
     firstApp: 'Список дел (шаблон Vanilla)',
   },
   id: {
@@ -616,6 +638,8 @@ const tutorialDocTitles: Record<string, Partial<LocaleTexts>> = {
     testingDebugging: 'Pengujian, log, dan debugging',
     performance: 'Optimasi kinerja',
     integrationPatterns: 'Pola integrasi (SQLite / HTTP / Sidecar)',
+    pluginAuthoring: 'Membuat dan mengimpor plugin',
+    officialPlugins: 'Katalog plugin resmi',
     firstApp: 'Daftar tugas (template Vanilla)',
   },
 }
@@ -664,7 +688,7 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
     nav.splice(4, 0, { text: 'English', link: '/en/' })
   }
 
-  type GuideTitleKey = 'tutorialsOverview' | 'tutorialNotes' | 'tutorialReact' | 'testingDebugging' | 'performance' | 'integrationPatterns' | 'learningPath' | 'firstApp' | 'cheatsheet' | 'faq' | 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
+  type GuideTitleKey = 'tutorialsOverview' | 'tutorialNotes' | 'tutorialReact' | 'testingDebugging' | 'performance' | 'integrationPatterns' | 'pluginAuthoring' | 'officialPlugins' | 'learningPath' | 'firstApp' | 'cheatsheet' | 'faq' | 'gettingStarted' | 'commandsIpc' | 'securityAcl' | 'windowsWebviews' | 'dataNetwork' | 'menusTray' | 'plugins' | 'packaging' | 'platformMatrix' | 'mobileMcp'
   const guideItem = (slug: string, titleKey: GuideTitleKey): DefaultTheme.SidebarItem => {
     const fallback = isFallbackPage(key, slug)
     const label = t[titleKey]
@@ -701,6 +725,7 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
         guideItem('menus-tray-hotkeys', 'menusTray'),
         guideItem('security-acl', 'securityAcl'),
         guideItem('plugins', 'plugins'),
+        guideItem('plugin-authoring', 'pluginAuthoring'),
         guideItem('packaging-updates', 'packaging'),
         guideItem('testing-debugging', 'testingDebugging'),
         guideItem('performance', 'performance'),
@@ -718,6 +743,7 @@ function makeThemeConfig(key: string, spec: LocaleSpec): DefaultTheme.Config {
       items: [
         guideItem('api-cheatsheet', 'cheatsheet'),
         guideItem('platform-matrix', 'platformMatrix'),
+        guideItem('official-plugins', 'officialPlugins'),
         { text: t.resPluginApi, link: `${repo}/blob/main/docs/PLUGIN_API.md` },
         { text: t.resManual, link: `${repo}/blob/main/docs/ZILT.md` },
       ],

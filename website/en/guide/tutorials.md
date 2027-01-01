@@ -46,3 +46,4 @@ Hands-on tutorials organized by **template / frontend framework / app type**. Ev
 - Hit an error: [FAQ & Troubleshooting](/en/guide/faq)
 - Architecture and learning order: [Learning Path & Core Concepts](/en/guide/learning-path)
 - Level up on testing, performance and integration: [Testing, Logging & Debugging](/en/guide/testing-debugging) · [Performance](/en/guide/performance) · [Integration Patterns](/en/guide/integration-patterns)
+- Plugin authoring and official plugins: [Authoring & Importing Plugins](/en/guide/plugin-authoring) · [Official Plugins Catalog](/en/guide/official-plugins)

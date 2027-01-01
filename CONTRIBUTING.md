@@ -51,10 +51,10 @@ node scripts/test-release-signing.mjs
 
 官网源码在 `website/`（VitePress，GitHub Pages 自动部署，配置见 `website/.vitepress/config.mts`）。目前支持 11 种语言（root 简中、`en`、`zh-tw`、`ja`、`ko`、`es`、`fr`、`de`、`pt`、`ru`、`id`）。
 
-- **规范页面集合共 22 个文件**（`index.md`、`community/index.md` 和 20 个 `guide/*.md`）。**每个语言目录下这 22 个文件都存在**（保证 VitePress 默认语言切换器按当前路径换 locale 前缀时绝不 404）。
-- **全量翻译语言（`root` / `en` / `zh-tw` / `ja`）**：`root`/`en`/`zh-tw` 22 个文件为本语言正文；`ja` 目前 16 页完整翻译 + 6 篇较新页面（教程 `tutorials` / `tutorial-notes` / `tutorial-react-todo` 与操作指南 `testing-debugging` / `performance` / `integration-patterns`）为带横幅的英文兜底，欢迎补日文正文。修改中文或英文源页时，请尽量同步 `zh-tw`（OpenCC 辅助后人工校对）或其他语种。
+- **规范页面集合共 24 个文件**（`index.md`、`community/index.md` 和 22 个 `guide/*.md`）。**每个语言目录下这 24 个文件都存在**（保证 VitePress 默认语言切换器按当前路径换 locale 前缀时绝不 404）。
+- **全量翻译语言（`root` / `en` / `zh-tw` / `ja`）**：`root`/`en`/`zh-tw` 24 个文件为本语言正文；`ja` 目前 16 页完整翻译 + 8 篇较新页面（教程 `tutorials` / `tutorial-notes` / `tutorial-react-todo`、操作指南 `testing-debugging` / `performance` / `integration-patterns` 与插件文档 `plugin-authoring` / `official-plugins`）为带横幅的英文兜底，欢迎补日文正文。修改中文或英文源页时，请尽量同步 `zh-tw`（OpenCC 辅助后人工校对）或其他语种。
 - **新增一个指南页面时的硬规则**：必须同时补齐 `root` 和 `en` 的完整正文、`zh-tw` 的正文；其余语言（含 `ja` 暂未翻译的页面）放入带 `i18nFallback: true` 的英文兜底文件（可复制英文页并加顶部提示横幅，内部链接前缀改为对应 locale），并在 `config.mts` 侧栏 `guideGroup` 注册 slug。漏任何一个语言目录都会导致从该页切换语言 404。
-- **部分翻译语言（`ko` / `es` / `fr` / `de` / `pt` / `ru` / `id`）**：核心 4 页（`index.md`、`guide/getting-started.md`、`guide/platform-matrix.md`、`community/index.md`）已是该语言正文；其余 18 篇进阶与新增页（含 `learning-path` / `first-app` / `faq` / `api-cheatsheet` / 三篇教程 / 三篇新操作指南）目前是「英文原文 + 本地语言顶部提示横幅」，frontmatter 带有 `i18nFallback: true`，侧栏会自动标注 `(English)`。
+- **部分翻译语言（`ko` / `es` / `fr` / `de` / `pt` / `ru` / `id`）**：核心 4 页（`index.md`、`guide/getting-started.md`、`guide/platform-matrix.md`、`community/index.md`）已是该语言正文；其余 20 篇进阶与新增页（含 `learning-path` / `first-app` / `faq` / `api-cheatsheet` / 三篇教程 / 三篇新操作指南 / 两篇插件文档）目前是「英文原文 + 本地语言顶部提示横幅」，frontmatter 带有 `i18nFallback: true`，侧栏会自动标注 `(English)`。
   - **补翻方法（不需要改任何配置文件）**：直接编辑 `website/<locale>/guide/<slug>.md` 翻译正文（代码块保持原样），删掉顶部的提示横幅块和 frontmatter 里的 `i18nFallback: true` 行。重新构建时侧栏会自动去掉 `(English)` 标记并显示该语言的标题。
 - 本地验证：在 `website/` 下运行 `npm ci && npm run build`，构建内置死链检查，必须 0 错误。
 

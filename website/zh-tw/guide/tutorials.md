@@ -46,3 +46,4 @@
 - 遇到報錯：[常見問題與故障排查](/zh-tw/guide/faq)
 - 想了解整體架構與學習順序：[學習路徑與核心概念](/zh-tw/guide/learning-path)
 - 測試、效能與整合進階：[測試、日誌與除錯](/zh-tw/guide/testing-debugging) · [效能最佳化](/zh-tw/guide/performance) · [整合模式](/zh-tw/guide/integration-patterns)
+- 外掛開發與官方外掛：[製作與匯入外掛](/zh-tw/guide/plugin-authoring) · [官方外掛目錄](/zh-tw/guide/official-plugins)
