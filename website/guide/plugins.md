@@ -83,7 +83,7 @@ console.log(echoResult);
 - `entry` 按平台给出相对插件根目录的可执行文件路径（跨平台插件分别编译 Win/Linux/macOS 二进制）。**进程外插件只支持桌面三端（Windows / Linux / macOS）**，不支持在 iOS / Android 上拉起外部子进程；移动端扩展请使用内置移动 API 或原生插件表 `window.zilt.nativePlugins`（编译进 App）。
 - `.mjs` / `.js` 入口的运行时按 **`ZILT_PLUGIN_NODE` 环境变量 → 宿主可执行文件旁 `runtimes/node/node`（或同级 `node`）→ 系统 PATH 中的 `node`** 顺序解析；打包分发时建议随应用附带运行时或改用 Zig 编译的原生二进制入口（SDK 见 `packages/plugin-kit`）。
 - `provides.commands` 用 JSON Schema 描述入参 `input` 和出参 `output`；前端调用名是 `<name>.<command>`（如 `demo.echo`）。命令对象可选 `platforms`（`windows`/`macos`/`linux`/`ios`/`android` 子集）声明命令级平台范围。
-- 可选顶层 `platformSupport` 声明五端支持程度：`{ "level": "full" | "partial" | "none", "notes": "..." }`（`partial` 必填非空 `notes` 说明限制；进程外已声明平台不可标 `none`）。未列出的平台默认在进程外 `platforms` 中为 `full`、其余为 `none`。`platformSupport` 只用于支持矩阵展示与静态查询，不驱动进程启动；现有官方 10 个插件的完整五端支持矩阵见仓库 `plugins/official/README.md` 与 `INDEX.json`。
+- 可选顶层 `platformSupport` 声明五端支持程度：`{ "level": "full" | "partial" | "none", "notes": "..." }`（`partial` 必填非空 `notes` 说明限制；进程外已声明平台不可标 `none`）。未列出的平台默认在进程外 `platforms` 中为 `full`、其余为 `none`。`platformSupport` 只用于支持矩阵展示与静态查询，不驱动进程启动；现有官方 30 个插件的完整五端支持矩阵见仓库 `plugins/official/README.md` 与 `INDEX.json`。
 - `permissions` 是插件**申请**的资源范围（`fs`、`http` 等），最终能不能用还受宿主 `plugin_permissions` 策略与用户运行时授权控制（**deny 优先**）。
 - `contributes.settings` 用 JSON Schema 声明插件设置项（支持 `string / integer / boolean / array`、默认值、`enum`、`nullable` 等）。
 

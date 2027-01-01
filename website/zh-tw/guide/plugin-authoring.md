@@ -297,10 +297,10 @@ zilt plugin remove cron                  # 卸载（仍被 Config.plugins 引用
 
 ### 8.2 导入官方精选插件
 
-官方插件随框架仓库位于 `plugins/official/`（10 个零依赖 Node `.mjs` 插件 + 1 个纯 Zig 原生 `vault` 插件），**不会自动装载**。在框架仓库执行 `zig build` 后，完整插件目录安装到 `zig-out/plugins/official/<name>/`：
+官方插件随框架仓库位于 `plugins/official/`（共 30 个：10 个零依赖 Node `.mjs` 插件 + 20 个纯 Zig 原生二进制插件），**不会自动装载**。在框架仓库执行 `zig build` 后，完整插件目录安装到 `zig-out/plugins/official/<name>/`：
 
-- Node 插件（`archive` / `backup` / `cron` / `crypto` / `diff` / `github` / `llm` / `markdown` / `rss` / `upload`）：直接复制 `plugins/official/<name>/` 到应用 `plugins/<name>/`，或用 `Config.plugins` 指向该目录；
-- 原生插件 `vault`：使用构建产物目录 `zig-out/plugins/official/vault/`（内含 `zilt-plugin.json` 与 `bin/vault[.exe]`，不依赖 Node）；
+- 10 个 Node 插件（`archive` / `backup` / `cron` / `crypto` / `diff` / `github` / `llm` / `markdown` / `rss` / `upload`）：直接复制 `plugins/official/<name>/` 到应用 `plugins/<name>/`，或用 `Config.plugins` 指向该目录；
+- 20 个纯 Zig 原生插件（`vault` / `s3` / `webhook` / `compress` / `excel` / `notes` / `image-info` / `data-convert` / `json-schema` / `template` / `mime` / `datetime` / `semver` / `dotenv` / `text-utils` / `path-tools` / `calculator` / `color` / `uuid` / `validate`）：使用构建产物目录 `zig-out/plugins/official/<name>/`（内含 `zilt-plugin.json` 与 `bin/<name>[.exe]`，不依赖 Node）；
 - 若所用 registry 已收录官方插件，也可以直接 `zilt plugin add <name> --yes` 安装（安装后同样要写进 `Config.plugins`）；
 - 各插件的能力、命令参数、权限与调用示例见 **[官方插件目录](/zh-tw/guide/official-plugins)**。
 
@@ -321,6 +321,15 @@ zilt plugin publish . --registry ../my-registry/registry.json \
 ```
 
 `publish` 生成 `name / version / repo / rev / checksum / permissions / min_zilt / sandbox` 等条目，其中 `checksum` 是工作树树哈希（排除 `.git/`、`node_modules/`、`plugins.lock.json`，拒绝符号链接；clone 统一 `core.autocrlf=false` 保证跨平台一致）。`--sign-key`（或环境变量 `ZILT_REGISTRY_SIGN_KEY` / `ZILT_SIGN_KEY`）用 32 字节种子对索引原始字节做 ed25519 签名并写 `<registry>.sig`；`--sequence` 单调递增用于防回滚，已发布版本不可删除或改写。
+
+原生二进制插件（如 `vault`、`s3`、`excel`、`compress`）还可以用 `--target <os-arch>=<本地 zip>`（可重复，配合可选 `--target-url-prefix <前缀>`）把预编译平台包写入版本条目的 `targets`：
+
+```sh
+zilt plugin publish . --registry registry.json \
+  --target windows-x64=./dist/win.zip --target linux-x64=./dist/linux.zip
+```
+
+安装 / 升级时 `zilt plugin add` / `plugin update` 会优先挑选匹配当前平台的预编译包（精确 `<os>-<arch>` 优先，macOS 可回退 `macos-universal`），校验 zip 字节 SHA-256 后用内置安全解包器落盘；未命中时回退源码仓库安装。
 
 发布前可用离线校验：
 

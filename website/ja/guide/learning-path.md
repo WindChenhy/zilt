@@ -103,7 +103,7 @@ my-app/
 
 - **アプリテンプレート**：リポジトリの `templates/` にある 12 種（`zilt new --list`：vanilla / htmx / vue / react / svelte / solid / preact / angular と TS 派生）および `templates/mobile/` のモバイルシェル。
 - **プラグイン例**：`plugins/demo`（Zig：echo / fail / emit / ホスト fs / ホスト http / メニュー / 設定）と `plugins/pilot-store`（Node、自前の状態管理）。
-- **公式プラグイン**：`plugins/official/` の外部依存なし Node MCP プラグイン 10 個（github / llm / rss / backup / markdown / crypto / cron / archive / diff / upload）。
+- **公式プラグイン**：`plugins/official/` の公式プラグイン 30 個——外部依存なしの Node MCP プラグイン 10 個（github / llm / rss / backup / markdown / crypto / cron / archive / diff / upload）と純 Zig ネイティブバイナリプラグイン 20 個（vault / s3 / webhook / compress / excel / notes / image-info / data-convert / json-schema / template / mime / datetime / semver / dotenv / text-utils / path-tools / calculator / color / uuid / validate）。一覧は [公式プラグイン一覧](/ja/guide/official-plugins) を参照。
 - **独立パッケージの利用例**：`examples/standalone-packages/`（デスクトップシェルなしで 6 つの独立 Zig パッケージだけを使う）。
 - **完全マニュアル**：[docs/ZILT.md](https://github.com/WindChenhy/zilt/blob/main/docs/ZILT.md)（アーキテクチャ、77 能力マトリクス、設定、設計判断、既知の限界）、[docs/PLUGIN_API.md](https://github.com/WindChenhy/zilt/blob/main/docs/PLUGIN_API.md)（ソース生成のプラグイン API リファレンス）、[docs/WML.md](https://github.com/WindChenhy/zilt/blob/main/docs/WML.md)（`data-zilt-*` 宣言的バインディング仕様）。
 

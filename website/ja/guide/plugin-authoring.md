@@ -305,10 +305,10 @@ Key points:
 
 ### 8.2 Importing official plugins
 
-Official plugins live in the framework repository under `plugins/official/` (10 zero-dependency Node `.mjs` plugins + 1 pure Zig native plugin `vault`) and are **never auto-loaded**. Running `zig build` in the framework repository installs complete plugin directories to `zig-out/plugins/official/<name>/`:
+Official plugins live in the framework repository under `plugins/official/` (30 total: 10 zero-dependency Node `.mjs` plugins + 20 pure Zig native binary plugins) and are **never auto-loaded**. Running `zig build` in the framework repository installs complete plugin directories to `zig-out/plugins/official/<name>/`:
 
-- Node plugins (`archive` / `backup` / `cron` / `crypto` / `diff` / `github` / `llm` / `markdown` / `rss` / `upload`): copy `plugins/official/<name>/` into your app's `plugins/<name>/`, or point `Config.plugins` at that directory;
-- Native plugin `vault`: use the build output directory `zig-out/plugins/official/vault/` (contains `zilt-plugin.json` and `bin/vault[.exe]`, no Node dependency);
+- 10 Node plugins (`archive` / `backup` / `cron` / `crypto` / `diff` / `github` / `llm` / `markdown` / `rss` / `upload`): copy `plugins/official/<name>/` into your app's `plugins/<name>/`, or point `Config.plugins` at that directory;
+- 20 pure Zig native plugins (`vault` / `s3` / `webhook` / `compress` / `excel` / `notes` / `image-info` / `data-convert` / `json-schema` / `template` / `mime` / `datetime` / `semver` / `dotenv` / `text-utils` / `path-tools` / `calculator` / `color` / `uuid` / `validate`): use the build output directory `zig-out/plugins/official/<name>/` (contains `zilt-plugin.json` and `bin/<name>[.exe]`, no Node dependency);
 - If your registry publishes official plugins, `zilt plugin add <name> --yes` works too (still add the path to `Config.plugins`);
 - Capabilities, command arguments, permissions and call examples are in the **[Official Plugins Catalog](/ja/guide/official-plugins)**.
 
@@ -329,6 +329,15 @@ zilt plugin publish . --registry ../my-registry/registry.json \
 ```
 
 `publish` emits entries with `name / version / repo / rev / checksum / permissions / min_zilt / sandbox`; `checksum` is the working-tree hash (excludes `.git/`, `node_modules/`, `plugins.lock.json`; rejects symlinks; clones use `core.autocrlf=false` for cross-platform consistency). `--sign-key` (or env `ZILT_REGISTRY_SIGN_KEY` / `ZILT_SIGN_KEY`) ed25519-signs the raw index bytes with a 32-byte seed and writes `<registry>.sig`; `--sequence` monotonic increment guards against rollback; published versions cannot be removed or rewritten.
+
+Native binary plugins (such as `vault`, `s3`, `excel`, `compress`) can also declare prebuilt platform packages in `targets` via `--target <os-arch>=<local zip>` (repeatable, with optional `--target-url-prefix <prefix>`):
+
+```sh
+zilt plugin publish . --registry registry.json \
+  --target windows-x64=./dist/win.zip --target linux-x64=./dist/linux.zip
+```
+
+On install/upgrade, `zilt plugin add` / `plugin update` prefers a matching prebuilt package for the current platform (exact `<os>-<arch>` first, macOS may fall back to `macos-universal`), verifies the zip byte SHA-256, and safely extracts it; if no target matches it falls back to the source repository install.
 
 Verify offline before shipping:
 

@@ -103,7 +103,7 @@ my-app/
 
 - **應用範本**：倉庫 `templates/` 下的 12 套前端範本（`zilt new --list` 可列出：vanilla / htmx / vue / react / svelte / solid / preact / angular 及 TS 變體）與 `templates/mobile/` 行動殼工程。
 - **外掛範例**：`plugins/demo`（Zig，覆蓋 echo / fail / emit / 宿主 fs / 宿主 http / 選單 / 設定）與 `plugins/pilot-store`（Node，自持狀態）。
-- **官方外掛**：`plugins/official/` 下 10 個無外部依賴的 Node MCP 外掛（github / llm / rss / backup / markdown / crypto / cron / archive / diff / upload）。
+- **官方外掛**：`plugins/official/` 下 30 個官方外掛——10 個無外部依賴的 Node MCP 外掛（github / llm / rss / backup / markdown / crypto / cron / archive / diff / upload）與 20 個純 Zig 原生二進位外掛（vault / s3 / webhook / compress / excel / notes / image-info / data-convert / json-schema / template / mime / datetime / semver / dotenv / text-utils / path-tools / calculator / color / uuid / validate）；完整清單見 [官方外掛目錄](/zh-tw/guide/official-plugins)。
 - **獨立套件消費範例**：`examples/standalone-packages/`（不依賴桌面殼，單獨使用 6 個獨立 Zig 套件）。
 - **完整手冊**：[docs/ZILT.md](https://github.com/WindChenhy/zilt/blob/main/docs/ZILT.md)（架構、77 項能力矩陣、設定、決策記錄、已知邊界）、[docs/PLUGIN_API.md](https://github.com/WindChenhy/zilt/blob/main/docs/PLUGIN_API.md)（原始碼產生的外掛 API 參考）、[docs/WML.md](https://github.com/WindChenhy/zilt/blob/main/docs/WML.md)（`data-zilt-*` 宣告式綁定規格）。
 

@@ -6,30 +6,150 @@ The curated official plugin collection (`plugins/official/`) ships plugins that 
 
 ## 1. At a glance
 
-| Plugin | Category | Commands | fs permission | http permission | Description |
+| Plugin | Category | Runtime | Commands | Permissions (fs / http) | Description |
 |---|---|---|---|---|---|
-| `cron` | Text & data | `parseExpression` / `nextRuns` | - | - | 5-field cron parsing and next-run calculation (UTC deterministic) |
-| `crypto` | Text & data | `sha256` / `hmac` / `randomBytes` / `encode` | - | - | SHA-256, HMAC-SHA-256/512, secure random bytes and encoding conversion |
-| `diff` | Text & data | `diffLines` / `diffJson` | - | - | Unified text diff (bounded LCS) and JSON structural diff |
-| `markdown` | Text & data | `renderMarkdown` / `stripMarkdown` / `lintMarkdown` | - | - | Safe HTML rendering (escaping + link allowlist), stripping, linting |
-| `archive` | Files & archives | `createZip` / `inspectZip` | `appData/**` | - | Store-only ZIP packaging and inspection (CRC32 verified) |
-| `backup` | Files & archives | `createBackup` / `listBackups` | `appData/**` | - | Pack multiple appData files into a JSON archive and list archives |
-| `upload` | Files & archives | `planUpload` / `uploadFile` / `status` | `appData/**` | `https://**` | HTTPS chunked upload orchestration (plan / per-chunk upload / capability query) |
-| `github` | External services | `searchRepositories` / `getRepository` / `listIssues` | - | `https://api.github.com/**` | GitHub REST reference plugin (optional `GITHUB_TOKEN`) |
-| `llm` | External services | `chat` | - | `https://api.openai.com/**` | OpenAI-compatible Chat Completions (key read only from `ZILT_LLM_API_KEY`) |
-| `rss` | External services | `fetchFeed` | - | `https://**` | RSS 2.0 / Atom fetching with a zero-dependency parser |
-| `vault` | Security & credentials | `create` / `open` / `set` / `get` / `delete` / `keys` / `lock` / `status` | `appData/**` | - | Password-encrypted KV vault (Argon2id + XChaCha20-Poly1305, pure Zig native binary) |
+| `archive` | Files & archives | Node | `createZip` / `inspectZip` | `appData/**` / - | Store-only ZIP packaging and inspection (CRC32 verified) |
+| `backup` | Files & archives | Node | `createBackup` / `listBackups` | `appData/**` / - | Pack multiple appData files into a JSON archive and list archives |
+| `compress` | Files & archives | Zig | `gzip` / `gunzip` / `gzipFile` / `gunzipFile` / `status` | `appData/**` / - | Bounded in-memory and file gzip compression/decompression |
+| `excel` | Files & archives | Zig | `writeXlsx` / `writeXlsxFile` / `readXlsx` / `readXlsxFile` / `status` | `appData/**` / - | Minimal XLSX reader/writer for 2D arrays, zero external deps |
+| `image-info` | Files & archives | Zig | `probe` / `status` | `appData/**` / - | PNG / JPEG / GIF / WebP / BMP dimension probing |
+| `notes` | Files & archives | Zig | `write` / `read` / `list` / `search` / `status` | `appData/**` / - | appData Markdown notes with full-text search |
+| `upload` | Files & archives | Node | `planUpload` / `uploadFile` / `status` | `appData/**` / `https://**` | HTTPS chunked upload orchestration (plan / per-chunk upload) |
+| `calculator` | Text & data | Zig | `eval` | - / - | Arithmetic expression evaluation (parentheses / powers / functions) |
+| `color` | Text & data | Zig | `parse` / `format` / `contrast` | - / - | CSS color parsing, format conversion and WCAG contrast |
+| `cron` | Text & data | Node | `parseExpression` / `nextRuns` | - / - | 5-field cron parsing and next-run calculation (UTC deterministic) |
+| `crypto` | Text & data | Node | `sha256` / `hmac` / `randomBytes` / `encode` | - / - | SHA-256, HMAC-SHA-256/512, random bytes and encoding conversion |
+| `data-convert` | Text & data | Zig | `jsonToCsv` / `csvToJson` | - / - | JSON arrays of objects ↔ CSV / TSV |
+| `datetime` | Text & data | Zig | `parse` / `format` / `add` / `diff` | - / - | UTC datetime parsing / formatting / arithmetic / difference |
+| `diff` | Text & data | Node | `diffLines` / `diffJson` | - / - | Unified text diff (bounded LCS) and JSON structural diff |
+| `dotenv` | Text & data | Zig | `parse` / `serialize` | - / - | `.env` parsing and deterministic serialization |
+| `json-schema` | Text & data | Zig | `validate` | - / - | JSON Schema common-subset validation |
+| `markdown` | Text & data | Node | `renderMarkdown` / `stripMarkdown` / `lintMarkdown` | - / - | Safe HTML rendering (escaping + link allowlist), stripping, linting |
+| `mime` | Text & data | Zig | `detect` / `parseContentType` | - / - | Magic/extension MIME detection and Content-Type parsing |
+| `path-tools` | Text & data | Zig | `normalize` / `split` / `sanitizeFilename` / `isSafeRelative` | - / - | Cross-platform path normalization / split / filename sanitizing / safe-relative checks |
+| `semver` | Text & data | Zig | `parse` / `compare` / `satisfies` / `bump` | - / - | SemVer 2.0 parsing, comparison, ranges and bumps |
+| `template` | Text & data | Zig | `render` / `placeholders` | - / - | Double-brace placeholder rendering with HTML escaping |
+| `text-utils` | Text & data | Zig | `stats` / `case` / `slugify` / `truncate` | - / - | Text stats, case conversion, slugify and UTF-8 safe truncation |
+| `uuid` | Text & data | Zig | `generate` / `validate` | - / - | UUID v4 / v7 generation, parsing and validation |
+| `validate` | Text & data | Zig | `email` / `url` / `ipv4` / `hostname` / `luhn` / `json` | - / - | Common format validation |
+| `github` | External services | Node | `searchRepositories` / `getRepository` / `listIssues` | - / `https://api.github.com/**` | GitHub REST (optional `GITHUB_TOKEN`) |
+| `llm` | External services | Node | `chat` | - / `https://api.openai.com/**` | OpenAI-compatible Chat Completions (`ZILT_LLM_API_KEY`) |
+| `rss` | External services | Node | `fetchFeed` | - / `https://**` | RSS 2.0 / Atom fetching with a zero-dependency parser |
+| `s3` | External services | Zig | `signRequest` / `listObjects` / `putObject` / `getObject` / `status` | - / `https://**` | AWS SigV4 and S3 object access (credentials from `ZILT_S3_*`) |
+| `webhook` | External services | Zig | `postJson` / `status` | - / `https://**` | HTTPS JSON POST (via `zilt/http`) |
+| `vault` | Security & credentials | Zig | `create` / `open` / `set` / `get` / `delete` / `keys` / `lock` / `status` | `appData/**` / - | Password-encrypted KV vault (Argon2id + XChaCha20-Poly1305) |
 
-**Platform support**: all 11 plugins are `full` on the three desktop platforms (Windows / macOS / Linux) and `none` on iOS / Android (out-of-process plugins are desktop-only; `vault` would need a statically linked mobile form, currently shipped as a desktop out-of-process plugin).
+**Platform support**: all 30 plugins are `full` on the three desktop platforms (Windows / macOS / Linux) and `none` on iOS / Android (out-of-process plugins are desktop-only; the 20 pure Zig native plugins would need a statically linked mobile form, currently shipped as desktop out-of-process plugins).
 
 **Runtime prerequisites**:
 
-- The 10 `.mjs` plugins need a working Node runtime (Node ≥ 18.18); host resolution order: `ZILT_PLUGIN_NODE` → `runtimes/node/node` (or `node`) alongside the host executable → `node` on system PATH;
-- `vault` is a pure Zig native binary; after `zig build` in the framework repository the artifact lands in `zig-out/plugins/official/vault/bin/` and needs no Node.
+- The 10 Node `.mjs` plugins (`archive` / `backup` / `cron` / `crypto` / `diff` / `github` / `llm` / `markdown` / `rss` / `upload`) need a working Node runtime (Node ≥ 18.18); host resolution order: `ZILT_PLUGIN_NODE` → `runtimes/node/node` (or `node`) alongside the host executable → `node` on system PATH;
+- The 20 pure Zig native plugins (`vault` / `s3` / `webhook` / `compress` / `excel` / `notes` / `image-info` / `data-convert` / `json-schema` / `template` / `mime` / `datetime` / `semver` / `dotenv` / `text-utils` / `path-tools` / `calculator` / `color` / `uuid` / `validate`) build to `zig-out/plugins/official/<name>/bin/` after `zig build` in the framework repository and need no Node.
 
-## 2. Text & data (zero permissions)
+## 2. Text & data (zero permissions, 17 plugins)
 
 Pure local computation plugins with empty `permissions` — no file or network access.
+
+### 2.1 Parsing, calculation and validation
+
+```js
+// calculator: arithmetic evaluation (parentheses / powers / common functions)
+await window.zilt.invoke('calculator.eval', { expression: 'sqrt(16) + max(2, 5)' });
+// => { value: 9, formatted: '9' }; DivisionByZero / InvalidExpression on errors
+
+// color: CSS color parsing / format conversion / WCAG contrast
+await window.zilt.invoke('color.parse', { value: '#f00' });
+// => { r: 255, g: 0, b: 0, a: 255, hex: '#ff0000' }
+await window.zilt.invoke('color.format', { value: 'rgb(255, 0, 0)', format: 'hsl' });
+// => { format: 'hsl', value: 'hsl(0, 100%, 50%)' }
+await window.zilt.invoke('color.contrast', { foreground: '#fff', background: '#000' });
+// => { ratio: ~21, wcagAA: true, wcagAAA: true, ... }
+
+// uuid: v4 / v7 generation and validation
+await window.zilt.invoke('uuid.generate', { version: 4, count: 2 });
+// => { count: 2, uuids: [...] }; version supports 4 / 7 only
+await window.zilt.invoke('uuid.validate', { uuid: '550e8400-e29b-41d4-a716-446655440000' });
+// => { valid: true, version: 4, variant: 'RFC4122', canonical: '...' }
+
+// validate: email / URL / IPv4 / hostname / Luhn / JSON validation
+await window.zilt.invoke('validate.email', { value: 'user@example.com' }); // { valid: true }
+await window.zilt.invoke('validate.url', { value: 'https://example.com:8443/a' });
+// => { valid: true, scheme: 'https', host: 'example.com', port: 8443 }
+await window.zilt.invoke('validate.luhn', { value: '4111 1111 1111 1111' }); // { valid: true }
+
+// path-tools: cross-platform normalize / split / filename sanitizing / safe-relative checks
+await window.zilt.invoke('path-tools.normalize', { path: 'C:/Users/../Windows//Tmp/', style: 'windows' });
+// => { path: 'C:\\Windows\\Tmp' }
+await window.zilt.invoke('path-tools.split', { path: 'dir/file.tar.gz' });
+// => { dir: 'dir', base: 'file.tar.gz', stem: 'file.tar', ext: '.gz' }
+await window.zilt.invoke('path-tools.sanitizeFilename', { name: '../a:b?.txt' }); // { name: 'a_b_.txt' }
+await window.zilt.invoke('path-tools.isSafeRelative', { path: '../x' }); // { safe: false, reason: 'dot_segment' }
+```
+
+### 2.2 Time, versions and structured data
+
+```js
+// datetime: UTC parse / format / add / diff
+await window.zilt.invoke('datetime.parse', { value: '2026-01-01T00:00:00Z' });
+// => { unix: 1767225600, iso: '2026-01-01T00:00:00Z', year: 2026, ..., weekday: 'Thursday' }
+await window.zilt.invoke('datetime.add', { unix: 1767225600, days: 1, hours: 1 });
+// => { unix: 1767315600, iso: '2026-01-02T01:00:00Z' }
+await window.zilt.invoke('datetime.diff', { from: '2026-01-01T00:00:00Z', to: '2026-01-03T00:00:00Z', unit: 'days' });
+// => { value: 2, seconds: 172800 }
+
+// semver: SemVer 2.0 parse / compare / range satisfaction / bump
+await window.zilt.invoke('semver.satisfies', { version: '1.2.3', range: '^1.0.0' }); // { satisfies: true }
+await window.zilt.invoke('semver.compare', { a: '1.0.0-alpha', b: '1.0.0' }); // { result: -1 }
+await window.zilt.invoke('semver.bump', { version: '1.2.3', part: 'minor' }); // { version: '1.3.0' }
+
+// data-convert: JSON arrays of objects ↔ CSV / TSV
+await window.zilt.invoke('data-convert.csvToJson', { csv: 'a,b,c\n1,"x,y",true\n', typed: true });
+// => { rows: [{ a: 1, b: 'x,y', c: true }], count: 1, columns: ['a', 'b', 'c'] }
+await window.zilt.invoke('data-convert.jsonToCsv', { json: '[{"a":1,"b":"he said \\"hi\\""}]', delimiter: ';' });
+// => { csv: 'a;b\n1;"he said ""hi"""\n', rows: 1, columns: ['a', 'b'] }
+
+// json-schema: common subset validation (type / required / properties / items / lengths / ranges, ...)
+await window.zilt.invoke('json-schema.validate', {
+  value: { name: 'zilt', age: 3 },
+  schema: { type: 'object', required: ['name', 'age'], properties: { name: { type: 'string' }, age: { type: 'integer' } } },
+});
+// => { valid: true, errors: [] }; failures carry JSON paths such as $.age
+
+// dotenv: .env parsing and deterministic serialization (sorted by key)
+await window.zilt.invoke('dotenv.parse', { text: 'export A=1\nB="hi there"\n' });
+// => { entries: [{ key: 'A', value: '1' }, { key: 'B', value: 'hi there' }], keys: ['A', 'B'] }
+await window.zilt.invoke('dotenv.serialize', { values: { B: 'hello world', A: 1 } });
+// => { text: 'A=1\nB="hello world"\n' }
+
+// template: {{a.b}} placeholder rendering (optional HTML escaping / strict mode)
+await window.zilt.invoke('template.render', { template: 'Hi {{name}}, {{missing}}', data: { name: 'Zilt' } });
+// => { text: 'Hi Zilt, ', missing: ['missing'] }; strict: true throws MissingVariable
+await window.zilt.invoke('template.render', { template: '{{x}}', data: { x: '<a>' }, escapeHtml: true });
+// => { text: '&lt;a&gt;', missing: [] }
+await window.zilt.invoke('template.placeholders', { template: '{{b}} {{a}} {{b}}' }); // { placeholders: ['a', 'b'] }
+
+// mime: magic/extension detection and Content-Type parsing
+await window.zilt.invoke('mime.detect', { name: 'report.pdf' });
+// => { mime: 'application/pdf', ext: 'pdf', source: 'extension' }
+await window.zilt.invoke('mime.parseContentType', { header: 'Text/HTML; Charset=UTF-8; Boundary="a b"' });
+// => { mime: 'text/html', params: [{ name: 'charset', value: 'UTF-8' }, { name: 'boundary', value: 'a b' }] }
+```
+
+### 2.3 Text processing
+
+```js
+// text-utils: stats / case styles / slugify / UTF-8 safe truncation
+await window.zilt.invoke('text-utils.stats', { text: 'hello world\n' });
+// => { bytes: 12, chars: 12, words: 2, lines: 1 }
+await window.zilt.invoke('text-utils.case', { text: 'Hello World_foo', mode: 'snake' });
+// => { mode: 'snake', text: 'hello_world_foo' }
+await window.zilt.invoke('text-utils.slugify', { text: 'Hello, Zilt World! 2026' });
+// => { slug: 'hello-zilt-world-2026' }
+await window.zilt.invoke('text-utils.truncate', { text: '你好世界', max: 3, suffix: '..' });
+// => { text: '你..', truncated: true }
+```
+
+### 2.4 Classic Node tools (cron / crypto / diff / markdown)
 
 ```js
 // cron: parse an expression and compute the next 2 runs (UTC ISO)
@@ -62,9 +182,11 @@ const md = await window.zilt.invoke('markdown.renderMarkdown', {
 // Dangerous links are blocked: links[0].blocked === true and the unsafe href is removed
 ```
 
-## 3. Files & archives (`appData/**`)
+## 3. Files & archives (`appData/**`, 7 plugins)
 
 All file reads/writes go through reverse RPC `zilt/fs` within the `appData` scope; paths reject absolute paths, `..` traversal, backslashes and drive letters.
+
+### 3.1 Archives, backups and uploads (Node)
 
 ```js
 // archive: pack files into appData/archives/<name> (store-only ZIP + CRC32)
@@ -94,7 +216,45 @@ await window.zilt.invoke('upload.status', {});
 
 `upload` accepts `https://` only (URLs with embedded credentials are rejected) and uploads chunks with `X-Zilt-Upload-Offset` / `X-Zilt-Upload-Total` / `X-Zilt-Upload-Name` headers; max file size 64 MiB, max chunk size 16 MiB.
 
-## 4. External services (network permission required)
+### 3.2 Native Zig file plugins (compress / excel / notes / image-info)
+
+```js
+// compress: gzip/gunzip in memory (≤4 MiB input, ≤8 MiB output) or appData files via zilt/fs
+const gz = await window.zilt.invoke('compress.gzip', { text: 'hello zilt compress' });
+// => { dataB64, inputBytes, outputBytes }
+const back = await window.zilt.invoke('compress.gunzip', { dataB64: gz.dataB64 });
+await window.zilt.invoke('compress.gzipFile', { path: 'data/a.txt' });
+// => { outPath: 'data/a.txt.gz', inputBytes: 10, ... } (default output <path>.gz)
+await window.zilt.invoke('compress.gunzipFile', { path: 'data/a.txt.gz' });
+// => { outPath: 'data/a.txt', ... }
+
+// excel: minimal XLSX read/write (2D arrays, ≤10000 rows / ≤200 cols / ≤8 MiB)
+const book = await window.zilt.invoke('excel.writeXlsx', {
+  rows: [['Name', 'Qty'], ['Zilt', 42]],
+  sheetName: 'Demo',
+});
+// => { dataB64, sheet: 'Demo', rows: 2, cells: 4, bytes }
+await window.zilt.invoke('excel.readXlsx', { dataB64: book.dataB64 });
+// => { sheet: 'Demo', rowCount, colCount, rows: [['Name', 'Qty'], ['Zilt', 42]] }
+await window.zilt.invoke('excel.writeXlsxFile', { rows: [['a', 1]], sheetName: 'Sheet1', path: 'sheets/demo.xlsx' });
+await window.zilt.invoke('excel.readXlsxFile', { path: 'sheets/demo.xlsx' });
+
+// notes: appData/notes/<name>.md write / read / list / line-based case-insensitive search
+await window.zilt.invoke('notes.write', { name: 'demo', content: 'Alpha\nbeta ZILT\n' });
+// => { ok: true, path: 'notes/demo.md', bytes: 16 }; overwrites by default, overwrite: false returns AlreadyExists
+await window.zilt.invoke('notes.read', { name: 'demo' }); // => { content: '...' }
+await window.zilt.invoke('notes.list', {}); // => { count, notes: [{ name, ... }] }
+await window.zilt.invoke('notes.search', { query: 'zilt' }); // => { count, matches: [{ line, text }] }
+
+// image-info: PNG / JPEG / GIF / WebP / BMP dimension probing (path or base64, ≤16 MiB)
+await window.zilt.invoke('image-info.probe', { path: 'img/a.png' });
+// => { format: 'png', width: 100, height: 50, bytes: 24 }
+await window.zilt.invoke('image-info.probe', { dataB64: '...' });
+```
+
+`compress` / `excel` / `notes` / `image-info` also expose a `status` command returning capabilities and limits; error names are stable (`InvalidPath`, `InvalidGzip`, `InvalidXlsx`, `AlreadyExists`, `NoteNotFound`, `UnsupportedFormat`).
+
+## 4. External services (network permission required, 5 plugins)
 
 All network access goes through `zilt/http`, constrained by manifest `permissions.http` plus host ACL / permission policy; official plugins never bypass the proxy.
 
@@ -117,9 +277,47 @@ const feed = await window.zilt.invoke('rss.fetchFeed', {
   url: 'https://example.com/feed.xml',
   maxItems: 20,
 });
+
+// s3: AWS SigV4 and S3 object access (credentials read only from env ZILT_S3_ACCESS_KEY /
+//     ZILT_S3_SECRET_KEY / ZILT_S3_REGION, optional ZILT_S3_SESSION_TOKEN; all via zilt/http)
+await window.zilt.invoke('s3.listObjects', {
+  url: 'https://bucket.s3.us-east-1.amazonaws.com',
+  prefix: 'docs/',
+  maxKeys: 10,
+});
+// => { ok: true, keys: ['docs/a.txt', ...], truncated: false, ... }
+await window.zilt.invoke('s3.putObject', {
+  url: 'https://bucket.s3.us-east-1.amazonaws.com/docs/new.txt',
+  body: 'hello',
+  contentType: 'text/plain',
+});
+// => { ok: true, bytes: 5, ... }
+await window.zilt.invoke('s3.getObject', {
+  url: 'https://bucket.s3.us-east-1.amazonaws.com/docs/new.txt',
+});
+// => { ok: true, bytes: 12, dataB64: '...' }
+// signRequest is pure signing computation (no network request); keys may be passed explicitly
+await window.zilt.invoke('s3.signRequest', {
+  url: 'https://examplebucket.s3.amazonaws.com/test.txt',
+  region: 'us-east-1',
+  accessKey: '...',
+  secretKey: '...',
+});
+
+// webhook: HTTPS JSON POST (512 KiB payload cap, safe custom headers; rejects http:// and dangerous headers like Host)
+const hook = await window.zilt.invoke('webhook.postJson', {
+  url: 'https://hooks.example.com/path',
+  payload: { event: 'note.saved', id: 42 },
+  headers: { 'X-Test': '1' },
+});
+// => { status: 201, ok: true, body: '{"ok":true}', ... }
 ```
 
-Note: the `llm` key is read only from env `ZILT_LLM_API_KEY` and never written to settings or logs; if you customize `ZILT_LLM_BASE_URL`, also add that host to the plugin manifest's `permissions.http`. The same applies to `GITHUB_TOKEN`.
+Notes:
+
+- The `llm` key is read only from env `ZILT_LLM_API_KEY` and never written to settings or logs; if you customize `ZILT_LLM_BASE_URL`, also add that host to the plugin manifest's `permissions.http`.
+- `s3` defaults region to `us-east-1` when `ZILT_S3_REGION` is unset (or pass `region` per call); `signRequest` can take explicit `accessKey` / `secretKey`, while object operations read env credentials and return `MissingCredentials` when absent.
+- `webhook.postJson` automatically sets `Content-Type: application/json` and `User-Agent`, returning the host response `status` / `ok` / `body`; `headers` cannot override dangerous headers such as `Host` (returns `InvalidHeader`).
 
 ## 5. Security & credentials (`vault`, pure Zig native)
 
@@ -147,8 +345,9 @@ Official plugins are **never auto-loaded**. To wire one in:
 
 1. **Get the plugin directory**:
    - Run `zig build` in the framework repository; the full official tree installs to `zig-out/plugins/official/<name>/`;
-   - Or copy `plugins/official/<name>/` from the repository into your project's `plugins/<name>/` (for `vault` copy the build output directory so the platform `bin/vault[.exe]` is present);
-   - Or, if your registry lists the plugin, run `zilt plugin add <name> --yes` in your app root (installs to `plugins/<name>` and writes `plugins.lock.json`).
+   - **10 Node plugins**: copy `plugins/official/<name>/` from the repository into your project's `plugins/<name>/` (`bin/<name>.mjs` and manifest are already tracked);
+   - **20 pure Zig native plugins** (`vault`, `s3`, `webhook`, `compress`, `excel`, ...): use the build output directory `zig-out/plugins/official/<name>/` (which contains both `zilt-plugin.json` and the platform `bin/<name>[.exe]`), copy it into your project's `plugins/<name>/` or point `Config.plugins` at it directly;
+   - Or, if your registry lists the plugin (native plugins may also ship prebuilt `targets` zips), run `zilt plugin add <name> --yes` in your app root (installs to `plugins/<name>` and writes `plugins.lock.json`).
 2. **Mount it in `src/main.zig`**:
 
 ```zig
@@ -157,6 +356,7 @@ const config: zilt.Config = .{
     .plugins = &.{
         .{ .path = "plugins/cron" },
         .{ .path = "plugins/github" },
+        .{ .path = "plugins/excel" },
     },
     .plugin_permissions = .prompt, // recommended for third-party/network plugins
 };
@@ -171,17 +371,20 @@ const config: zilt.Config = .{
 zilt plugin check plugins/official/<name>
 zilt plugin test plugins/official/<name>
 node scripts/test-official-plugins.mjs     # mock-host end-to-end + source guard
+node scripts/test-plugin-routing.mjs       # invoke cross-platform native fallback routing
 node scripts/gen-official-index.mjs --check
+zig build check-plugin-api                 # PLUGIN_API.md and manifest index sync
 ```
 
 Official plugins never call `fetch` / `node:fs` / `node:http(s)` / `node:child_process` directly; `scripts/test-official-plugins.mjs` enforces the source guard and verifies the command surface and auth headers with a mock host.
 
 ## 7. Security & limitations
 
-- Every plugin declares only the **least permissions** needed (zero for pure computation; `appData/**` only for file plugins; target domains or `https://**` for network plugins);
+- Every plugin declares only the **least permissions** needed (zero for pure computation; `appData/**` only for file plugins; target domains or `https://**` for network plugins, enforced by `zilt/http`);
 - `permissions` is only a request: actual access is governed by host `Config.plugin_permissions` (`.allow` / `.prompt` / `.deny`) and user grants, with **deny taking precedence**;
-- Keys/tokens come only from environment variables (`GITHUB_TOKEN`, `ZILT_LLM_API_KEY`) and are never written to settings, logs or results;
+- Keys/tokens come only from environment variables (`GITHUB_TOKEN`, `ZILT_LLM_API_KEY`, `ZILT_S3_ACCESS_KEY` / `ZILT_S3_SECRET_KEY` / `ZILT_S3_REGION` / `ZILT_S3_SESSION_TOKEN`) and are never written to settings, logs or results;
 - Out-of-process plugins are desktop-only; use built-in mobile APIs or the native plugin table `window.zilt.nativePlugins` on mobile;
+- `s3` / `webhook` accept `https://` only; `compress` bounds input/output sizes; `excel` / `notes` / `image-info` reject path escapes via `zilt/fs`;
 - Reuse official plugins directly in your app or treat them as reference implementations; full protocol and manifest v2 fields are in [`docs/PLUGIN_API.md`](https://github.com/WindChenhy/zilt/blob/main/docs/PLUGIN_API.md).
 
 ## 8. Next steps

@@ -111,7 +111,7 @@ await window.zilt.plugins.permissions.revoke('demo', 'fs', 'appData/**');
 
 ## 5. 官方插件與開發資料
 
-- 框架倉庫內置 **10 個官方插件**與官方精選 registry 索引（多源索引支援校驗包哈希和來源）。
+- 框架倉庫內置 **30 個官方插件**（10 個 Node `.mjs` 插件 + 20 個純 Zig 原生二進位插件，後者不依賴 Node）與官方精選 registry 索引（多源索引支援校驗包哈希和來源，附五端平台支援矩陣）；完整清單與呼叫範例見 [官方外掛目錄](/zh-tw/guide/official-plugins)。
 - **插件 API 完整參考**：[`docs/PLUGIN_API.md`](https://github.com/WindChenhy/zilt/blob/main/docs/PLUGIN_API.md) —— 由 `zig build gen-plugin-api` 從源碼生成，CI 強制校驗與代碼零漂移（含 manifest v2 全部字段、反向 RPC 消息格式與權限矩陣說明）。
 - 最直觀的學習材料是倉庫 `plugins/` 下官方插件的源碼，以及 `plugins/demo` 裡的迴環冒煙用例（覆蓋 echo/fail/emit/宿主文件代理/宿主 HTTP 代理/菜單/設置）。
 

@@ -34,7 +34,7 @@ features:
     details: "Windows / macOS / Linux（標準 GTK4）に加え iOS / Android。77 項目の独立機能を登録し、マルチウィンドウや子 WebView に対応。"
   - icon: 🧩
     title: "プラグイン基盤 v2"
-    details: "プロセス外プラグインの監視管理、権限マトリクス、逆方向 RPC をサポート。10 個の公式プラグインを用意。"
+    details: "プロセス外プラグインの監視管理、権限マトリクス、逆方向 RPC をサポート。30 個の公式プラグイン（10 Node + 20 純 Zig ネイティブ）を用意。"
   - icon: 🤖
     title: "Agent 時代のための設計"
     details: "MCP stdio サーバーと Agent ライフサイクルツール、コマンド内省、`zilt shot` スクリーンショット機能を内蔵。"
