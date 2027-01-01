@@ -162,7 +162,10 @@ const g = await window.zilt.invoke('greet', { name: 'Zilt' });   // 或使用生
 
 ## 插件与示例
 
-- 官方插件精选集（`plugins/official/`，10 个无外部依赖的 Node MCP 插件，最小权限 + 宿主代理 + 源码守卫；索引 `plugins/official/INDEX.json`）：`github`、`llm`、`rss`、`backup`、`markdown`、`crypto`、`cron`、`archive`、`diff`、`upload`（v0.13.1 统一清单 / README / 确定性校验：`node scripts/gen-official-index.mjs --check`）
+- 官方插件精选集（`plugins/official/`，**30 个**官方插件 = 10 个无外部依赖的 Node MCP 插件 + 20 个纯 Zig 原生二进制插件；最小权限 + 宿主代理 + 源码守卫；索引 `plugins/official/INDEX.json`）
+  - Node `.mjs`（10）：`github`、`llm`、`rss`、`backup`、`markdown`、`crypto`、`cron`、`archive`、`diff`、`upload`
+  - 纯 Zig 原生（20，`zig build` 自动安装到 `zig-out/plugins/official/<name>/bin/`，不依赖 Node）：`vault`、`s3`、`webhook`、`compress`、`excel`、`notes`、`image-info`、`data-convert`、`json-schema`、`template`、`mime`、`datetime`、`semver`、`dotenv`、`text-utils`、`path-tools`、`calculator`、`color`、`uuid`、`validate`
+  - 统一清单 / README / 确定性校验：`node scripts/gen-official-index.mjs --check`；mock-host 全命令端到端：`node scripts/test-official-plugins.mjs`
 - 插件 SDK（v0.12.4）：TS/Node SDK `@zilt/plugin-sdk`（`packages/plugin-sdk-ts/`，反向 RPC 客户端 + manifest 工具 + `zilt-plugin.test.json` mock-host 运行器）与 Zig `plugin-kit`（`packages/plugin-kit/`）；脚手架 `zilt plugin new --ts|--zig`（默认模板保留）
 - 独立 Zig 包（v0.12.4 / v0.12.5，`packages/` 下 `http_shared` / `ws_std` / `sqlite_ffi` / `plugin_kit` / `mysql_driver` / `postgres_driver` 六个包）：外部工程可只依赖包而不依赖桌面壳，消费示例见 `examples/standalone-packages/`；门禁脚本 `node scripts/test-plugin-sdks.mjs`
 - 插件 registry 生态（v0.13.0）：`ZILT_PLUGIN_REGISTRIES` 多源优先级/去重/拉取回退（验签失败硬拒绝）、semver 范围约束 + `min_zilt` 硬门槛、ed25519 keyring 多公钥与多签信封公钥轮换、`plugin publish` 自动签名与 `sequence`、`plugin registry verify/sign` 与 `--prev` 防回滚校验、`plugins.lock.json` 记录来源索引摘要与约束；端到端门禁 `node scripts/plugin-registry-e2e.mjs`
@@ -213,7 +216,7 @@ Copyright (c) 2026 WindChenhy
 ## 状态
 
 当前最新发布为 **v1.0.1**（v1.0.0 于 2026-12-27 发布，v1.0.1 已发布 Universal macOS `.dmg`/`.pkg` 等三桌面平台 Release 附件，详见 [`docs/RELEASE_NOTES_1.0.1.md`](docs/RELEASE_NOTES_1.0.1.md)）：桌面三平台、
-iOS / Android 移动端、插件平台 v2、独立 Zig 包（6 个）、多源 registry 与 10 个官方插件精选集、
+iOS / Android 移动端、插件平台 v2、独立 Zig 包（6 个）、多源 registry 与 30 个官方插件精选集（10 Node + 20 纯 Zig 原生）、
 Agent 生命周期 MCP 与虚拟输入闭环、热重载状态保留与菜单/托盘模板图标均已交付。
 
 **1.0 治理与发布准备**：

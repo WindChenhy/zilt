@@ -1,0 +1,40 @@
+{
+  "calls": [
+    {
+      "name": "stats",
+      "arguments": {
+        "text": "hello world\n"
+      },
+      "expect": {
+        "text": "{\"bytes\":12,\"chars\":12,\"words\":2,\"lines\":1}"
+      }
+    },
+    {
+      "name": "slugify",
+      "arguments": {
+        "text": "Hello, Zilt World! 2026"
+      },
+      "expect": {
+        "text": "{\"slug\":\"hello-zilt-world-2026\"}"
+      }
+    },
+    {
+      "name": "case",
+      "arguments": {
+        "text": "hello world_foo",
+        "mode": "camel"
+      },
+      "expect": {
+        "text": "{\"mode\":\"camel\",\"text\":\"helloWorldFoo\"}"
+      }
+    },
+    {
+      "name": "case",
+      "arguments": {
+        "text": "x",
+        "mode": "bogus"
+      },
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

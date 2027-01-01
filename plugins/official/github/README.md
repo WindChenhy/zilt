@@ -4,6 +4,16 @@
 
 GitHub REST 官方参考插件（全部网络经 zilt/http）
 
+## 平台支持
+
+| 平台 | 支持等级 | 说明 |
+|---|---|---|
+| Windows | `full` | - |
+| macOS | `full` | - |
+| Linux | `full` | - |
+| iOS | `none` | 进程外插件仅支持桌面三端 |
+| Android | `none` | 进程外插件仅支持桌面三端 |
+
 ## 权限清单（最小权限）
 
 - `permissions.fs`：无

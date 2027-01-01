@@ -103,7 +103,7 @@ my-app/
 
 - **应用模板**：仓库 `templates/` 下的 12 套前端模板（`zilt new --list` 可列出：vanilla / htmx / vue / react / svelte / solid / preact / angular 及 TS 变体）与 `templates/mobile/` 移动壳工程。
 - **插件示例**：`plugins/demo`（Zig，覆盖 echo / fail / emit / 宿主 fs / 宿主 http / 菜单 / 设置）与 `plugins/pilot-store`（Node，自持状态）。
-- **官方插件**：`plugins/official/` 下 10 个无外部依赖的 Node MCP 插件（github / llm / rss / backup / markdown / crypto / cron / archive / diff / upload）。
+- **官方插件**：`plugins/official/` 下 30 个官方插件——10 个无外部依赖的 Node MCP 插件（github / llm / rss / backup / markdown / crypto / cron / archive / diff / upload）与 20 个纯 Zig 原生二进制插件（vault / s3 / webhook / compress / excel / notes / image-info / data-convert / json-schema / template / mime / datetime / semver / dotenv / text-utils / path-tools / calculator / color / uuid / validate）。
 - **独立包消费示例**：`examples/standalone-packages/`（不依赖桌面壳，单独使用 6 个独立 Zig 包）。
 - **完整手册**：[docs/ZILT.md](https://github.com/WindChenhy/zilt/blob/main/docs/ZILT.md)（架构、77 项能力矩阵、配置、决策记录、已知边界）、[docs/PLUGIN_API.md](https://github.com/WindChenhy/zilt/blob/main/docs/PLUGIN_API.md)（源码生成的插件 API 参考）、[docs/WML.md](https://github.com/WindChenhy/zilt/blob/main/docs/WML.md)（`data-zilt-*` 声明式绑定规格）。
 

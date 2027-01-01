@@ -36,3 +36,10 @@
 - 每条弃用必须有替代路径；禁止无替代弃用。
 - `check-governance` 同时检查：登记表非空字段、编号唯一、窗口 ≥2 minor、文档逐项出现。
 - 迁移示例与行为测试随功能 PR 更新；移除前需有替代路径回归测试。
+
+## 5. 兼容性追加记录（非弃用，不触发弃用窗口）
+
+- **v1.x 插件 manifest `platformSupport` 与命令级 `platforms`**：纯追加可选字段，登记于
+  `src/zilt/governance.zig` 的 `appended_optional_plugin_manifest_fields`（独立于 1.0 冻结 10 项列表）。
+  未声明这些字段的旧插件解析、装载与运行行为完全不变（默认按进程外 `platforms` 推导有效支持等级）。
+  无弃用项、无替代移除计划；迁移说明见 `docs/PLUGIN_API.md` 与 `docs/API_FREEZE.md` §6。

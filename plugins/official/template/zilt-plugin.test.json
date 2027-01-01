@@ -1,0 +1,41 @@
+{
+  "calls": [
+    {
+      "name": "render",
+      "arguments": {
+        "template": "Hi {{name}}!",
+        "data": {
+          "name": "Zilt"
+        }
+      },
+      "expect": {
+        "text": "{\"text\":\"Hi Zilt!\",\"missing\":[]}"
+      }
+    },
+    {
+      "name": "render",
+      "arguments": {
+        "template": "{{missing}}",
+        "data": {},
+        "strict": true
+      },
+      "expectError": "MissingVariable"
+    },
+    {
+      "name": "placeholders",
+      "arguments": {
+        "template": "{{b}} {{a}} {{b}}"
+      },
+      "expect": {
+        "text": "{\"placeholders\":[\"a\",\"b\"]}"
+      }
+    },
+    {
+      "name": "placeholders",
+      "arguments": {
+        "template": "{{unclosed"
+      },
+      "expectError": "InvalidTemplate"
+    }
+  ]
+}

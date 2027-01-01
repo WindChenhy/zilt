@@ -6129,6 +6129,7 @@ fn Backend(comptime config: Config) type {
                 // v0.8.0：沙箱（auto → sandbox-exec 若存在，否则 cooperative）
                 .sandbox_mode = config.plugin_sandbox,
                 .sandbox_available = plugin_sandbox.detect(),
+                .js_runtime_path = plugin_host.jsRuntimeEnvOverride(self.alloc),
                 .permission_policy = config.plugin_permissions,
             } };
             host.loadAll();

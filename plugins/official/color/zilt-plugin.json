@@ -1,0 +1,107 @@
+{
+  "name": "color",
+  "version": "1.0.0",
+  "description": "CSS 颜色解析 / 格式转换 / WCAG 对比度计算官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/color.exe",
+    "linux": "bin/color",
+    "macos": "bin/color"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "parse",
+        "input": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "value"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "format",
+        "input": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string",
+              "enum": [
+                "hex",
+                "rgb",
+                "hsl"
+              ]
+            }
+          },
+          "required": [
+            "value"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "contrast",
+        "input": {
+          "type": "object",
+          "properties": {
+            "foreground": {
+              "type": "string"
+            },
+            "background": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "foreground",
+            "background"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [],
+    "http": []
+  },
+  "platformSupport": {
+    "windows": {
+      "level": "full"
+    },
+    "macos": {
+      "level": "full"
+    },
+    "linux": {
+      "level": "full"
+    },
+    "ios": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    },
+    "android": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # 官方插件目录
 
-Zilt 官方插件精选集（`plugins/official/`）提供一批**零外部依赖、最小权限、全部经宿主代理访问资源**的可直接复用插件。当前索引收录 **11 个官方插件**：10 个 Node `.mjs` 插件 + 1 个纯 Zig 原生插件 `vault`（不依赖 Node 运行时）。
+Zilt 官方插件精选集（`plugins/official/`）提供一批**零外部依赖、最小权限、全部经宿主代理访问资源**的可直接复用插件。当前索引收录 **30 个官方插件**：10 个 Node `.mjs` 插件 + 20 个纯 Zig 原生二进制插件（后者不依赖 Node 运行时）。
 
 > 权威清单以仓库 [`plugins/official/INDEX.json`](https://github.com/WindChenhy/zilt/blob/main/plugins/official/INDEX.json) 与 [`plugins/official/README.md`](https://github.com/WindChenhy/zilt/blob/main/plugins/official/README.md) 为准（由 `node scripts/gen-official-index.mjs` 确定性生成，随版本扩充）；每个插件目录附带 `zilt-plugin.json`、`zilt-plugin.test.json` 与独立 README。
 
@@ -19,13 +19,32 @@ Zilt 官方插件精选集（`plugins/official/`）提供一批**零外部依赖
 | `llm` | 外部服务 | `chat` | - | `https://api.openai.com/**` | OpenAI 兼容 Chat Completions（密钥只读 `ZILT_LLM_API_KEY`） |
 | `rss` | 外部服务 | `fetchFeed` | - | `https://**` | RSS 2.0 / Atom 拉取与零依赖解析 |
 | `vault` | 安全与凭据 | `create` / `open` / `set` / `get` / `delete` / `keys` / `lock` / `status` | `appData/**` | - | 口令加密 KV 保险库（Argon2id + XChaCha20-Poly1305，纯 Zig 原生二进制） |
+| `s3` | 外部服务 | `signRequest` / `listObjects` / `putObject` / `getObject` / `status` | - | `https://**` | AWS SigV4 与 S3 对象存取（凭据读 `ZILT_S3_*` 环境变量） |
+| `webhook` | 外部服务 | `postJson` / `status` | - | `https://**` | HTTPS JSON POST（经 `zilt/http`） |
+| `compress` | 文件与归档 | `gzip` / `gunzip` / `gzipFile` / `gunzipFile` / `status` | `appData/**` | - | gzip 内存与文件压缩/解压（有界防炸弹） |
+| `excel` | 文件与归档 | `writeXlsx` / `writeXlsxFile` / `readXlsx` / `readXlsxFile` / `status` | `appData/**` | - | 最小 XLSX 读写（无外部依赖） |
+| `notes` | 文件与归档 | `write` / `read` / `list` / `search` / `status` | `appData/**` | - | appData Markdown 笔记存取与全文搜索 |
+| `image-info` | 文件与归档 | `probe` / `status` | `appData/**` | - | PNG/JPEG/GIF/WebP/BMP 尺寸探测 |
+| `data-convert` | 文本与数据 | `jsonToCsv` / `csvToJson` | - | - | JSON 对象数组 ↔ CSV/TSV |
+| `json-schema` | 文本与数据 | `validate` | - | - | JSON Schema 常用子集校验 |
+| `template` | 文本与数据 | `render` / `placeholders` | - | - | `{{a.b}}` 占位符模板渲染与 HTML 转义 |
+| `mime` | 文本与数据 | `detect` / `parseContentType` | - | - | 魔数/扩展名 MIME 识别与 Content-Type 解析 |
+| `datetime` | 文本与数据 | `parse` / `format` / `add` / `diff` | - | - | UTC RFC3339 / Unix 时间解析与算术 |
+| `semver` | 文本与数据 | `parse` / `compare` / `satisfies` / `bump` | - | - | SemVer 2.0 解析、比较、范围与升级 |
+| `dotenv` | 文本与数据 | `parse` / `serialize` | - | - | `.env` 解析与确定性序列化 |
+| `text-utils` | 文本与数据 | `stats` / `case` / `slugify` / `truncate` | - | - | 文本统计、命名转换、slug 与 UTF-8 安全截断 |
+| `path-tools` | 文本与数据 | `normalize` / `split` / `sanitizeFilename` / `isSafeRelative` | - | - | 跨平台路径规范化/拆分/清洗/安全校验 |
+| `calculator` | 文本与数据 | `eval` | - | - | 算术表达式求值（括号/幂/常用函数） |
+| `color` | 文本与数据 | `parse` / `format` / `contrast` | - | - | CSS 颜色解析/转换与 WCAG 对比度 |
+| `uuid` | 文本与数据 | `generate` / `validate` | - | - | UUID v4/v7 生成与校验 |
+| `validate` | 文本与数据 | `email` / `url` / `ipv4` / `hostname` / `luhn` / `json` | - | - | 常用格式校验 |
 
-**平台支持**：11 个插件在 Windows / macOS / Linux 桌面三端均为 `full`；iOS / Android 为 `none`（进程外插件仅支持桌面三端，`vault` 移动端需要静态链接形态，当前提供桌面进程外插件）。
+**平台支持**：30 个插件在 Windows / macOS / Linux 桌面三端均为 `full`；iOS / Android 为 `none`（进程外插件仅支持桌面三端，20 个纯 Zig 原生插件移动端需要静态链接形态，当前提供桌面进程外插件）。
 
 **运行时前提**：
 
 - 10 个 `.mjs` 插件需要可用的 Node 运行时（Node ≥ 18.18）；宿主解析顺序：`ZILT_PLUGIN_NODE` → 宿主可执行文件旁 `runtimes/node/node`（或同级 `node`）→ 系统 PATH 的 `node`；
-- `vault` 为纯 Zig 原生二进制，在框架仓库执行 `zig build` 后产物位于 `zig-out/plugins/official/vault/bin/`，不依赖 Node。
+- 20 个纯 Zig 原生插件（`vault`、`s3`、`excel`、`compress` 等）在框架仓库执行 `zig build` 后产物位于 `zig-out/plugins/official/<name>/bin/`，不依赖 Node。
 
 ## 2. 文本与数据（零权限）
 

@@ -238,6 +238,7 @@ pub fn run(comptime config: Config) !void {
                 // v0.8.0/0.11.3：沙箱（auto/strict → AppContainer + Job Object 资源限制）
                 .sandbox_mode = config.plugin_sandbox,
                 .sandbox_available = plugin_sandbox.detect(),
+                .js_runtime_path = plugin_host.jsRuntimeEnvOverride(alloc),
                 .apply_job_fn = B.pluginApplyJob,
                 .apply_job_user = backend,
                 // v0.11.3：AppContainer 强制隔离（文件/网络由内核拒绝；strict 可用）

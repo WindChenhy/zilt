@@ -64,12 +64,20 @@
 
 - **manifest v2 顶层字段（10）**：`name`, `version`, `description`, `platforms`, `entry`, `provides`, `subscribes`,
 `permissions`, `sandbox`, `contributes`,
+- **v1.x 纯追加可选字段（不改动上述 10 项冻结语义）**：顶层可选 `platformSupport`（五端支持矩阵
+  `windows`/`macos`/`linux`/`ios`/`android` → `{level: "full"|"partial"|"none", notes?}`；`partial` 必须带非空 `notes`，
+  进程外已声明平台不可标 `none`）；`provides.commands` 对象元素可选 `platforms` 数组（命令级平台子集，非空不重复，
+  且元素平台的插件级有效等级不得为 `none`）。均为可选字段，旧 manifest 未声明时默认推导为“进程外声明平台 `full`、其余 `none`”，
+  运行时行为与 `entry` 启动平台语义不变。
 - **反向 RPC（3）**：`zilt/fs`, `zilt/http`, `zilt/settings`,
 - **菜单路由**：宿主菜单项内部 id `plugin:<name>:<id>`；点击只解析到 `provides.commands`。
 - **registry v2 + lock**：registry v2 校验语义（`checksum` / `min_zilt` / `sandbox` / publish
   离线且版本严格递增）与 `plugins.lock.json` 树哈希校验语义冻结。
   - 兼容性补充（v0.13.0，仅追加不改冻结语义）：`pick` 精确匹配与 v2 字段校验规则不变；范围匹配仅在精确未命中时追加支持；
     lock 新增字段全部可选且非空才输出、树哈希规范不变；`ZILT_PLUGIN_REGISTRY` 与单公钥 `.sig` 格式原样保留。
+  - 兼容性补充（v1.x 纯追加）：`plugins.lock.json` 追加可选 `target`、`archive_sha256`（仅预编译 targets 安装时非空写入）；
+    `registry v2` 版本条目追加可选 `targets` 数组（`target`/`url`/`sha256`/可选 `tree_sha256`）——版本级 `checksum` 树哈希定义与 v2 必填校验规则不变，
+    预编译包完整性由 `target.sha256` 保证、落盘完整性仍由 `lock.tree_sha256`（`treeHashPath`）保证；`verifyTransition` 在既有规则上追加对已有 `targets` 条目的防删除/防篡改校验（允许追加新平台 target）。
 - **生成参考**：`docs/PLUGIN_API.md` 是生成物，`zig build check-plugin-api` 门禁保证与源码一致。
 
 ## 7. 错误与事件契约

@@ -1,0 +1,41 @@
+{
+  "calls": [
+    {
+      "name": "satisfies",
+      "arguments": {
+        "version": "1.2.3",
+        "range": "^1.0.0"
+      },
+      "expect": {
+        "text": "{\"satisfies\":true}"
+      }
+    },
+    {
+      "name": "compare",
+      "arguments": {
+        "a": "1.0.0-alpha",
+        "b": "1.0.0"
+      },
+      "expect": {
+        "text": "{\"result\":-1}"
+      }
+    },
+    {
+      "name": "bump",
+      "arguments": {
+        "version": "1.2.3",
+        "part": "minor"
+      },
+      "expect": {
+        "text": "{\"version\":\"1.3.0\"}"
+      }
+    },
+    {
+      "name": "parse",
+      "arguments": {
+        "version": "01.2.3"
+      },
+      "expectError": "InvalidVersion"
+    }
+  ]
+}

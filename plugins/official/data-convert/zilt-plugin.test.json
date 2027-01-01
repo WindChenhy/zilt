@@ -1,0 +1,36 @@
+{
+  "calls": [
+    {
+      "name": "csvToJson",
+      "arguments": {
+        "csv": "a,b\n1,2\n"
+      },
+      "expect": {
+        "text": "{\"rows\":[{\"a\":\"1\",\"b\":\"2\"}],\"count\":1,\"columns\":[\"a\",\"b\"]}"
+      }
+    },
+    {
+      "name": "jsonToCsv",
+      "arguments": {
+        "json": "[{\"a\":1,\"b\":\"x,y\"}]"
+      },
+      "expect": {
+        "text": "{\"csv\":\"a,b\\n1,\\\"x,y\\\"\\n\",\"rows\":1,\"columns\":[\"a\",\"b\"]}"
+      }
+    },
+    {
+      "name": "csvToJson",
+      "arguments": {
+        "csv": "a,a\n1,2\n"
+      },
+      "expectError": "InvalidCsv"
+    },
+    {
+      "name": "jsonToCsv",
+      "arguments": {
+        "json": "{}"
+      },
+      "expectError": "InvalidJson"
+    }
+  ]
+}

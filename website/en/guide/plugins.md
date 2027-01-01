@@ -111,7 +111,7 @@ await window.zilt.plugins.permissions.revoke('demo', 'fs', 'appData/**');
 
 ## 5. Official Plugins & Authoring References
 
-- The framework repository ships **10 official plugins** plus a curated official registry index (multi-source registry with package hash/origin verification).
+- The framework repository ships **30 official plugins** (10 Node `.mjs` plugins + 20 pure Zig native binary plugins including `vault`, `s3`, `excel`, `compress`) plus a curated official registry index (multi-source registry with package hash/origin verification).
 - **Full Plugin API Reference**: [`docs/PLUGIN_API.md`](https://github.com/WindChenhy/zilt/blob/main/docs/PLUGIN_API.md) — generated from source by `zig build gen-plugin-api` and enforced in CI (manifest v2 fields, reverse RPC protocol, permission matrix).
 - Best hands-on examples: source of official plugins under `plugins/`, and `plugins/demo` which exercises echo/fail/emit, host filesystem proxy, host HTTP proxy, menu items, and settings.
 

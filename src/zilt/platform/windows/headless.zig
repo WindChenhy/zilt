@@ -211,6 +211,7 @@ pub fn run(comptime config: zilt.Config, alloc: std.mem.Allocator) !void {
             // v0.8.0：沙箱（与 GUI 同策略；headless 也报告 sandboxMode）
             .sandbox_mode = config.plugin_sandbox,
             .sandbox_available = @import("../../plugin_sandbox.zig").detect(),
+            .js_runtime_path = @import("../../plugin_host.zig").jsRuntimeEnvOverride(alloc),
             .apply_job_fn = headlessApplyJob,
             .apply_job_user = null,
             // v0.11.3：detect() 在 Windows 返回 appcontainer，headless 必须注入同款启动钩子，

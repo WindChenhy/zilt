@@ -1,0 +1,63 @@
+{
+  "name": "json-schema",
+  "version": "1.0.0",
+  "description": "JSON Schema 常用子集校验官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/json-schema.exe",
+    "linux": "bin/json-schema",
+    "macos": "bin/json-schema"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "validate",
+        "input": {
+          "type": "object",
+          "properties": {
+            "value": {},
+            "schema": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "value",
+            "schema"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [],
+    "http": []
+  },
+  "platformSupport": {
+    "windows": {
+      "level": "full"
+    },
+    "macos": {
+      "level": "full"
+    },
+    "linux": {
+      "level": "full"
+    },
+    "ios": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    },
+    "android": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    }
+  }
+}

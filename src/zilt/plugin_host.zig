@@ -327,6 +327,8 @@ pub const Options = struct {
     /// v0.8.0：沙箱模式 + 本机可用隔离手段（后端 init 时 detect）
     sandbox_mode: plugin_sandbox.Mode = .auto,
     sandbox_available: plugin_sandbox.Kind = .cooperative,
+    /// 显式 JS 插件运行时路径（来自环境变量 ZILT_PLUGIN_NODE 或后端注入）；null/空串 = 走默认解析顺序。
+    js_runtime_path: ?[]const u8 = null,
     /// v0.8.0：Job Object 模式在 spawn 后把子进程加入 Job（Windows 注入；失败即杀）
     apply_job_fn: ?*const fn (user: ?*anyopaque, child_id: std.process.Child.Id) bool = null,
     apply_job_user: ?*anyopaque = null,
@@ -355,6 +357,95 @@ pub const Options = struct {
 const plugin_sandbox = @import("plugin_sandbox.zig");
 const plugin_acl = @import("plugin_acl.zig");
 
+/// 纯函数：JS 运行时路径优先级 = 显式配置 → 捆绑运行时 → 系统 PATH 的 "node"。
+pub fn selectJsRuntime(explicit: ?[]const u8, bundled: ?[]const u8) []const u8 {
+    if (explicit) |s| {
+        if (s.len > 0) return s;
+    }
+    if (bundled) |s| {
+        if (s.len > 0) return s;
+    }
+    return "node";
+}
+
+/// 纯函数：构造 JS 脚本入口 argv（AppContainer 需跳过 realpath 逐级 lstat）。
+pub fn jsScriptArgv(alloc: std.mem.Allocator, runtime_bin: []const u8, entry_path: []const u8, is_appcontainer: bool) ![]const []const u8 {
+    if (is_appcontainer) {
+        const out = try alloc.alloc([]const u8, 4);
+        out[0] = runtime_bin;
+        out[1] = "--preserve-symlinks";
+        out[2] = "--preserve-symlinks-main";
+        out[3] = entry_path;
+        return out;
+    }
+    const out = try alloc.alloc([]const u8, 2);
+    out[0] = runtime_bin;
+    out[1] = entry_path;
+    return out;
+}
+
+pub const InterpreterBind = struct {
+    /// 非 null 表示需要替换 argv[0]（裸命令名经 PATH 解析成绝对路径）；null = 保留调用方 argv[0]。
+    path: ?[]const u8 = null,
+    extra: [2][]const u8 = .{ "", "" },
+    extra_len: usize = 0,
+};
+
+/// 纯函数：为 bwrap 计算解释器所在目录与上一级（bin + lib 布局）的只读绑定目录。
+/// replace_argv0=false 用于调用方显式指定的绝对路径解释器（只加绑定，不改 argv[0]）。
+pub fn interpreterBindPlan(exe_path: []const u8, replace_argv0: bool) InterpreterBind {
+    var plan = InterpreterBind{ .path = if (replace_argv0) exe_path else null };
+    if (std.fs.path.dirname(exe_path)) |dir| {
+        plan.extra[plan.extra_len] = dir;
+        plan.extra_len += 1;
+        if (std.fs.path.dirname(dir)) |parent| {
+            if (pathDepth(parent) >= 2) {
+                plan.extra[plan.extra_len] = parent;
+                plan.extra_len += 1;
+            }
+        }
+    }
+    return plan;
+}
+
+/// 读取进程环境变量 ZILT_PLUGIN_NODE（空值视为未设置；返回 alloc 持有的字符串）。
+pub fn jsRuntimeEnvOverride(alloc: std.mem.Allocator) ?[]const u8 {
+    const v = getEnvAlloc(alloc, "ZILT_PLUGIN_NODE") orelse return null;
+    if (v.len == 0) {
+        alloc.free(v);
+        return null;
+    }
+    return v;
+}
+
+/// 查找宿主可执行文件旁的约定捆绑 Node 运行时（runtimes/node/node[.exe] 或 node[.exe]）。
+/// 返回 alloc 持有的路径；不存在返回 null。
+pub fn findBundledJsRuntime(alloc: std.mem.Allocator) ?[]const u8 {
+    const exe_path = std.process.executablePathAlloc(hostIo(), alloc) catch return null;
+    defer alloc.free(exe_path);
+    const dir = std.fs.path.dirname(exe_path) orelse return null;
+    const suffix: []const u8 = if (@import("builtin").os.tag == .windows) ".exe" else "";
+    const rels = [_][]const u8{ "runtimes/node/node", "node" };
+    for (rels) |rel| {
+        const cand = std.fmt.allocPrint(alloc, "{s}/{s}{s}", .{ dir, rel, suffix }) catch return null;
+        if (Io.Dir.cwd().access(hostIo(), cand, .{})) |_| {
+            return cand;
+        } else |_| {
+            alloc.free(cand);
+        }
+    }
+    return null;
+}
+
+/// 解析最终使用的 JS 运行时程序路径（explicit 非空直接用；否则查捆绑目录；再回退 PATH）。
+pub fn resolveJsRuntimeBin(alloc: std.mem.Allocator, explicit: ?[]const u8) []const u8 {
+    if (explicit) |s| {
+        if (s.len > 0) return s;
+    }
+    const bundled = findBundledJsRuntime(alloc);
+    return selectJsRuntime(explicit, bundled);
+}
+
 /// Host 层只对需要启动器包装的沙箱调用 wrapArgv；其它手段保持原 argv。
 fn sandboxSpawnArgv(
     alloc: std.mem.Allocator,
@@ -370,26 +461,24 @@ fn sandboxSpawnArgv(
     var extra: [2][]const u8 = .{ "", "" };
     var extra_len: usize = 0;
     var exec_argv: []const []const u8 = argv;
-    if (kind == .bwrap and argv.len > 0 and std.mem.indexOfScalar(u8, argv[0], '/') == null) {
-        if (resolveOnPath(alloc, argv[0])) |exe| {
+    if (kind == .bwrap and argv.len > 0) {
+        if (std.mem.indexOfScalar(u8, argv[0], '/') != null) {
+            // 已是绝对路径（含 ZILT_PLUGIN_NODE / 捆绑运行时）：不替换调用方路径，但把所在目录绑入沙箱。
+            const plan = interpreterBindPlan(argv[0], false);
+            extra = plan.extra;
+            extra_len = plan.extra_len;
+        } else if (resolveOnPath(alloc, argv[0])) |exe| {
             log.print("[sandbox] bwrap: 解释器 {s} → {s}", .{ argv[0], exe });
             // 同时把 argv[0] 换成绝对路径：沙箱内 PATH 查找依赖环境，绝对路径更稳。
-            if (alloc.alloc([]const u8, argv.len)) |copy| {
-                @memcpy(copy, argv);
-                copy[0] = exe;
-                exec_argv = copy;
-            } else |_| {}
-            if (std.fs.path.dirname(exe)) |dir| {
-                extra[extra_len] = dir;
-                extra_len += 1;
-                // 上一级（node 的 bin/lib 布局根）；顶层目录（/home、/opt）不绑，
-                // 否则会把整个家目录以只读方式重新暴露出来，违背私有 $HOME 的初衷。
-                if (std.fs.path.dirname(dir)) |parent| {
-                    if (pathDepth(parent) >= 2) {
-                        extra[extra_len] = parent;
-                        extra_len += 1;
-                    }
-                }
+            const plan = interpreterBindPlan(exe, true);
+            extra = plan.extra;
+            extra_len = plan.extra_len;
+            if (plan.path) |resolved| {
+                if (alloc.alloc([]const u8, argv.len)) |copy| {
+                    @memcpy(copy, argv);
+                    copy[0] = resolved;
+                    exec_argv = copy;
+                } else |_| {}
             }
         } else {
             log.print("[sandbox] bwrap: PATH 里找不到解释器 '{s}'（沙箱内会 execvp 失败）", .{argv[0]});
@@ -1201,22 +1290,28 @@ pub const Host = struct {
         const entry_path = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ plugin_root_abs, entry_rel }) catch return error.OutOfMemory;
         defer self.alloc.free(entry_path);
 
+        if (Io.Dir.cwd().access(hostIo(), entry_path, .{})) |_| {} else |_| {
+            inst.state = .stopped;
+            const detail = std.fmt.allocPrint(self.alloc, "entry not found: {s}", .{entry_path}) catch "entry not found";
+            inst.setError(detail);
+            inst.logLine(detail);
+            return error.PluginEntryMissing;
+        }
+
         var spawn_argv: []const []const u8 = &.{entry_path};
+        var js_runtime_bin: []const u8 = "";
         var cmd_wrap_buf: [512]u8 = undefined;
+        const is_js = std.mem.endsWith(u8, entry_rel, ".mjs") or std.mem.endsWith(u8, entry_rel, ".js");
         if (@import("builtin").os.tag == .windows and
             (std.mem.endsWith(u8, entry_rel, ".cmd") or std.mem.endsWith(u8, entry_rel, ".bat")))
         {
             const wrapped = std.fmt.bufPrint(&cmd_wrap_buf, "{s}", .{entry_path}) catch return error.OutOfMemory;
             spawn_argv = &.{ "cmd", "/c", wrapped };
-        } else if (std.mem.endsWith(u8, entry_rel, ".mjs") or std.mem.endsWith(u8, entry_rel, ".js")) {
-            // AppContainer：Node 默认 realpathSync 会逐级 lstat 到卷根（D:\），
-            // AppContainer SID 无根目录读属性 → EPERM；保留符号链接跳过 realpath。
-            // 文件隔离由内核 ACL 兜底，不依赖路径规范化。
-            if (kind == .appcontainer) {
-                spawn_argv = &.{ "node", "--preserve-symlinks", "--preserve-symlinks-main", entry_path };
-            } else {
-                spawn_argv = &.{ "node", entry_path };
-            }
+        } else if (is_js) {
+            // 解释器解析顺序：ZILT_PLUGIN_NODE（经 opts.js_runtime_path）→ 宿主旁捆绑运行时 → PATH 的 node。
+            // AppContainer 下加 --preserve-symlinks 跳过 realpath（AppContainer SID 无卷根读属性 → EPERM）。
+            js_runtime_bin = resolveJsRuntimeBin(spawn_alloc, self.opts.js_runtime_path);
+            spawn_argv = try jsScriptArgv(spawn_alloc, js_runtime_bin, entry_path, kind == .appcontainer);
         }
         spawn_argv = try sandboxSpawnArgv(spawn_alloc, kind, plugin_root_abs, spawn_argv, hostIo());
 
@@ -1231,7 +1326,11 @@ pub const Host = struct {
             break :blk spawn_fn(self.opts.spawn_appcontainer_user, self.alloc, spawn_argv, plugin_root_abs, inst.manifest.name) catch |e| {
                 inst.setError("spawn failed");
                 inst.state = .stopped;
-                inst.logLine("spawn failed");
+                if (is_js) {
+                    inst.logLine(std.fmt.allocPrint(self.alloc, "spawn failed: entry={s} runtime={s} err={s}（请确认 Node 已安装、设置 ZILT_PLUGIN_NODE 或在宿主旁放置 runtimes/node/）", .{ entry_path, js_runtime_bin, @errorName(e) }) catch "spawn failed");
+                } else {
+                    inst.logLine("spawn failed");
+                }
                 return e;
             };
         } else std.process.spawn(hostIo(), .{
@@ -1243,7 +1342,11 @@ pub const Host = struct {
         }) catch |e| {
             inst.setError("spawn failed");
             inst.state = .stopped;
-            inst.logLine("spawn failed");
+            if (is_js) {
+                inst.logLine(std.fmt.allocPrint(self.alloc, "spawn failed: entry={s} runtime={s} err={s}（请确认 Node 已安装、设置 ZILT_PLUGIN_NODE 或在宿主旁放置 runtimes/node/）", .{ entry_path, js_runtime_bin, @errorName(e) }) catch "spawn failed");
+            } else {
+                inst.logLine("spawn failed");
+            }
             return e;
         };
 
@@ -3790,4 +3893,86 @@ test "v1.0.1-g: 反向 RPC 拒绝审计消息提取（ScopeDenied/Blocked/Method
     try testing.expect(proxyErrorMessage(ok) == null);
     // 畸形错误行返回 null（不误判）
     try testing.expect(proxyErrorMessage("{\"error\":\"oops\"}") == null);
+}
+
+test "JS runtime 选择优先级与脚本 argv 构造" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try testing.expectEqualStrings("/custom/node", selectJsRuntime("/custom/node", "/bundled/node"));
+    try testing.expectEqualStrings("/bundled/node", selectJsRuntime(null, "/bundled/node"));
+    try testing.expectEqualStrings("/bundled/node", selectJsRuntime("", "/bundled/node"));
+    try testing.expectEqualStrings("node", selectJsRuntime(null, null));
+    try testing.expectEqualStrings("node", selectJsRuntime("", ""));
+
+    const argv1 = try jsScriptArgv(a, "/custom/node", "/p/index.mjs", false);
+    try testing.expectEqual(@as(usize, 2), argv1.len);
+    try testing.expectEqualStrings("/custom/node", argv1[0]);
+    try testing.expectEqualStrings("/p/index.mjs", argv1[1]);
+
+    const argv2 = try jsScriptArgv(a, "C://rt//node.exe", "D://p//index.mjs", true);
+    try testing.expectEqual(@as(usize, 4), argv2.len);
+    try testing.expectEqualStrings("C://rt//node.exe", argv2[0]);
+    try testing.expectEqualStrings("--preserve-symlinks", argv2[1]);
+    try testing.expectEqualStrings("--preserve-symlinks-main", argv2[2]);
+    try testing.expectEqualStrings("D://p//index.mjs", argv2[3]);
+}
+
+test "bwrap 解释器绑定计划：显式绝对路径保留 argv[0] 且只加绑定目录" {
+    const custom = interpreterBindPlan("/opt/node-runtimes/bin/node", false);
+    try testing.expect(custom.path == null);
+    try testing.expectEqual(@as(usize, 2), custom.extra_len);
+    try testing.expectEqualStrings("/opt/node-runtimes/bin", custom.extra[0]);
+    try testing.expectEqualStrings("/opt/node-runtimes", custom.extra[1]);
+
+    const sys = interpreterBindPlan("/usr/bin/node", true);
+    try testing.expectEqualStrings("/usr/bin/node", sys.path.?);
+    try testing.expectEqual(@as(usize, 1), sys.extra_len);
+    try testing.expectEqualStrings("/usr/bin", sys.extra[0]);
+
+    const bare = interpreterBindPlan("node", false);
+    try testing.expectEqual(@as(usize, 0), bare.extra_len);
+}
+
+test "js_runtime_path 端到端：宿主严格按指定解释器路径 spawn 子进程（不回退系统 node）" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [256]u8 = undefined;
+    const root = try settingsTestRoot(&tmp, &root_buf);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "zilt-plugin.json", .data =
+        \\{"name":"execpath","version":"1.0.0","platforms":["windows","linux","macos"],
+        \\ "entry":{"windows":"plugin.mjs","linux":"plugin.mjs","macos":"plugin.mjs"},
+        \\ "provides":{"commands":["execpath"]}}
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "plugin.mjs", .data = "// dummy entry\n" });
+
+    const appdata_root = try std.fmt.allocPrint(a, "{s}/appdata", .{root});
+    var host = Host{ .alloc = a, .opts = .{
+        .sources = &.{.{ .path = root }},
+        .sandbox_mode = .off, // cooperative：绕开平台 AppContainer 限制，专注验证解释器路径传递
+        .sandbox_available = .cooperative,
+        .app_data_root = appdata_root,
+        .call_timeout_secs = 2,
+    } };
+    defer host.deinit();
+    host.loadAll();
+
+    // 1. 指定不存在的解释器路径：必须 spawn 失败返回 FileNotFound（证明没有回退使用 PATH 的 node）
+    const missing_runtime: []const u8 = if (@import("builtin").os.tag == .windows)
+        "Z:/zilt-missing-runtime-dir/node-custom-missing.exe"
+    else
+        "/zilt-missing-runtime-dir/node-custom-missing";
+    host.opts.js_runtime_path = missing_runtime;
+    try testing.expectError(error.FileNotFound, host.invoke(a, "execpath.execpath", "{}"));
+
+    // 2. 指定一个确定存在、可独立启动的可执行文件（测试进程自身）作为解释器：
+    //    必须真实 spawn 成功并进入握手等待（2 秒后因对方非 MCP 服务而报 HandshakeFailed，而非 FileNotFound）。
+    const self_exe = try std.process.executablePathAlloc(hostIo(), a);
+    host.opts.js_runtime_path = self_exe;
+    try testing.expectError(error.HandshakeFailed, host.invoke(a, "execpath.execpath", "{}"));
 }

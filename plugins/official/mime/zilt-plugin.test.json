@@ -1,0 +1,39 @@
+{
+  "calls": [
+    {
+      "name": "detect",
+      "arguments": {
+        "name": "report.pdf"
+      },
+      "expect": {
+        "text": "{\"mime\":\"application/pdf\",\"ext\":\"pdf\",\"source\":\"extension\"}"
+      }
+    },
+    {
+      "name": "parseContentType",
+      "arguments": {
+        "header": "Text/HTML; Charset=UTF-8; Boundary=\"abc\""
+      },
+      "expect": {
+        "text": "{\"mime\":\"text/html\",\"params\":[{\"name\":\"charset\",\"value\":\"UTF-8\"},{\"name\":\"boundary\",\"value\":\"abc\"}]}"
+      }
+    },
+    {
+      "name": "detect",
+      "arguments": {
+        "name": "x.bin",
+        "dataB64": "iVBORw0KGgo="
+      },
+      "expect": {
+        "text": "{\"mime\":\"image/png\",\"ext\":\"png\",\"source\":\"magic\"}"
+      }
+    },
+    {
+      "name": "parseContentType",
+      "arguments": {
+        "header": "bad"
+      },
+      "expectError": "InvalidContentType"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "calls": [
+    {
+      "name": "validate",
+      "arguments": {
+        "uuid": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "expect": {
+        "text": "{\"valid\":true,\"version\":4,\"variant\":\"RFC4122\",\"canonical\":\"550e8400-e29b-41d4-a716-446655440000\"}"
+      }
+    },
+    {
+      "name": "validate",
+      "arguments": {
+        "uuid": "not-a-uuid"
+      },
+      "expect": {
+        "text": "{\"valid\":false,\"version\":null,\"variant\":null,\"canonical\":null}"
+      }
+    },
+    {
+      "name": "generate",
+      "arguments": {
+        "version": 3
+      },
+      "expectError": "InvalidArgs"
+    },
+    {
+      "name": "generate",
+      "arguments": {
+        "count": 0
+      },
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

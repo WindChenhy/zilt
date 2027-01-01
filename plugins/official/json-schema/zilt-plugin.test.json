@@ -1,0 +1,46 @@
+{
+  "calls": [
+    {
+      "name": "validate",
+      "arguments": {
+        "value": {
+          "a": 1
+        },
+        "schema": {
+          "type": "object",
+          "required": [
+            "a"
+          ],
+          "properties": {
+            "a": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "expect": {
+        "text": "{\"valid\":true,\"errors\":[]}"
+      }
+    },
+    {
+      "name": "validate",
+      "arguments": {
+        "value": 1,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "expect": {
+        "text": "{\"valid\":false,\"errors\":[{\"path\":\"$\",\"message\":\"type: expected string\"}]}"
+      }
+    },
+    {
+      "name": "validate",
+      "arguments": {
+        "value": 1,
+        "schema": "not-object"
+      },
+      "expectError": "InvalidSchema"
+    }
+  ]
+}

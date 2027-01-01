@@ -30,6 +30,8 @@ pub const Error = error{
     MenuCommandNotProvided,
     InvalidAccel,
     InvalidSettingsSchema,
+    InvalidPlatformSupport,
+    PlatformSupportNotesRequired,
     OutOfMemory,
 };
 
@@ -45,6 +47,66 @@ pub const Platforms = enum {
         }
         return null;
     }
+};
+
+/// 支持矩阵专用五端平台（仅用于展示与静态查询；不驱动子进程 spawn，不扩充 `Platforms`）。
+pub const SupportPlatform = enum {
+    windows,
+    macos,
+    linux,
+    ios,
+    android,
+
+    pub const all = [_]SupportPlatform{ .windows, .macos, .linux, .ios, .android };
+
+    pub fn fromString(s: []const u8) ?SupportPlatform {
+        inline for (@typeInfo(SupportPlatform).@"enum".field_names) |f| {
+            if (std.mem.eql(u8, f, s)) return @enumFromInt(@intFromEnum(@field(SupportPlatform, f)));
+        }
+        return null;
+    }
+
+    pub fn label(self: SupportPlatform) []const u8 {
+        return @tagName(self);
+    }
+
+    /// 对应的进程外平台（移动端无进程外入口 → null）。
+    pub fn oop(self: SupportPlatform) ?Platforms {
+        return switch (self) {
+            .windows => .windows,
+            .linux => .linux,
+            .macos => .macos,
+            .ios, .android => null,
+        };
+    }
+};
+
+/// 支持程度等级（对标 Tauri `level`）：full 完整 / partial 部分受限（必填 notes）/ none 不支持。
+pub const SupportLevel = enum {
+    full,
+    partial,
+    none,
+
+    pub fn fromString(s: []const u8) ?SupportLevel {
+        if (std.mem.eql(u8, s, "full")) return .full;
+        if (std.mem.eql(u8, s, "partial")) return .partial;
+        if (std.mem.eql(u8, s, "none")) return .none;
+        return null;
+    }
+
+    pub fn label(self: SupportLevel) []const u8 {
+        return @tagName(self);
+    }
+};
+
+pub const SupportEntry = struct {
+    level: SupportLevel,
+    notes: ?[]const u8 = null,
+};
+
+pub const ExplicitSupport = struct {
+    platform: SupportPlatform,
+    entry: SupportEntry,
 };
 
 pub const Entry = struct {
@@ -67,6 +129,8 @@ pub const CommandSpec = struct {
     name: []const u8,
     input: ?[]const u8 = null,
     output: ?[]const u8 = null,
+    /// 命令级平台子集（null = 继承插件级平台支持矩阵）。
+    platforms: ?[]const SupportPlatform = null,
 };
 
 /// v0.7.8：事件 payload schema。
@@ -122,10 +186,46 @@ pub const Manifest = struct {
     sandbox: @import("plugin_sandbox.zig").Requirement = .optional,
     /// v0.8.2：菜单与设置面声明（缺省为空）。
     contributes: Contributes = .{},
+    /// v1.x 纯追加可选字段（内部 snake_case，JSON 键 `platformSupport`）：五端支持程度声明。
+    platform_support: ?[]const ExplicitSupport = null,
 
     /// 前端调用名（DESIGN §1.1：`plugin.method`）
     pub fn invokeName(self: Manifest, alloc: std.mem.Allocator, command: []const u8) ![]u8 {
         return std.fmt.allocPrint(alloc, "{s}.{s}", .{ self.name, command });
+    }
+
+    /// 平台有效支持信息（纯函数）：显式声明优先；未声明的平台在进程外 `platforms` 中 → full，否则 none。
+    pub fn supportFor(self: Manifest, p: SupportPlatform) SupportEntry {
+        if (self.platform_support) |list| {
+            for (list) |it| {
+                if (it.platform == p) return it.entry;
+            }
+        }
+        if (self.hasOopPlatform(p)) return .{ .level = .full, .notes = null };
+        return .{ .level = .none, .notes = null };
+    }
+
+    /// 命令在某平台是否可用（纯函数）：命令不存在 → false；命令声明了 `platforms` 按列表，否则按插件级矩阵。
+    pub fn commandSupportsPlatform(self: Manifest, command: []const u8, p: SupportPlatform) bool {
+        for (self.commands, 0..) |c, i| {
+            if (!std.mem.eql(u8, c, command)) continue;
+            if (i < self.command_specs.len) {
+                if (self.command_specs[i].platforms) |ps| {
+                    for (ps) |cp| if (cp == p) return true;
+                    return false;
+                }
+            }
+            return self.supportFor(p).level != .none;
+        }
+        return false;
+    }
+
+    fn hasOopPlatform(self: Manifest, p: SupportPlatform) bool {
+        const target = p.oop() orelse return false;
+        for (self.platforms) |op| {
+            if (op == target) return true;
+        }
+        return false;
     }
 };
 
@@ -133,7 +233,7 @@ pub const Manifest = struct {
 const known_fields = [_][]const u8{
     "name",          "version",   "description", "platforms", "entry",
     "provides",      "subscribes", "permissions", "sandbox",
-    "contributes",
+    "contributes",   "platformSupport",
 };
 
 /// 解析并校验。**alloc 必须是 arena**：parse 有意不回收 JSON 树（Manifest 中的
@@ -268,6 +368,21 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Manifest {
     else
         Contributes{};
 
+    const platform_support = if (obj.get("platformSupport")) |psv|
+        try parsePlatformSupport(alloc, psv, platforms)
+    else
+        null;
+
+    // 交叉一致性：命令级 platforms 中的平台，其插件级有效 level 不能为 none。
+    for (command_specs) |cs| {
+        if (cs.platforms) |ps| {
+            for (ps) |p| {
+                const effective: SupportLevel = effectiveLevel(platform_support, platforms, p);
+                if (effective == .none) return error.InvalidPlatformSupport;
+            }
+        }
+    }
+
     return .{
         .name = name,
         .version = version,
@@ -283,7 +398,80 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Manifest {
         .event_specs = event_specs,
         .sandbox = sandbox,
         .contributes = contributes,
+        .platform_support = platform_support,
     };
+}
+
+fn isBlank(s: []const u8) bool {
+    return std.mem.trim(u8, s, " \t\r\n").len == 0;
+}
+
+fn effectiveLevel(explicit: ?[]const ExplicitSupport, oop_platforms: []const Platforms, p: SupportPlatform) SupportLevel {
+    if (explicit) |list| {
+        for (list) |it| {
+            if (it.platform == p) return it.entry.level;
+        }
+    }
+    if (p.oop()) |target| {
+        for (oop_platforms) |op| {
+            if (op == target) return .full;
+        }
+    }
+    return .none;
+}
+
+fn parsePlatformSupport(alloc: std.mem.Allocator, v: std.json.Value, oop_platforms: []const Platforms) Error![]const ExplicitSupport {
+    if (v != .object) return error.InvalidPlatformSupport;
+    const out = alloc.alloc(ExplicitSupport, v.object.count()) catch return error.OutOfMemory;
+    var i: usize = 0;
+    var it = v.object.iterator();
+    while (it.next()) |kv| {
+        const p = SupportPlatform.fromString(kv.key_ptr.*) orelse return error.UnknownField;
+        const val = kv.value_ptr.*;
+        if (val != .object) return error.InvalidPlatformSupport;
+        var kit = val.object.iterator();
+        while (kit.next()) |entry_kv| {
+            const ek = entry_kv.key_ptr.*;
+            if (!std.mem.eql(u8, ek, "level") and !std.mem.eql(u8, ek, "notes")) return error.UnknownField;
+        }
+        const lv = val.object.get("level") orelse return error.MissingField;
+        if (lv != .string) return error.InvalidPlatformSupport;
+        const level = SupportLevel.fromString(lv.string) orelse return error.InvalidPlatformSupport;
+
+        var notes: ?[]const u8 = null;
+        if (val.object.get("notes")) |nv| {
+            if (nv != .string or nv.string.len > 240) return error.InvalidPlatformSupport;
+            notes = nv.string;
+        }
+        if (level == .partial and (notes == null or isBlank(notes.?))) return error.PlatformSupportNotesRequired;
+
+        // 进程外声明的平台不能标为 none（自相矛盾）。
+        if (level == .none) {
+            if (p.oop()) |target| {
+                for (oop_platforms) |op| {
+                    if (op == target) return error.InvalidPlatformSupport;
+                }
+            }
+        }
+
+        out[i] = .{ .platform = p, .entry = .{ .level = level, .notes = notes } };
+        i += 1;
+    }
+    return out[0..i];
+}
+
+fn parseCommandPlatforms(alloc: std.mem.Allocator, v: std.json.Value) Error![]const SupportPlatform {
+    if (v != .array or v.array.items.len == 0) return error.InvalidPlatforms;
+    const out = alloc.alloc(SupportPlatform, v.array.items.len) catch return error.OutOfMemory;
+    for (v.array.items, 0..) |item, i| {
+        if (item != .string) return error.InvalidPlatforms;
+        const p = SupportPlatform.fromString(item.string) orelse return error.InvalidPlatforms;
+        for (out[0..i]) |prev| {
+            if (prev == p) return error.InvalidPlatforms;
+        }
+        out[i] = p;
+    }
+    return out;
 }
 
 fn parseContributes(alloc: std.mem.Allocator, v: std.json.Value, commands: []const []const u8) Error!Contributes {
@@ -377,7 +565,7 @@ fn specList(alloc: std.mem.Allocator, v: std.json.Value, kind: SpecKind) Error!?
                 while (it.next()) |kv| {
                     const k = kv.key_ptr.*;
                     const ok = std.mem.eql(u8, k, "name") or
-                        (kind == .command and (std.mem.eql(u8, k, "input") or std.mem.eql(u8, k, "output"))) or
+                        (kind == .command and (std.mem.eql(u8, k, "input") or std.mem.eql(u8, k, "output") or std.mem.eql(u8, k, "platforms"))) or
                         (kind == .event and std.mem.eql(u8, k, "payload"));
                     if (!ok) return error.UnknownField;
                 }
@@ -388,6 +576,7 @@ fn specList(alloc: std.mem.Allocator, v: std.json.Value, kind: SpecKind) Error!?
                 if (o.get(schema_key)) |sv| spec.output = try schemaText(alloc, sv);
                 if (kind == .command) {
                     if (o.get("input")) |sv| spec.input = try schemaText(alloc, sv);
+                    if (o.get("platforms")) |pv| spec.platforms = try parseCommandPlatforms(alloc, pv);
                 }
                 items[i] = spec;
             },
@@ -755,4 +944,111 @@ test "validPluginName / validIdent 边界" {
     try testing.expect(validIdent("query_2"));
     try testing.expect(!validIdent(""));
     try testing.expect(!validIdent("a b"));
+}
+
+test "platformSupport: 未声明与部分声明的默认推导、查询辅助" {
+    try withArena(struct {
+        fn run(a: std.mem.Allocator) anyerror!void {
+            // 未声明 platformSupport：进程外平台 full，其余（含 ios/android）none
+            const legacy = try parse(a,
+                \\{"name":"p","version":"1.0.0","platforms":["linux"],"entry":{"linux":"b"},
+                \\ "provides":{"commands":["go","winOnly"]}}
+            );
+            try testing.expectEqual(SupportLevel.full, legacy.supportFor(.linux).level);
+            try testing.expectEqual(SupportLevel.none, legacy.supportFor(.windows).level);
+            try testing.expectEqual(SupportLevel.none, legacy.supportFor(.ios).level);
+            try testing.expectEqual(SupportLevel.none, legacy.supportFor(.android).level);
+            try testing.expect(legacy.supportFor(.ios).notes == null);
+            try testing.expect(legacy.commandSupportsPlatform("go", .linux));
+            try testing.expect(!legacy.commandSupportsPlatform("go", .windows));
+            try testing.expect(!legacy.commandSupportsPlatform("missing", .linux));
+
+            // 部分声明 platformSupport + 命令级 platforms
+            const m = try parse(a,
+                \\{"name":"p","version":"1.0.0","platforms":["windows","linux","macos"],
+                \\ "entry":{"windows":"a.exe","linux":"b","macos":"c"},
+                \\ "provides":{"commands":[
+                \\   {"name":"go"},
+                \\   {"name":"winOnly","platforms":["windows"]},
+                \\   {"name":"mobileToo","platforms":["ios","windows"]}
+                \\ ]},
+                \\ "platformSupport":{
+                \\   "linux":{"level":"partial","notes":"Wayland 下受限"},
+                \\   "ios":{"level":"partial","notes":"由同名原生插件提供部分能力"},
+                \\   "android":{"level":"none","notes":"暂不支持"}
+                \\ }}
+            );
+            try testing.expectEqual(SupportLevel.full, m.supportFor(.windows).level);
+            try testing.expectEqual(SupportLevel.partial, m.supportFor(.linux).level);
+            try testing.expectEqualStrings("Wayland 下受限", m.supportFor(.linux).notes.?);
+            try testing.expectEqual(SupportLevel.partial, m.supportFor(.ios).level);
+            try testing.expectEqual(SupportLevel.none, m.supportFor(.android).level);
+
+            // go 继承插件级矩阵
+            try testing.expect(m.commandSupportsPlatform("go", .macos));
+            try testing.expect(m.commandSupportsPlatform("go", .ios));
+            try testing.expect(!m.commandSupportsPlatform("go", .android));
+            // winOnly 只看命令级列表（ios 不在列表里 → false；windows 在列表里 → true）
+            try testing.expect(m.commandSupportsPlatform("winOnly", .windows));
+            try testing.expect(!m.commandSupportsPlatform("winOnly", .linux));
+            try testing.expect(!m.commandSupportsPlatform("winOnly", .ios));
+            // mobileToo
+            try testing.expect(m.commandSupportsPlatform("mobileToo", .ios));
+            try testing.expect(!m.commandSupportsPlatform("mobileToo", .macos));
+        }
+    }.run);
+}
+
+test "platformSupport: 负向校验命中精确错误名" {
+    try withArena(struct {
+        fn run(a: std.mem.Allocator) anyerror!void {
+            const base_pre = "{\"name\":\"p\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{\"linux\":\"b\"},\"provides\":{\"commands\":[\"go\"]}";
+            const notes_241 = try a.alloc(u8, 241);
+            @memset(notes_241, 'a');
+            const notes_240 = try a.alloc(u8, 240);
+            @memset(notes_240, 'b');
+            const notes_241_case = try std.fmt.allocPrint(a, ",\"platformSupport\":{{\"ios\":{{\"level\":\"full\",\"notes\":\"{s}\"}}}}}}", .{notes_241});
+            const cases = [_]struct { tail: []const u8, want: Error }{
+                .{ .tail = ",\"platformSupport\":null}", .want = error.InvalidPlatformSupport },
+                .{ .tail = ",\"platformSupport\":[]}", .want = error.InvalidPlatformSupport },
+                .{ .tail = ",\"platformSupport\":{\"harmony\":{\"level\":\"full\"}}}", .want = error.UnknownField },
+                .{ .tail = ",\"platformSupport\":{\"linux\":true}}", .want = error.InvalidPlatformSupport },
+                .{ .tail = ",\"platformSupport\":{\"linux\":{\"level\":\"full\",\"bad\":1}}}", .want = error.UnknownField },
+                .{ .tail = ",\"platformSupport\":{\"linux\":{\"notes\":\"x\"}}}", .want = error.MissingField },
+                .{ .tail = ",\"platformSupport\":{\"linux\":{\"level\":\"sometimes\"}}}", .want = error.InvalidPlatformSupport },
+                .{ .tail = ",\"platformSupport\":{\"linux\":{\"level\":1}}}", .want = error.InvalidPlatformSupport },
+                .{ .tail = ",\"platformSupport\":{\"ios\":{\"level\":\"partial\"}}}", .want = error.PlatformSupportNotesRequired },
+                .{ .tail = ",\"platformSupport\":{\"ios\":{\"level\":\"partial\",\"notes\":\"   \\n\"}}}", .want = error.PlatformSupportNotesRequired },
+                .{ .tail = ",\"platformSupport\":{\"ios\":{\"level\":\"partial\",\"notes\":5}}}", .want = error.InvalidPlatformSupport },
+                .{ .tail = notes_241_case, .want = error.InvalidPlatformSupport },
+                // 进程外 linux 不能标 none
+                .{ .tail = ",\"platformSupport\":{\"linux\":{\"level\":\"none\"}}}", .want = error.InvalidPlatformSupport },
+            };
+            for (cases) |c| {
+                const text = try std.fmt.allocPrint(a, "{s}{s}", .{ base_pre, c.tail });
+                try testing.expectError(c.want, parse(a, text));
+            }
+            const cmd_base = "{\"name\":\"p\",\"version\":\"1.0.0\",\"platforms\":[\"linux\"],\"entry\":{\"linux\":\"b\"},";
+            const cmd_cases = [_]struct { tail: []const u8, want: Error }{
+                // 命令支持顶层为 none 的 android
+                .{ .tail = "\"provides\":{\"commands\":[{\"name\":\"go\",\"platforms\":[\"android\"]}]},\"platformSupport\":{\"android\":{\"level\":\"none\"}}}", .want = error.InvalidPlatformSupport },
+                // 命令引用未在顶层声明的非进程外平台（默认 none）
+                .{ .tail = "\"provides\":{\"commands\":[{\"name\":\"go\",\"platforms\":[\"ios\"]}]}}", .want = error.InvalidPlatformSupport },
+                // 命令 platforms 空数组 / 非字符串 / 未知平台 / 重复
+                .{ .tail = "\"provides\":{\"commands\":[{\"name\":\"go\",\"platforms\":[]}]}}", .want = error.InvalidPlatforms },
+                .{ .tail = "\"provides\":{\"commands\":[{\"name\":\"go\",\"platforms\":[1]}]}}", .want = error.InvalidPlatforms },
+                .{ .tail = "\"provides\":{\"commands\":[{\"name\":\"go\",\"platforms\":[\"win\"]}]}}", .want = error.InvalidPlatforms },
+                .{ .tail = "\"provides\":{\"commands\":[{\"name\":\"go\",\"platforms\":[\"linux\",\"linux\"]}]}}", .want = error.InvalidPlatforms },
+                // 事件不允许 platforms 键
+                .{ .tail = "\"provides\":{\"commands\":[\"go\"],\"events\":[{\"name\":\"ev\",\"platforms\":[\"linux\"]}]}}", .want = error.UnknownField },
+            };
+            for (cmd_cases) |c| {
+                const text = try std.fmt.allocPrint(a, "{s}{s}", .{ cmd_base, c.tail });
+                try testing.expectError(c.want, parse(a, text));
+            }
+            // notes 长度恰好 240 通过
+            const ok_text = try std.fmt.allocPrint(a, "{s},\"platformSupport\":{{\"ios\":{{\"level\":\"full\",\"notes\":\"{s}\"}}}}}}", .{ base_pre, notes_240 });
+            _ = try parse(a, ok_text);
+        }
+    }.run);
 }

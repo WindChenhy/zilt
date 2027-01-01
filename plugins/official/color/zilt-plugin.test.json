@@ -1,0 +1,38 @@
+{
+  "calls": [
+    {
+      "name": "parse",
+      "arguments": {
+        "value": "#ff0000"
+      },
+      "expect": {
+        "text": "{\"r\":255,\"g\":0,\"b\":0,\"a\":255,\"hex\":\"#ff0000\"}"
+      }
+    },
+    {
+      "name": "format",
+      "arguments": {
+        "value": "hsl(120, 100%, 50%)",
+        "format": "rgb"
+      },
+      "expect": {
+        "text": "{\"format\":\"rgb\",\"value\":\"rgb(0, 255, 0)\"}"
+      }
+    },
+    {
+      "name": "parse",
+      "arguments": {
+        "value": "rgb(300, 0, 0)"
+      },
+      "expectError": "InvalidColor"
+    },
+    {
+      "name": "format",
+      "arguments": {
+        "value": "#fff",
+        "format": "cmyk"
+      },
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

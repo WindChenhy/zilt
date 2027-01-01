@@ -883,6 +883,7 @@ pub fn run(comptime config: Config) !void {
             // v0.8.0：沙箱（auto → bwrap 若存在，否则 cooperative）
             .sandbox_mode = config.plugin_sandbox,
             .sandbox_available = plugin_sandbox.detect(),
+            .js_runtime_path = plugin_host.jsRuntimeEnvOverride(alloc),
             .permission_policy = config.plugin_permissions,
         } };
         host.loadAll();

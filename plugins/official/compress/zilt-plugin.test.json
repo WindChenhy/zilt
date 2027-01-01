@@ -1,0 +1,30 @@
+{
+  "calls": [
+    {
+      "name": "status",
+      "arguments": {},
+      "expect": {
+        "text": "{\"version\":1,\"format\":\"gzip\",\"maxInputBytes\":4194304,\"maxOutputBytes\":8388608}"
+      }
+    },
+    {
+      "name": "gunzip",
+      "arguments": {
+        "dataB64": "bm90IGd6aXA="
+      },
+      "expectError": "InvalidGzip"
+    },
+    {
+      "name": "gzipFile",
+      "arguments": {
+        "path": "../escape"
+      },
+      "expectError": "InvalidPath"
+    },
+    {
+      "name": "gzip",
+      "arguments": {},
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

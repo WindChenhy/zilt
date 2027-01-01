@@ -1,6 +1,6 @@
 # 官方插件目录
 
-Zilt 官方插件精选集（`plugins/official/`）提供一批**零外部依赖、最小权限、全部经宿主代理访问资源**的可直接复用插件。当前索引收录 **11 个官方插件**：10 个 Node `.mjs` 插件 + 1 个纯 Zig 原生插件 `vault`（不依赖 Node 运行时）。
+Zilt 官方插件精选集（`plugins/official/`）提供一批**零外部依赖、最小权限、全部经宿主代理访问资源**的可直接复用插件。当前索引收录 **30 个官方插件**：10 个 Node `.mjs` 插件 + 20 个纯 Zig 原生二进制插件（后者不依赖 Node 运行时）。
 
 > 权威清单以仓库 [`plugins/official/INDEX.json`](https://github.com/WindChenhy/zilt/blob/main/plugins/official/INDEX.json) 与 [`plugins/official/README.md`](https://github.com/WindChenhy/zilt/blob/main/plugins/official/README.md) 为准（由 `node scripts/gen-official-index.mjs` 确定性生成，随版本扩充）；每个插件目录附带 `zilt-plugin.json`、`zilt-plugin.test.json` 与独立 README。
 

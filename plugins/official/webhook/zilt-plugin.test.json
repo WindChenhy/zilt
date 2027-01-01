@@ -1,0 +1,39 @@
+{
+  "calls": [
+    {
+      "name": "status",
+      "arguments": {},
+      "expect": {
+        "text": "{\"version\":1,\"transport\":\"zilt/http\",\"capabilities\":[\"https-only\",\"json-post\"],\"maxPayloadBytes\":524288}"
+      }
+    },
+    {
+      "name": "postJson",
+      "arguments": {
+        "url": "http://insecure.test/hook",
+        "payload": {
+          "a": 1
+        }
+      },
+      "expectError": "InvalidUrl"
+    },
+    {
+      "name": "postJson",
+      "arguments": {
+        "url": "https://hooks.example.com/x",
+        "payload": {},
+        "headers": {
+          "Host": "evil.com"
+        }
+      },
+      "expectError": "InvalidHeader"
+    },
+    {
+      "name": "postJson",
+      "arguments": {
+        "url": "https://hooks.example.com/x"
+      },
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

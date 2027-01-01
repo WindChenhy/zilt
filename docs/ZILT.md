@@ -491,6 +491,19 @@ iOS Keychain / Android Keystore；失败时降级明文并记日志（桌面同�
 | `sandbox` | `optional`（默认）/ `required`（`auto` 档按 `strict` 处理） |
 | `contributes.menus` | 原生 app/tray 菜单贡献 |
 | `contributes.settings` | 设置 JSON Schema 子集 |
+| `platformSupport` | 可选五端支持矩阵：`windows`/`macos`/`linux`/`ios`/`android` → `{level, notes?}` |
+
+**平台支持声明（v1.x 纯追加，与 `entry` 分离）**：`platforms`/`entry` 只描述进程外子进程入口支持的平台
+（进程外 `Platforms` 枚举仍仅桌面三端）；`platformSupport` 的 `level` 取 `full`/`partial`/`none`
+（`partial` 必填非空 `notes`；进程外平台不可标 `none`）。未列出的平台默认按“在进程外 `platforms` 中 → `full`，
+否则 `none`”推导。`provides.commands` 对象元素可选 `platforms` 声明命令级平台子集（非空不重复，且对应顶层有效
+`level` 非 `none`）。纯函数查询：`m.supportFor(p)` 与 `m.commandSupportsPlatform(cmd, p)`。
+
+**统一调用路由与 JS 运行时解析**：前端 `window.zilt.invoke('<name>.<cmd>', args)` 在桌面走进程外插件；当后端未命中
+返回 `UnknownCommand` 且方法严格形如 `<plugin>.<command>` 时，若当前平台原生插件表（`nativePlugins.list`）存在同名插件
+且声明该命令则透明转发 `nativePlugins.invoke`，否则原样抛原始 `UnknownCommand`（`__zilt.*` 内置调用不进入回退）。
+`.mjs`/`.js` 解释器解析顺序：环境变量 `ZILT_PLUGIN_NODE` → 宿主可执行文件旁 `runtimes/node/node`（或同级 `node`）→
+系统 PATH 的 `node`；所有沙箱模式统一生效，入口缺失/解释器缺失在插件日志中给出具体路径与配置提示。
 
 未知字段拒绝（防漂移）。Schema 只影响**类型生成**（`frontend/bindings/plugins/<name>.ts`），
 不影响运行。支持子集：`object/properties/required`、`string`、`number/integer`、`boolean`、
@@ -600,6 +613,14 @@ zilt plugin test my-plugin       # 跑 zilt-plugin.test.json；失败 exit 1
 **升级语义**：权限新增/删除逐条打印；**有差异且未 `--yes`（或 `ZILT_PLUGIN_PERMISSIONS=allow`）则中止且不改磁盘**；
 落位用「旧目录 → `.zilt-old` → 新目录」可回滚替换。
 
+#### registry v2 预编译平台 `targets`（v1.x 纯追加）
+
+版本条目可声明可选 `targets`：`[{target: "<os>-<arch>"|"macos-universal", url, sha256: "sha256:<64hex>", tree_sha256?}]`。`url` 支持相对 registry 路径或绝对 http(s) URL。
+`plugin add` / `plugin update`（走 registry 时）优先安装匹配当前平台的预编译 zip（精确 `<os>-<arch>` > macOS 的 `macos-universal`）：
+先验 zip 字节 `sha256`，再经内置安全解包器（防 Zip Slip/符号链接/炸弹/CRC 错误、恢复执行权限）解压，校验 `zilt-plugin.json` 名一致与权限确认后落盘；
+落盘 `lock.tree_sha256` 仍写实际工作树 `treeHashPath`（`plugin verify` 兼容），并记录可选 `target`、`archive_sha256`（非空才写）。未命中 target 时回退 `repo` 源码安装。
+离线发布：`zilt plugin publish <dir> --target <os-arch>=<本地 zip>`（可重复，可选 `--target-url-prefix <前缀>`）。`verifyTransition` 禁止篡改或删除已发布的 `targets` 条目。
+
 ### 4.8 registry（零托管）
 
 一个静态 JSON（git 仓库 / Pages / raw URL / 本地文件）。读取兼容 `version:1`，publish 与渲染始终输出 v2：
@@ -640,11 +661,13 @@ zilt plugin registry sign <file> [--key seed[,seed2]] [--out sig-file]
 - `plugins.lock.json` 新增可选字段（非空才写，旧 lock 渲染逐字节不变）：`version`（安装版本号）、`registry`（来源索引位置）、`registry_sha256`（安装时索引原始字节 sha256 hex）、`registry_key`（验签命中公钥指纹 hex，未验签为空）、`constraint`（安装的版本约束）。`plugin verify` 保持离线，并比对 `version` 与 manifest 一致（不一致报 `version_mismatch`）。
 - 树哈希跨平台一致性修复：clone 与所有二次 `git checkout` 均显式 `-c core.autocrlf=false`（修复非 HEAD rev 在 `autocrlf=true` 机器上二次 checkout 转 CRLF 导致 checksum 漂移）。
 
-**官方插件精选集（v0.13.1）**
+**官方插件精选集（v0.13.1 起；已扩展至 30 个，含 20 个纯 Zig 原生插件）**
 
-- `plugins/official/` 共 10 个官方插件：原有 `github` / `llm` / `rss` / `backup` + 新增 `markdown`（安全 HTML 渲染与 lint）、`crypto`（SHA-256 / HMAC / 编解码）、`cron`（5 字段解析与 UTC 下次运行）、`archive`（经 `zilt/fs` 的 store-only ZIP + CRC32）、`diff`（LCS 统一 diff 与 JSON 结构差异）、`upload`（经 `zilt/fs` + `zilt/http` 的 HTTPS 分块上传）。
-- 每个插件均为最小权限（纯计算插件零权限；涉及文件/网络者显式声明 `appData/**` 与 `https://**`），只用 manifest v2 与 1.0 冻结的反向 RPC（`zilt/fs` / `zilt/http` / `zilt/settings`），源码守卫禁直连 `fetch` / `node:fs` / `node:http(s)` / `node:child_process`。
-- `scripts/gen-official-index.mjs` 统一生成 `plugins/official/INDEX.json`、权限清单目录 `plugins/official/README.md` 与 10 份插件 README；`--check` 与 `node scripts/test-official-plugins.mjs` 进入 CI 确定性门禁。每插件附 `zilt-plugin.test.json` 负向/契约用例与 mock-host 端到端测试。
+- `plugins/official/` 共 **30 个**官方插件：
+  - 10 个 Node `.mjs` 插件：`github` / `llm` / `rss` / `backup` / `markdown`（安全 HTML 渲染与 lint）/ `crypto`（SHA-256 / HMAC / 编解码）/ `cron`（5 字段解析与 UTC 下次运行）/ `archive`（经 `zilt/fs` 的 store-only ZIP + CRC32）/ `diff`（LCS 统一 diff 与 JSON 结构差异）/ `upload`（经 `zilt/fs` + `zilt/http` 的 HTTPS 分块上传）。
+  - 20 个纯 Zig 原生二进制插件（`zig build` 自动编译安装到 `zig-out/plugins/official/<name>/bin/<name>[.exe]`，不依赖 Node 运行时，文件/网络仅经宿主反向代理）：`vault`（Argon2id + XChaCha20-Poly1305 口令加密 KV 保险库）、`s3`（AWS SigV4 与 S3 对象存取）、`webhook`（HTTPS JSON POST）、`compress`（gzip 内存/文件）、`excel`（最小 XLSX 读写）、`notes`（appData Markdown 笔记与全文搜索）、`image-info`（PNG/JPEG/GIF/WebP/BMP 尺寸探测）、`data-convert`（JSON↔CSV/TSV）、`json-schema`（JSON Schema 子集校验）、`template`（占位符模板渲染）、`mime`（MIME 识别与 Content-Type 解析）、`datetime`（UTC 时间解析/格式化/算术）、`semver`（SemVer 2.0 解析/比较/范围/升级）、`dotenv`（.env 解析/序列化）、`text-utils`（文本统计/命名转换/slug/截断）、`path-tools`（跨平台路径规范化/拆分/清洗/安全校验）、`calculator`（算术表达式求值）、`color`（CSS 颜色解析/转换/WCAG 对比度）、`uuid`（UUID v4/v7 生成/校验）、`validate`（邮箱/URL/IPv4/主机名/Luhn/JSON 校验）。
+- 每个插件均为最小权限（纯计算插件零权限；涉及文件/网络者显式声明 `appData/**` 与 `https://**`），只用 manifest v2 与 1.0 冻结的反向 RPC（`zilt/fs` / `zilt/http` / `zilt/settings`），源码守卫禁直连 `fetch` / `node:fs` / `node:http(s)` / `node:child_process`（Zig 源码禁 `std.fs` / `std.http` / `std.net`）。
+- `scripts/gen-official-index.mjs` 统一生成 `plugins/official/INDEX.json`、权限清单目录 `plugins/official/README.md` 与 30 份插件 README；`--check` 与 `node scripts/test-official-plugins.mjs` 进入 CI 确定性门禁。每插件附 `zilt-plugin.test.json` 负向/契约用例与 mock-host 端到端测试（20 个 Zig 原生插件同时有 `src/core.zig` 纯逻辑单测挂入 `zig build test`）。
 
 ### 4.9 沙箱与运行时权限
 
@@ -688,11 +711,21 @@ zilt plugin registry sign <file> [--key seed[,seed2]] [--out sig-file]
 | `llm` | `chat`（OpenAI 兼容 Chat Completions） | `https://api.openai.com/**` |
 | `rss` | `fetchFeed`（RSS 2.0 / Atom） | `https://**` |
 | `backup` | `createBackup` / `listBackups`（appData JSON 归档） | `appData/**` |
+| `markdown` / `crypto` / `cron` / `diff` | 零权限纯计算（渲染/lint、哈希编解码、cron 解析、diff） | 无 |
+| `archive` | `createZip` / `inspectZip`（store-only ZIP 与 CRC32） | `appData/**` |
+| `upload` | `planUpload` / `uploadFile` / `status`（HTTPS 分块上传） | `appData/**` + `https://**` |
+| `vault` | `create` / `open` / `set` / `get` / `delete` / `keys` / `lock` / `status`（口令加密保险库） | `appData/**` |
+| `compress` / `excel` / `notes` / `image-info` | gzip、XLSX 读写、Markdown 笔记与搜索、图片尺寸探测 | `appData/**` |
+| `s3` | `signRequest` / `listObjects` / `putObject` / `getObject` / `status`（AWS SigV4 + S3） | `https://**` |
+| `webhook` | `postJson` / `status`（HTTPS JSON POST） | `https://**` |
+| `data-convert` / `json-schema` / `template` / `mime` / `datetime` / `semver` / `dotenv` / `text-utils` / `path-tools` / `calculator` / `color` / `uuid` / `validate` | 零权限纯计算（格式转换、Schema 校验、模板、MIME、时间、语义版本、.env、文本/路径、计算器、颜色、UUID、格式校验） | 无 |
 
-全部为无外部依赖的 Node MCP 插件，网络/文件只走 `zilt/http` / `zilt/fs`。
-**密钥只从环境变量读**：`GITHUB_TOKEN`、`ZILT_LLM_API_KEY`（可选 `ZILT_LLM_MODEL` / `ZILT_LLM_BASE_URL`）；
-自定义 LLM base URL 需同步改 manifest 的 http 权限。
-`scripts/test-official-plugins.mjs` 用 mock host 做命令面与鉴权头断言。
+`vault` 为纯 Zig 原生二进制插件（`plugin-kit` 入口，无 Node 依赖），加密参数 Argon2id（m=19456 KiB, t=2, p=1）+ XChaCha20-Poly1305，提供 `create`/`open`/`set`/`get`/`delete`/`keys`/`lock`/`status` 8 个命令，文件只走 `zilt/fs`（`appData/**` 下 `vaults/` 目录）。
+其余 19 个纯 Zig 原生插件同样以 `src/core.zig`（纯逻辑 + 单测）与 `src/main.zig`（`plugin-kit` stdio 入口）分层，`zig build` 统一编译安装；完整 30 个插件清单、命令与平台支持矩阵以 `plugins/official/INDEX.json` 与 `docs/PLUGIN_API.md` 为准。
+前 10 个 `.mjs` 插件为无外部依赖的 Node MCP 插件，网络/文件只走 `zilt/http` / `zilt/fs`。
+**密钥只从环境变量读**：`GITHUB_TOKEN`、`ZILT_LLM_API_KEY`（可选 `ZILT_LLM_MODEL` / `ZILT_LLM_BASE_URL`）、`ZILT_S3_ACCESS_KEY` / `ZILT_S3_SECRET_KEY` / `ZILT_S3_REGION`（可选 `ZILT_S3_SESSION_TOKEN`）；
+自定义 LLM base URL 需同步改 manifest 的 http 权限；`s3` 的 `signRequest` 为纯计算命令（显式传参，不发网络请求）。
+`scripts/test-official-plugins.mjs` 用 mock host 对全部 30 个插件做命令面、鉴权头、宿主代理与源码守卫断言。
 
 ### 4.11 独立 Zig 包与官方插件 SDK（v0.12.4 起；v0.12.5 扩至六个包）
 

@@ -1,0 +1,189 @@
+{
+  "name": "s3",
+  "version": "1.0.0",
+  "description": "AWS Signature V4 与 S3 对象存取官方插件（纯 Zig 二进制、网络经 zilt/http、凭据仅读环境变量）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/s3.exe",
+    "linux": "bin/s3",
+    "macos": "bin/s3"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "signRequest",
+        "input": {
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "region": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string"
+            },
+            "accessKey": {
+              "type": "string"
+            },
+            "secretKey": {
+              "type": "string"
+            },
+            "sessionToken": {
+              "type": "string"
+            },
+            "amzDate": {
+              "type": "string"
+            },
+            "payloadHash": {
+              "type": "string"
+            },
+            "headers": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "url",
+            "region",
+            "accessKey",
+            "secretKey"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "listObjects",
+        "input": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "region": {
+              "type": "string"
+            },
+            "prefix": {
+              "type": "string"
+            },
+            "maxKeys": {
+              "type": "integer"
+            },
+            "continuationToken": {
+              "type": "string"
+            },
+            "amzDate": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "putObject",
+        "input": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "region": {
+              "type": "string"
+            },
+            "body": {
+              "type": "string"
+            },
+            "dataB64": {
+              "type": "string"
+            },
+            "contentType": {
+              "type": "string"
+            },
+            "amzDate": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "getObject",
+        "input": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "region": {
+              "type": "string"
+            },
+            "amzDate": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "status",
+        "input": {
+          "type": "object"
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [],
+    "http": [
+      "https://**"
+    ]
+  },
+  "platformSupport": {
+    "windows": {
+      "level": "full"
+    },
+    "macos": {
+      "level": "full"
+    },
+    "linux": {
+      "level": "full"
+    },
+    "ios": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    },
+    "android": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    }
+  }
+}

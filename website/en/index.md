@@ -34,7 +34,7 @@ features:
     details: "Windows, macOS, Linux (GTK4 by default), iOS and Android — 77 unique capabilities registered, including multi-window, child webviews and window masks."
   - icon: 🧩
     title: "Plugin Platform v2"
-    details: "Supervised out-of-process plugins with permission matrices and reverse RPC, plus 10 official plugins and curated multi-source registries."
+    details: "Supervised out-of-process plugins with permission matrices and reverse RPC, plus 30 official plugins (10 Node + 20 pure Zig) and curated multi-source registries."
   - icon: 🤖
     title: "Built for the Agent Era"
     details: "Built-in MCP stdio server and agent lifecycle tooling, command introspection, and zilt shot screenshots so AI tools can drive and debug desktop apps."

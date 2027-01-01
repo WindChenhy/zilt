@@ -1,0 +1,38 @@
+{
+  "calls": [
+    {
+      "name": "ipv4",
+      "arguments": {
+        "value": "192.168.0.1"
+      },
+      "expect": {
+        "text": "{\"valid\":true}"
+      }
+    },
+    {
+      "name": "ipv4",
+      "arguments": {
+        "value": "256.1.1.1"
+      },
+      "expect": {
+        "text": "{\"valid\":false}"
+      }
+    },
+    {
+      "name": "url",
+      "arguments": {
+        "value": "https://example.com:8443/a"
+      },
+      "expect": {
+        "text": "{\"valid\":true,\"scheme\":\"https\",\"host\":\"example.com\",\"port\":8443}"
+      }
+    },
+    {
+      "name": "email",
+      "arguments": {
+        "value": 123
+      },
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

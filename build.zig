@@ -4,6 +4,15 @@ const codegen = @import("src/tools/frontend_codegen.zig");
 // v0.6.0c：flavor 解析与模板 build.zig 共用同一实现（src/tools/flavor_build.zig）。
 const flavor_build = @import("src/tools/flavor_build.zig");
 
+/// 官方纯 Zig 原生插件（共 20 个，含 vault）：统一编译安装到 zig-out/plugins/official/<name>/bin/，
+/// 并把各自纯核心 `src/core.zig` 单测挂入 `zig build test` / `zig build test-packages`。
+const native_official_plugins = [_][]const u8{
+    "calculator", "color",      "compress",    "data-convert", "datetime",
+    "dotenv",     "excel",      "image-info",  "json-schema",  "mime",
+    "notes",      "path-tools", "s3",          "semver",       "template",
+    "text-utils", "uuid",       "validate",    "vault",        "webhook",
+};
+
 /// 应用 exe 图标与 VERSIONINFO（Windows PE 资源，v0.1.15）：
 /// 资源脚本在 build 期由 project.zig 插值生成（版本号不会漂移），
 /// manifest 固定在 src/zilt/assets/app.manifest；project.icon 非空时 icon 指向自定义 .ico。
@@ -942,6 +951,24 @@ pub fn build(b: *std.Build) void {
             .install_dir = .{ .custom = "plugins" },
             .install_subdir = "official",
         }).step);
+        // 官方 Zig 原生插件（纯 plugin-kit 进程外入口，不依赖 Node 运行时）：
+        // 编译后安装到 zig-out/plugins/official/<name>/bin/<name>[.exe]，与上方复制的 manifest/README 合并为完整插件目录。
+        {
+            const native_kit_dep = b.dependency("zilt_plugin_kit", .{ .target = target, .optimize = optimize });
+            for (native_official_plugins) |name| {
+                const plugin_mod = b.createModule(.{
+                    .root_source_file = b.path(b.fmt("plugins/official/{s}/src/main.zig", .{name})),
+                    .target = target,
+                    .optimize = optimize,
+                });
+                plugin_mod.addImport("plugin_kit", native_kit_dep.module("plugin_kit"));
+                const plugin_exe = b.addExecutable(.{ .name = name, .root_module = plugin_mod });
+                const plugin_install = b.addInstallArtifact(plugin_exe, .{
+                    .dest_dir = .{ .override = .{ .custom = b.fmt("plugins/official/{s}/bin", .{name}) } },
+                });
+                b.getInstallStep().dependOn(&plugin_install.step);
+            }
+        }
     }
 
     // ---- dev：spawn dev 命令 → TCP 等待 → 应用直连 devUrl（HMR） ----
@@ -998,6 +1025,18 @@ pub fn build(b: *std.Build) void {
             const t = b.addTest(.{ .root_module = pm });
             packages_test_step.dependOn(&b.addRunArtifact(t).step);
             test_step.dependOn(&b.addRunArtifact(t).step);
+        }
+        // 官方 Zig 插件纯核心模块（仅 std、无桌面壳依赖）单元测试同步纳入 zig build test。
+        for (native_official_plugins) |name| {
+            const core_mod = b.createModule(.{
+                .root_source_file = b.path(b.fmt("plugins/official/{s}/src/core.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+            });
+            const core_tests = b.addTest(.{ .root_module = core_mod });
+            const run_core = b.addRunArtifact(core_tests);
+            packages_test_step.dependOn(&run_core.step);
+            test_step.dependOn(&run_core.step);
         }
     }
     // v0.4.4：无 Mac 开发 macOS 时的交叉检查——只编译测试产物、不执行。

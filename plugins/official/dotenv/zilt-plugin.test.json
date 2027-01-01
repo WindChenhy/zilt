@@ -1,0 +1,41 @@
+{
+  "calls": [
+    {
+      "name": "parse",
+      "arguments": {
+        "text": "# c\nexport A=1\nB=\"hi there\"\n"
+      },
+      "expect": {
+        "text": "{\"entries\":[{\"key\":\"A\",\"value\":\"1\"},{\"key\":\"B\",\"value\":\"hi there\"}],\"keys\":[\"A\",\"B\"]}"
+      }
+    },
+    {
+      "name": "serialize",
+      "arguments": {
+        "values": {
+          "B": "hello world",
+          "A": 1
+        }
+      },
+      "expect": {
+        "text": "{\"text\":\"A=1\\nB=\\\"hello world\\\"\\n\"}"
+      }
+    },
+    {
+      "name": "parse",
+      "arguments": {
+        "text": "NO_EQUALS"
+      },
+      "expectError": "InvalidDotenv"
+    },
+    {
+      "name": "serialize",
+      "arguments": {
+        "values": {
+          "1BAD": "x"
+        }
+      },
+      "expectError": "InvalidDotenv"
+    }
+  ]
+}

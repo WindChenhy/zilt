@@ -1,0 +1,126 @@
+{
+  "name": "text-utils",
+  "version": "1.0.0",
+  "description": "文本统计 / 命名风格转换 / slugify / UTF-8 安全截断官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/text-utils.exe",
+    "linux": "bin/text-utils",
+    "macos": "bin/text-utils"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "stats",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "case",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "mode"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "slugify",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "separator": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "truncate",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "max": {
+              "type": "integer"
+            },
+            "suffix": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "max"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [],
+    "http": []
+  },
+  "platformSupport": {
+    "windows": {
+      "level": "full"
+    },
+    "macos": {
+      "level": "full"
+    },
+    "linux": {
+      "level": "full"
+    },
+    "ios": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    },
+    "android": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    }
+  }
+}

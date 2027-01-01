@@ -94,6 +94,8 @@ jobs:
           set -o pipefail
           zig build check-plugin-api
           node scripts/test-official-plugins.mjs
+          node scripts/test-plugin-routing.mjs
+          node scripts/plugin-targets-e2e.mjs
           node scripts/plugin-v2-e2e.mjs 2>&1 | tee plugin-v2-e2e.log
 
       - name: Upload plugin E2E log on failure

@@ -61,6 +61,11 @@ pub const frozen_plugin_manifest_fields = [_][]const u8{
     "provides", "subscribes", "permissions", "sandbox",  "contributes",
 };
 
+/// 1.0 冻结之后按 minor 纯追加的可选 manifest 字段（不篡改 1.0 冻结 10 项；可选且非破坏）。
+pub const appended_optional_plugin_manifest_fields = [_][]const u8{
+    "platformSupport",
+};
+
 /// 1.0 冻结的插件反向 RPC 方法名（`zilt/fs` / `zilt/http` / `zilt/settings`）。
 pub const frozen_plugin_rpc = [_][]const u8{ "zilt/fs", "zilt/http", "zilt/settings" };
 
@@ -268,4 +273,13 @@ test "v0.11.6: 冻结面清单无重复项" {
     try expectNoDuplicates(&frozen_wml_attributes);
     try expectNoDuplicates(&frozen_plugin_manifest_fields);
     try expectNoDuplicates(&frozen_plugin_rpc);
+}
+
+test "追加可选 manifest 字段无重复且不与 1.0 冻结字段冲突" {
+    try expectNoDuplicates(&appended_optional_plugin_manifest_fields);
+    for (appended_optional_plugin_manifest_fields) |a| {
+        for (frozen_plugin_manifest_fields) |b| {
+            try std.testing.expect(!std.mem.eql(u8, a, b));
+        }
+    }
 }

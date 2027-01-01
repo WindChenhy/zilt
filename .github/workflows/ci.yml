@@ -76,6 +76,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/test-official-plugins.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/test-plugin-routing.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/plugin-targets-e2e.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/plugin-v2-e2e.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -526,6 +530,8 @@ jobs:
         run: |
           zig build check-plugin-api
           node scripts/test-official-plugins.mjs
+          node scripts/test-plugin-routing.mjs
+          node scripts/plugin-targets-e2e.mjs
           node scripts/plugin-v2-e2e.mjs
 
       - name: Multi-source registry & publish chain E2E (v0.13.0)
@@ -874,6 +880,8 @@ jobs:
         run: |
           zig build check-plugin-api -Dgtk=gtk3
           node scripts/test-official-plugins.mjs
+          node scripts/test-plugin-routing.mjs
+          node scripts/plugin-targets-e2e.mjs
           node scripts/plugin-v2-e2e.mjs
 
       - name: Test crash triage

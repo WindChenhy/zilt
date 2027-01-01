@@ -48,6 +48,9 @@ pub const Plugin = struct {
     registry_key: []const u8 = "",
     /// 安装/更新约束（如 `^1.0.0`），`plugin update` 默认在约束内升级。
     constraint: []const u8 = "",
+    /// 预编译 targets 安装可选字段（非空才写）：命中平台标识与压缩包 sha256；树哈希语义不变。
+    target: []const u8 = "",
+    archive_sha256: []const u8 = "",
 };
 
 pub const Perms = struct {
@@ -245,6 +248,8 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) !Lock {
             .registry_sha256 = try optDupStr(alloc, o, "registry_sha256"),
             .registry_key = try optDupStr(alloc, o, "registry_key"),
             .constraint = try optDupStr(alloc, o, "constraint"),
+            .target = try optDupStr(alloc, o, "target"),
+            .archive_sha256 = try optDupStr(alloc, o, "archive_sha256"),
         }) catch return error.OutOfMemory;
     }
     return .{ .version = version, .plugins = list.items };
@@ -315,6 +320,8 @@ pub fn render(alloc: std.mem.Allocator, lock: Lock) ![]u8 {
             .{ .key = "registry_sha256", .val = p.registry_sha256 },
             .{ .key = "registry_key", .val = p.registry_key },
             .{ .key = "constraint", .val = p.constraint },
+            .{ .key = "target", .val = p.target },
+            .{ .key = "archive_sha256", .val = p.archive_sha256 },
         }) |ex| {
             if (ex.val.len == 0) continue;
             try w.writeAll(",\n      ");
@@ -593,4 +600,27 @@ test "v0.13.0: lock 来源摘要与约束字段往返 + 旧格式字节不变" {
     try testing.expectEqualStrings("deadbeef", p.registry_sha256);
     try testing.expectEqualStrings("0123456789abcdef", p.registry_key);
     try testing.expectEqualStrings("^1.0.0", p.constraint);
+}
+
+test "plugin_lock targets 可选字段：非空才写且向后兼容" {
+    const a = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const ar = arena.allocator();
+
+    const legacy = try render(ar, .{ .plugins = &.{.{ .name = "p", .dir = "plugins/p" }} });
+    try testing.expect(std.mem.indexOf(u8, legacy, "\"target\"") == null);
+    try testing.expect(std.mem.indexOf(u8, legacy, "archive_sha256") == null);
+
+    const rich = try render(ar, .{ .plugins = &.{.{
+        .name = "p",
+        .dir = "plugins/p",
+        .tree_sha256 = "abc123",
+        .target = "windows-x64",
+        .archive_sha256 = "sha256:0123456789abcdef",
+    }} });
+    const back = try parse(ar, rich);
+    try testing.expectEqualStrings("windows-x64", back.plugins[0].target);
+    try testing.expectEqualStrings("sha256:0123456789abcdef", back.plugins[0].archive_sha256);
+    try testing.expectEqualStrings("abc123", back.plugins[0].tree_sha256);
 }

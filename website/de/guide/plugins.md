@@ -18,7 +18,7 @@ Zilt's Plugin Platform v2 lets you extend native capabilities without recompilin
 
 ## 2. Official Plugins & Curated Registries
 
-The repository's `plugins/` directory maintains **10 official plugins** and a curated official index covering common desktop integrations (extended filesystem, system info, shell integration, etc.). Multi-source registries validate package hashes and origin rules.
+The repository's `plugins/` directory maintains **30 official plugins** and a curated official index covering common desktop integrations (extended filesystem, system info, shell integration, etc.). Multi-source registries validate package hashes and origin rules.
 
 ## 3. Managing Plugins from the Frontend
 

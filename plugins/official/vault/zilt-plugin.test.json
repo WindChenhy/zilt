@@ -1,0 +1,41 @@
+{
+  "calls": [
+    {
+      "name": "status",
+      "arguments": {},
+      "expect": {
+        "text": "{\"locked\":true,\"path\":null,\"keyCount\":0}"
+      }
+    },
+    {
+      "name": "lock",
+      "arguments": {},
+      "expect": {
+        "text": "{\"ok\":true,\"locked\":true}"
+      }
+    },
+    {
+      "name": "get",
+      "arguments": {
+        "key": "anything"
+      },
+      "expectError": "VaultLocked"
+    },
+    {
+      "name": "create",
+      "arguments": {
+        "path": "demo",
+        "password": "123"
+      },
+      "expectError": "WeakPassword"
+    },
+    {
+      "name": "create",
+      "arguments": {
+        "path": "../evil",
+        "password": "password-123456"
+      },
+      "expectError": "InvalidPath"
+    }
+  ]
+}

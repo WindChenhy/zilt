@@ -4,6 +4,16 @@
 
 OpenAI 兼容 Chat Completions 官方参考插件（密钥仅从 ZILT_LLM_API_KEY 读取）
 
+## 平台支持
+
+| 平台 | 支持等级 | 说明 |
+|---|---|---|
+| Windows | `full` | - |
+| macOS | `full` | - |
+| Linux | `full` | - |
+| iOS | `none` | 进程外插件仅支持桌面三端 |
+| Android | `none` | 进程外插件仅支持桌面三端 |
+
 ## 权限清单（最小权限）
 
 - `permissions.fs`：无

@@ -1,0 +1,30 @@
+{
+  "calls": [
+    {
+      "name": "status",
+      "arguments": {},
+      "expect": {
+        "text": "{\"version\":1,\"formats\":[\"png\",\"jpeg\",\"gif\",\"webp\",\"bmp\"],\"maxBytes\":16777216}"
+      }
+    },
+    {
+      "name": "probe",
+      "arguments": {
+        "path": "../escape.png"
+      },
+      "expectError": "InvalidPath"
+    },
+    {
+      "name": "probe",
+      "arguments": {
+        "dataB64": "aGVsbG8="
+      },
+      "expectError": "UnsupportedFormat"
+    },
+    {
+      "name": "probe",
+      "arguments": {},
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

@@ -27,6 +27,7 @@ const registry_mod = @import("plugin_registry.zig");
 const semver_mod = @import("plugin_semver.zig");
 const plugin_dev = @import("plugin_dev.zig");
 const sdk_templates = @import("plugin_sdk_templates.zig");
+const zip_unpack = @import("zip_unpack.zig");
 
 const g_alloc = std.heap.page_allocator;
 
@@ -357,6 +358,10 @@ const AddOpts = struct {
     rev: ?[]const u8 = null,
     yes: bool = false,
     json: bool = false,
+    /// 可选覆盖目标平台 triple（如 `windows-x64`），缺省按当前 CLI 运行平台。
+    target: ?[]const u8 = null,
+    /// 允许覆盖已存在同名目录（走权限 diff 与可回滚替换）。
+    force: bool = false,
 };
 
 fn parseAddArgs(args: []const []const u8) !?AddOpts {
@@ -378,6 +383,14 @@ fn parseAddArgs(args: []const []const u8) !?AddOpts {
             o.rev = args[i];
         } else if (eqlStr(u8, a, "--yes") or eqlStr(u8, a, "-y")) {
             o.yes = true;
+        } else if (eqlStr(u8, a, "--force") or eqlStr(u8, a, "-f")) {
+            o.force = true;
+        } else if (std.mem.startsWith(u8, a, "--target=")) {
+            o.target = a["--target=".len..];
+        } else if (eqlStr(u8, a, "--target")) {
+            i += 1;
+            if (i >= args.len) return null;
+            o.target = args[i];
         } else if (eqlStr(u8, a, "--json")) {
             o.json = true;
         } else if (std.mem.startsWith(u8, a, "-")) {
@@ -422,6 +435,8 @@ const InstallResult = struct {
     manifest_sha256: []const u8,
     permissions: lock_mod.Perms,
     prov: ProvInfo = .{},
+    target: []const u8 = "",
+    archive_sha256: []const u8 = "",
 };
 
 fn addFromGit(
@@ -570,12 +585,221 @@ fn addFromRegistry(alloc: std.mem.Allocator, o: AddOpts) !u8 {
             if (!allowPermissionsByEnv()) return 1;
         }
     }
+
+    if (v.targets.len > 0) {
+        const triple = o.target orelse registry_mod.currentTargetTriple();
+        if (registry_mod.selectTarget(v.targets, triple)) |art| {
+            const art_url = registry_mod.resolveRepo(alloc, src.reg, art.url) catch art.url;
+            const r = installFromTargetArchive(alloc, p.name, v, art, art_url, o.dest_root, true, o.force, null, .{
+                .registry = src.loc,
+                .registry_sha256 = src.index_sha256,
+                .registry_key = src.key_fingerprint,
+                .constraint = want_ver orelse "",
+            }) catch |e| {
+                print("zilt add: 预编译包安装失败（{s}）\n", .{@errorName(e)});
+                return 1;
+            };
+            print("预编译目标: {s}（包 sha256 已验证）\n", .{art.target});
+            printInstallSummary(o.json, r, art_url, "已安装");
+            return 0;
+        } else {
+            print("提示：版本 {s} 无匹配 {s} 的预编译包，回退源码仓库安装\n", .{ v.version, triple });
+        }
+    }
     return addFromGit(alloc, o, repo, if (v.rev.len > 0) v.rev else null, if (v.checksum.len > 0) v.checksum else null, .{
         .registry = src.loc,
         .registry_sha256 = src.index_sha256,
         .registry_key = src.key_fingerprint,
         .constraint = want_ver orelse "",
     });
+}
+
+fn fetchArchiveBytes(alloc: std.mem.Allocator, loc: []const u8) ![]u8 {
+    const io = toolIo();
+    if (!isHttpUrl(loc)) {
+        return Io.Dir.cwd().readFileAlloc(io, loc, alloc, .limited(zip_unpack.max_zip_bytes)) catch return error.ArchiveFetchFailed;
+    }
+    var client: std.http.Client = .{ .allocator = alloc, .io = io };
+    defer client.deinit();
+    var body: std.Io.Writer.Allocating = .init(alloc);
+    errdefer body.deinit();
+    const res = client.fetch(.{
+        .location = .{ .url = loc },
+        .response_writer = &body.writer,
+        .method = .GET,
+    }) catch return error.ArchiveFetchFailed;
+    if (@intFromEnum(res.status) < 200 or @intFromEnum(res.status) >= 300) return error.ArchiveFetchFailed;
+    const out = try body.toOwnedSlice();
+    if (out.len > zip_unpack.max_zip_bytes) {
+        alloc.free(out);
+        return error.ArchiveTooLarge;
+    }
+    return out;
+}
+
+fn freeZipEntries(alloc: std.mem.Allocator, entries: []const zip_unpack.Entry) void {
+    for (entries) |e| {
+        alloc.free(e.path);
+        if (!e.is_dir) alloc.free(e.data);
+    }
+    alloc.free(entries);
+}
+
+fn sha256PrefixedHex(alloc: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    var d: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &d, .{});
+    return std.fmt.allocPrint(alloc, "sha256:{x}", .{d});
+}
+
+fn confirmPermDiff(alloc: std.mem.Allocator, name: []const u8, old_p: lock_mod.Perms, new_p: lock_mod.Perms, yes: bool) bool {
+    const d = lock_mod.permDiff(alloc, old_p, new_p);
+    if (!d.any()) return true;
+    print("{s}: 权限变化\n", .{name});
+    for (d.fs_added) |s| print("  + fs   {s}\n", .{s});
+    for (d.fs_removed) |s| print("  - fs   {s}\n", .{s});
+    for (d.http_added) |s| print("  + http {s}\n", .{s});
+    for (d.http_removed) |s| print("  - http {s}\n", .{s});
+    if (!yes and !allowPermissionsByEnv()) {
+        print("{s}: 权限变化需要确认——加 --yes 重新执行（未改动磁盘）\n", .{name});
+        return false;
+    }
+    return true;
+}
+
+/// 可回滚目录替换：旧目录 → `<dest>.zilt-old`；新目录 tmp → `<dest>`；失败回滚旧目录。
+fn replaceDirRollback(io: Io, tmp: []const u8, dest: []const u8) !void {
+    if (std.fs.path.dirname(dest)) |parent| Io.Dir.cwd().createDirPath(io, parent) catch {};
+    const old = try std.fmt.allocPrint(std.heap.page_allocator, "{s}.zilt-old", .{dest});
+    Io.Dir.cwd().deleteTree(io, old) catch {};
+    var had_old = false;
+    if (Io.Dir.cwd().access(io, dest, .{})) |_| {
+        Io.Dir.cwd().rename(dest, Io.Dir.cwd(), old, io) catch return error.MoveFailed;
+        had_old = true;
+    } else |_| {}
+    Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), dest, io) catch {
+        if (had_old) Io.Dir.cwd().rename(old, Io.Dir.cwd(), dest, io) catch {};
+        return error.MoveFailed;
+    };
+    Io.Dir.cwd().deleteTree(io, old) catch {};
+}
+
+/// 预编译 targets 包安装 / 更新统一执行器：双哈希/包 sha256 校验 → 安全解压 → manifest/权限校验 → 可回滚落盘 → lock。
+fn installFromTargetArchive(
+    alloc: std.mem.Allocator,
+    plugin_name: []const u8,
+    v: registry_mod.Version,
+    art: registry_mod.TargetArtifact,
+    archive_url: []const u8,
+    dest_root: []const u8,
+    yes: bool,
+    force: bool,
+    old_lock: ?lock_mod.Plugin,
+    prov: ProvInfo,
+) !InstallResult {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = toolIo();
+
+    Io.Dir.cwd().createDirPath(io, dest_root) catch return error.DestCreateFailed;
+    const tmp = try std.fmt.allocPrint(a, "{s}/.zilt-zip-tmp-{s}", .{ dest_root, plugin_name });
+    Io.Dir.cwd().deleteTree(io, tmp) catch {};
+    defer Io.Dir.cwd().deleteTree(io, tmp) catch {};
+
+    // 1. 下载/读取 zip 字节并校验 sha256（不通过绝不解压）
+    const zip_bytes = try fetchArchiveBytes(alloc, archive_url);
+    defer alloc.free(zip_bytes);
+    var digest_raw: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(zip_bytes, &digest_raw, .{});
+    const zip_hex = try std.fmt.allocPrint(a, "{x}", .{digest_raw}); // 裸 hex（与 checksumMatches 约定一致）
+    if (!checksumMatches(art.sha256, zip_hex)) {
+        print("zilt: 预编译包 sha256 不匹配（index {s} ≠ 实际 sha256:{s}）——拒绝安装\n", .{ art.sha256, zip_hex });
+        return error.ChecksumMismatch;
+    }
+
+    // 2. 安全解包（防 Zip Slip / 符号链接 / 炸弹 / CRC 篡改）
+    const entries = zip_unpack.parseZipEntries(a, zip_bytes) catch |e| {
+        print("zilt: 预编译包 zip 安全校验失败（{s}）——拒绝安装\n", .{@errorName(e)});
+        return e;
+    };
+    try zip_unpack.writeEntriesToDir(io, a, entries, tmp);
+
+    // 3. 解压目录 manifest 合法性与身份一致检查
+    const m = readManifest(a, tmp) catch {
+        print("zilt: 预编译包根目录缺少合法 zilt-plugin.json——拒绝安装\n", .{});
+        return error.ManifestInvalid;
+    };
+    if (!std.mem.eql(u8, m.name, plugin_name)) {
+        print("zilt: 预编译包插件名 {s} 与索引 {s} 不一致——拒绝安装\n", .{ m.name, plugin_name });
+        return error.NameChanged;
+    }
+
+    const tree_tmp = lock_mod.treeHashPath(io, a, tmp) catch return error.HashFailed;
+    if (art.tree_sha256) |want_tree| {
+        if (!checksumMatches(want_tree, tree_tmp)) {
+            print("zilt: 预编译包 tree_sha256 不匹配——拒绝安装\n", .{});
+            return error.ChecksumMismatch;
+        }
+    }
+
+    // 确保当前平台入口可执行（Linux/macOS 恢复 +x）
+    const cur_plat: plugin_manifest.Platforms = switch (@import("builtin").os.tag) {
+        .windows => .windows,
+        .macos => .macos,
+        else => .linux,
+    };
+    if (m.entry.forPlatform(cur_plat)) |erel| {
+        const epath = try std.fmt.allocPrint(a, "{s}/{s}", .{ tmp, erel });
+        zip_unpack.ensureExecutable(io, a, epath);
+    }
+
+    // 4. 目标路径与权限 diff / 覆盖策略
+    const dest = if (old_lock) |lk| lk.dir else try std.fmt.allocPrint(a, "{s}/{s}", .{ dest_root, m.name });
+    const new_perms = lock_mod.Perms{ .fs = m.fs_scopes, .http = m.http_scopes };
+    if (old_lock) |lk| {
+        if (!confirmPermDiff(alloc, plugin_name, lk.permissions, new_perms, yes)) return error.PermissionChanged;
+        try replaceDirRollback(io, tmp, dest);
+    } else {
+        if (Io.Dir.cwd().access(io, dest, .{})) |_| {
+            if (!force) {
+                print("zilt add: '{s}' 已存在（先删除或加 --force；升级用 plugin update）\n", .{dest});
+                return error.AlreadyInstalled;
+            }
+            if (!confirmPermDiff(alloc, plugin_name, .{}, new_perms, yes)) return error.PermissionChanged;
+            try replaceDirRollback(io, tmp, dest);
+        } else |_| {
+            try replaceDirRollback(io, tmp, dest);
+        }
+    }
+
+    const tree_final = lock_mod.treeHashPath(io, a, dest) catch tree_tmp;
+    // 返回给调用方的所有字段均深拷贝到外层 alloc（避免局部 arena deinit 后悬空）
+    const result: InstallResult = .{
+        .dir = try alloc.dupe(u8, dest),
+        .name = try alloc.dupe(u8, m.name),
+        .version = try alloc.dupe(u8, m.version),
+        .rev = try alloc.dupe(u8, if (v.rev.len > 0) v.rev else art.target),
+        .tree_sha256 = try alloc.dupe(u8, tree_final),
+        .manifest_sha256 = lock_mod.manifestHashPath(io, alloc, dest) catch "",
+        .permissions = .{
+            .fs = try dupStrListOwned(alloc, m.fs_scopes),
+            .http = try dupStrListOwned(alloc, m.http_scopes),
+        },
+        .prov = prov,
+        .target = try alloc.dupe(u8, art.target),
+        .archive_sha256 = try alloc.dupe(u8, art.sha256),
+    };
+    writeLockEntry(alloc, result, archive_url) catch |e| {
+        print("zilt: 写 plugins.lock.json 失败（{s}）\n", .{@errorName(e)});
+        return e;
+    };
+    return result;
+}
+
+fn dupStrListOwned(alloc: std.mem.Allocator, items: []const []const u8) ![]const []const u8 {
+    const out = try alloc.alloc([]const u8, items.len);
+    for (items, 0..) |it, i| out[i] = try alloc.dupe(u8, it);
+    return out;
 }
 
 fn allowPermissionsByEnv() bool {
@@ -626,6 +850,8 @@ fn writeLockEntry(alloc: std.mem.Allocator, r: InstallResult, source: []const u8
         .registry_sha256 = r.prov.registry_sha256,
         .registry_key = r.prov.registry_key,
         .constraint = r.prov.constraint,
+        .target = r.target,
+        .archive_sha256 = r.archive_sha256,
     });
     try lock_mod.writeAtomic(io, alloc, lock_mod.default_path, updated);
 }
@@ -776,6 +1002,8 @@ const PublishOpts = struct {
     registry: ?[]const u8 = null,
     sign_key: ?[]const u8 = null,
     sequence: ?u64 = null,
+    target_specs: []const []const u8 = &.{},
+    target_url_prefix: []const u8 = "",
 };
 
 fn writeTextAtomic(io: Io, alloc: std.mem.Allocator, path: []const u8, text: []const u8) !void {
@@ -816,6 +1044,24 @@ fn parsePublishArgs(args: []const []const u8) ?PublishOpts {
             i += 1;
             if (i >= args.len) return null;
             o.sequence = std.fmt.parseInt(u64, args[i], 10) catch return null;
+        } else if (std.mem.startsWith(u8, a, "--target=")) {
+            const list = std.heap.page_allocator.alloc([]const u8, o.target_specs.len + 1) catch return null;
+            @memcpy(list[0..o.target_specs.len], o.target_specs);
+            list[o.target_specs.len] = a["--target=".len..];
+            o.target_specs = list;
+        } else if (eqlStr(u8, a, "--target")) {
+            i += 1;
+            if (i >= args.len) return null;
+            const list = std.heap.page_allocator.alloc([]const u8, o.target_specs.len + 1) catch return null;
+            @memcpy(list[0..o.target_specs.len], o.target_specs);
+            list[o.target_specs.len] = args[i];
+            o.target_specs = list;
+        } else if (std.mem.startsWith(u8, a, "--target-url-prefix=")) {
+            o.target_url_prefix = a["--target-url-prefix=".len..];
+        } else if (eqlStr(u8, a, "--target-url-prefix")) {
+            i += 1;
+            if (i >= args.len) return null;
+            o.target_url_prefix = args[i];
         } else if (a.len > 0 and a[0] == '-') {
             return null;
         } else if (o.dir.len == 0) {
@@ -906,6 +1152,39 @@ fn writeRegistryAndSig(
     }
 }
 
+fn buildPublishTargets(a: std.mem.Allocator, o: PublishOpts) ![]const registry_mod.TargetArtifact {
+    if (o.target_specs.len == 0) return &.{};
+    const out = try a.alloc(registry_mod.TargetArtifact, o.target_specs.len);
+    for (o.target_specs, 0..) |spec, i| {
+        const eq = std.mem.indexOfScalar(u8, spec, '=') orelse return error.InvalidTargetSpec;
+        const name = spec[0..eq];
+        const zip_loc = spec[eq + 1 ..];
+        if (!registry_mod.validTargetName(name)) return error.InvalidTargetName;
+        for (out[0..i]) |prev| {
+            if (std.mem.eql(u8, prev.target, name)) return error.DuplicateTarget;
+        }
+        const io = toolIo();
+        const zip_bytes = Io.Dir.cwd().readFileAlloc(io, zip_loc, a, .limited(zip_unpack.max_zip_bytes)) catch return error.ZipNotFound;
+        const sha_hex = try sha256PrefixedHex(a, zip_bytes);
+        // 提前校验 zip 可安全解压且根目录包含 zilt-plugin.json
+        const entries = zip_unpack.parseZipEntries(a, zip_bytes) catch return error.InvalidZipPackage;
+        var has_manifest = false;
+        for (entries) |e| {
+            if (!e.is_dir and std.mem.eql(u8, e.path, "zilt-plugin.json")) has_manifest = true;
+        }
+        if (!has_manifest) return error.ZipMissingManifest;
+
+        const fname = std.fs.path.basename(zip_loc);
+        const url: []const u8 = if (o.target_url_prefix.len > 0) blk: {
+            const prefix = std.mem.trimEnd(u8, o.target_url_prefix, "/");
+            break :blk try std.fmt.allocPrint(a, "{s}/{s}", .{ prefix, fname });
+        } else try a.dupe(u8, fname);
+
+        out[i] = .{ .target = name, .url = url, .sha256 = sha_hex };
+    }
+    return out;
+}
+
 fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
     if (args.len == 0 or eqlStr(u8, args[0], "--help") or eqlStr(u8, args[0], "-h")) {
         print(
@@ -916,6 +1195,8 @@ fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             \\  --sign-key 写入后同时生成 <registry>.sig（可用 ZILT_REGISTRY_SIGN_KEY / ZILT_SIGN_KEY 替代；
             \\             逗号分隔多个种子生成多签信封，便于公钥轮换）
             \\  --sequence 显式指定单调序号（必须 > 既有非零 sequence）
+            \\  --target   追加预编译平台包条目，格式 `<os-arch>=<本地 zip>`（可多次），离线计算 zip sha256
+            \\  --target-url-prefix 可选下载 URL 前缀（未指定时 url 为 zip 文件名相对路径）
             \\  无输出参数  → 单插件 v2 registry JSON 打印到 stdout
             \\
         , .{});
@@ -1007,6 +1288,10 @@ fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
         return 1;
     };
     const checksum = std.fmt.allocPrint(a, "sha256:{s}", .{tree}) catch return 1;
+    const pub_targets = buildPublishTargets(a, o) catch |e| {
+        print("zilt plugin publish: --target 参数或 zip 包无效（{s}）——请检查 `<os-arch>=<本地 zip>` 格式及包根 zilt-plugin.json\n", .{@errorName(e)});
+        return 1;
+    };
     const new_version = registry_mod.Version{
         .version = m.version,
         .rev = rev,
@@ -1015,6 +1300,7 @@ fn cmdPublish(alloc: std.mem.Allocator, args: []const []u8) !u8 {
         .min_zilt = @import("zilt").version,
         .sandbox = @tagName(m.sandbox),
         .description = m.description,
+        .targets = pub_targets,
     };
 
     var plugins: std.ArrayListUnmanaged(registry_mod.Plugin) = .empty;
@@ -1760,6 +2046,14 @@ fn updateOne(
                             .registry_key = src.key_fingerprint,
                             .constraint = entry.constraint,
                         };
+                        // 若新版本提供匹配当前平台的预编译包，优先走预编译包升级（权限 diff 在函数内确认）
+                        const triple_u = registry_mod.currentTargetTriple();
+                        if (v.targets.len > 0) {
+                            if (registry_mod.selectTarget(v.targets, triple_u)) |art_u| {
+                                const art_url_u = registry_mod.resolveRepo(alloc, src.reg, art_u.url) catch art_u.url;
+                                return installFromTargetArchive(alloc, entry.name, v, art_u, art_url_u, std.fs.path.dirname(entry.dir) orelse "plugins", yes, true, entry, prov);
+                            }
+                        }
                     } else if (rev_override == null and entry.constraint.len > 0) {
                         print("{s}: registry 无满足约束 '{s}' 的兼容版本——中止\n", .{ entry.name, entry.constraint });
                         return error.VersionNotFound;
@@ -2169,6 +2463,10 @@ fn cmdInfo(alloc: std.mem.Allocator, args: []const []u8) !u8 {
             if (v.rev.len > 0) v.rev else "-",
             if (v.checksum.len > 0) v.checksum else "-",
         });
+        if (v.targets.len > 0) {
+            print("      targets: ", .{});
+            for (v.targets, 0..) |t, ti| print("{s}{s}", .{ t.target, if (ti + 1 < v.targets.len) ", " else "\n" });
+        }
         if (v.permissions.fs.len > 0 or v.permissions.http.len > 0) {
             for (v.permissions.fs) |s| print("      fs   {s}\n", .{s});
             for (v.permissions.http) |s| print("      http {s}\n", .{s});

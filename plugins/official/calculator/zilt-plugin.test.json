@@ -1,0 +1,36 @@
+{
+  "calls": [
+    {
+      "name": "eval",
+      "arguments": {
+        "expression": "1+2*3"
+      },
+      "expect": {
+        "text": "{\"value\":7,\"formatted\":\"7\"}"
+      }
+    },
+    {
+      "name": "eval",
+      "arguments": {
+        "expression": "(1+2)*3"
+      },
+      "expect": {
+        "text": "{\"value\":9,\"formatted\":\"9\"}"
+      }
+    },
+    {
+      "name": "eval",
+      "arguments": {
+        "expression": "1/0"
+      },
+      "expectError": "DivisionByZero"
+    },
+    {
+      "name": "eval",
+      "arguments": {
+        "expression": "1+*2"
+      },
+      "expectError": "InvalidExpression"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "calls": [
+    {
+      "name": "status",
+      "arguments": {},
+      "expect": {
+        "text": "{\"version\":1,\"root\":\"notes/\",\"extension\":\".md\",\"maxContentBytes\":262144}"
+      }
+    },
+    {
+      "name": "write",
+      "arguments": {
+        "name": "../escape",
+        "content": "x"
+      },
+      "expectError": "InvalidName"
+    },
+    {
+      "name": "write",
+      "arguments": {
+        "name": "ok",
+        "content": 123
+      },
+      "expectError": "InvalidArgs"
+    },
+    {
+      "name": "read",
+      "arguments": {},
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

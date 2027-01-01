@@ -62,5 +62,24 @@
   "permissions": {
     "fs": [],
     "http": []
+  },
+  "platformSupport": {
+    "windows": {
+      "level": "full"
+    },
+    "macos": {
+      "level": "full"
+    },
+    "linux": {
+      "level": "full"
+    },
+    "ios": {
+      "level": "none",
+      "notes": "进程外插件仅支持桌面三端"
+    },
+    "android": {
+      "level": "none",
+      "notes": "进程外插件仅支持桌面三端"
+    }
   }
 }

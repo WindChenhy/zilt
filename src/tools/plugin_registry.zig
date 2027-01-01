@@ -45,7 +45,19 @@ pub const Error = error{
     PluginRemoved,
     VersionRemoved,
     VersionTampered,
+    InvalidTargets,
     OutOfMemory,
+};
+
+/// 预编译平台产物条目（可选；url 支持绝对 http(s) URL 或相对 registry 的路径）。
+pub const TargetArtifact = struct {
+    /// `<os>-<arch>`（如 `windows-x64`、`macos-arm64`）或 `macos-universal`。
+    target: []const u8,
+    url: []const u8,
+    /// zip 压缩包字节 SHA-256（`"sha256:<64hex>"`）。
+    sha256: []const u8,
+    /// 可选解压后目录工作树 `treeHashPath` 交叉校验值。
+    tree_sha256: ?[]const u8 = null,
 };
 
 pub const Version = struct {
@@ -58,6 +70,8 @@ pub const Version = struct {
     min_zilt: []const u8 = "",
     sandbox: []const u8 = "",
     description: []const u8 = "",
+    /// 可选预编译平台包列表（空 = 仅源码/git 通道）。
+    targets: []const TargetArtifact = &.{},
 };
 
 pub const Plugin = struct {
@@ -274,6 +288,7 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Registry {
                     if (!validMinZilt(min_zilt)) return error.InvalidMinZilt;
                     if (!validSandbox(sandbox)) return error.InvalidSandbox;
                 }
+                const targets = try parseTargets(alloc, vo, is_v2);
                 versions.append(alloc, .{
                     .version = try alloc.dupe(u8, ver),
                     .rev = try optStrDup(alloc, vo, "rev"),
@@ -282,6 +297,7 @@ pub fn parse(alloc: std.mem.Allocator, text: []const u8) Error!Registry {
                     .min_zilt = min_zilt,
                     .sandbox = sandbox,
                     .description = try optStrDup(alloc, vo, "description"),
+                    .targets = targets,
                 }) catch return error.OutOfMemory;
             }
         }
@@ -313,6 +329,84 @@ pub fn validChecksum(s: []const u8) bool {
         if (!std.ascii.isHex(c)) return false;
     }
     return true;
+}
+
+/// target 平台名：`<os>-<arch>`（os ∈ windows|linux|macos，arch 为 `[a-z0-9]+`；总长 ≤32）。
+pub fn validTargetName(name: []const u8) bool {
+    if (name.len < 3 or name.len > 32) return false;
+    const dash = std.mem.indexOfScalar(u8, name, '-') orelse return false;
+    const os_part = name[0..dash];
+    const arch_part = name[dash + 1 ..];
+    const ok_os = std.mem.eql(u8, os_part, "windows") or std.mem.eql(u8, os_part, "linux") or std.mem.eql(u8, os_part, "macos");
+    if (!ok_os or arch_part.len == 0) return false;
+    for (arch_part) |c| {
+        if (!((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9'))) return false;
+    }
+    return true;
+}
+
+fn parseTargets(alloc: std.mem.Allocator, vo: std.json.ObjectMap, is_v2: bool) Error![]const TargetArtifact {
+    const tv = vo.get("targets") orelse return &.{};
+    if (tv == .null) return &.{};
+    if (tv != .array) return error.InvalidTargets;
+    if (tv.array.items.len == 0) return &.{};
+    const out = alloc.alloc(TargetArtifact, tv.array.items.len) catch return error.OutOfMemory;
+    for (tv.array.items, 0..) |item, i| {
+        if (item != .object) return error.InvalidTargets;
+        const o = item.object;
+        const tv_s = optStrDup(alloc, o, "target") catch return error.OutOfMemory;
+        if (!validTargetName(tv_s)) return error.InvalidTargets;
+        const url_s = optStrDup(alloc, o, "url") catch return error.OutOfMemory;
+        if (!validRepo(url_s)) return error.InvalidTargets;
+        const sha_s = optStrDup(alloc, o, "sha256") catch return error.OutOfMemory;
+        if (!validChecksum(sha_s)) return error.InvalidTargets;
+        var tree_s: ?[]const u8 = null;
+        if (o.get("tree_sha256")) |raw_tree| {
+            if (raw_tree != .null) {
+                if (raw_tree != .string) return error.InvalidTargets;
+                if (raw_tree.string.len > 0) {
+                    if (!validChecksum(raw_tree.string)) return error.InvalidTargets;
+                    tree_s = alloc.dupe(u8, raw_tree.string) catch return error.OutOfMemory;
+                }
+            }
+        }
+        for (out[0..i]) |prev| {
+            if (std.mem.eql(u8, prev.target, tv_s)) return error.InvalidTargets;
+        }
+        out[i] = .{ .target = tv_s, .url = url_s, .sha256 = sha_s, .tree_sha256 = tree_s };
+    }
+    _ = is_v2;
+    return out;
+}
+
+/// 当前 CLI 进程的平台 target 标识（编译期常量字符串）。
+pub fn currentTargetTriple() []const u8 {
+    const builtin = @import("builtin");
+    const os_s: []const u8 = switch (builtin.os.tag) {
+        .windows => "windows",
+        .macos => "macos",
+        .linux => "linux",
+        else => @tagName(builtin.os.tag),
+    };
+    const arch_s: []const u8 = switch (builtin.cpu.arch) {
+        .x86_64 => "x64",
+        .aarch64 => "arm64",
+        else => @tagName(builtin.cpu.arch),
+    };
+    return std.fmt.comptimePrint("{s}-{s}", .{ os_s, arch_s });
+}
+
+/// 在预编译 targets 中挑选目标平台产物：精确 `<os>-<arch>` 优先，macOS 其次回退 `macos-universal`。
+pub fn selectTarget(targets: []const TargetArtifact, triple: []const u8) ?TargetArtifact {
+    for (targets) |t| {
+        if (std.mem.eql(u8, t.target, triple)) return t;
+    }
+    if (std.mem.eql(u8, triple, "macos-arm64") or std.mem.eql(u8, triple, "macos-x64")) {
+        for (targets) |t| {
+            if (std.mem.eql(u8, t.target, "macos-universal")) return t;
+        }
+    }
+    return null;
 }
 
 fn validSandbox(s: []const u8) bool {
@@ -383,6 +477,7 @@ const RenderVersion = struct {
     min_zilt: []const u8,
     sandbox: []const u8,
     description: []const u8,
+    targets: ?[]const TargetArtifact = null,
 };
 const RenderPlugin = struct {
     name: []const u8,
@@ -434,6 +529,16 @@ pub fn render(alloc: std.mem.Allocator, registry: Registry) Error![]u8 {
         }.lessThan);
         const out_versions = a.alloc(RenderVersion, versions.len) catch return error.OutOfMemory;
         for (versions, 0..) |v, j| {
+            var sorted_targets: ?[]const TargetArtifact = null;
+            if (v.targets.len > 0) {
+                const ts = a.dupe(TargetArtifact, v.targets) catch return error.OutOfMemory;
+                std.mem.sort(TargetArtifact, ts, {}, struct {
+                    fn lessThan(_: void, x: TargetArtifact, y: TargetArtifact) bool {
+                        return std.mem.order(u8, x.target, y.target) == .lt;
+                    }
+                }.lessThan);
+                sorted_targets = ts;
+            }
             out_versions[j] = .{
                 .version = v.version,
                 .rev = v.rev,
@@ -445,6 +550,7 @@ pub fn render(alloc: std.mem.Allocator, registry: Registry) Error![]u8 {
                 .min_zilt = v.min_zilt,
                 .sandbox = v.sandbox,
                 .description = v.description,
+                .targets = sorted_targets,
             };
         }
         out_plugins[i] = .{
@@ -694,6 +800,20 @@ pub fn verifyTransition(prev: Registry, next: Registry) Error!void {
             const nv = found orelse return error.VersionRemoved;
             if (!std.mem.eql(u8, nv.checksum, pv.checksum) or !std.mem.eql(u8, nv.rev, pv.rev)) {
                 return error.VersionTampered;
+            }
+            // 已发布的预编译 targets 不可删除或篡改 url/sha256（允许追加新的平台 target）
+            for (pv.targets) |pt| {
+                var found_t = false;
+                for (nv.targets) |nt| {
+                    if (std.mem.eql(u8, nt.target, pt.target)) {
+                        found_t = true;
+                        if (!std.mem.eql(u8, nt.url, pt.url) or !std.mem.eql(u8, nt.sha256, pt.sha256)) {
+                            return error.VersionTampered;
+                        }
+                        break;
+                    }
+                }
+                if (!found_t) return error.VersionTampered;
             }
         }
     }
@@ -1207,4 +1327,80 @@ test "v0.13.0: 多源列表优先级去重回退与合并搜索" {
 
     const hits = try mergedSearch(a, &sources, "");
     try testing.expectEqual(@as(usize, 3), hits.len); // dup 去重为 1 条，总 3 个插件
+}
+
+test "registry v2 targets：解析、渲染排序与未声明时不输出" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const no_targets_json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"min_zilt\":\"1.0.0\",\"checksum\":\"" ++ "sha256:" ++ "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ++ "\"}]}]}";
+    const r0 = try parse(a, no_targets_json);
+    const rendered0 = try render(a, r0);
+    try testing.expect(std.mem.indexOf(u8, rendered0, "targets") == null);
+
+    const json_text = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"" ++ "sha256:" ++ "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ++ "\",\"min_zilt\":\"1.0.0\",\"targets\":[" ++
+        "{\"target\":\"windows-x64\",\"url\":\"https://cdn.example.com/w.zip\",\"sha256\":\"" ++ "sha256:" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}," ++
+        "{\"target\":\"macos-arm64\",\"url\":\"m.zip\",\"sha256\":\"" ++ "sha256:" ++ "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}" ++
+        "]}]}]}";
+    const r1 = try parse(a, json_text);
+    try testing.expectEqual(@as(usize, 2), r1.plugins[0].versions[0].targets.len);
+    const rendered1 = try render(a, r1);
+    // targets 按名字典序排序：macos-arm64 在 windows-x64 前
+    const pos_m = std.mem.indexOf(u8, rendered1, "macos-arm64").?;
+    const pos_w = std.mem.indexOf(u8, rendered1, "windows-x64").?;
+    try testing.expect(pos_m < pos_w);
+    try testing.expect(std.mem.indexOf(u8, rendered1, "tree_sha256") == null);
+
+    // 再次解析渲染结果，语义等价
+    const r2 = try parse(a, rendered1);
+    try testing.expectEqual(@as(usize, 2), r2.plugins[0].versions[0].targets.len);
+
+    // selectTarget 匹配与 macOS universal 回退
+    const tsel = selectTarget(r2.plugins[0].versions[0].targets, "windows-x64");
+    try testing.expect(tsel != null);
+    try testing.expectEqualStrings("windows-x64", tsel.?.target);
+    try testing.expect(selectTarget(r2.plugins[0].versions[0].targets, "linux-x64") == null);
+
+    const uni_json = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"min_zilt\":\"1.0.0\",\"checksum\":\"" ++ "sha256:" ++ "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ++ "\",\"targets\":[{\"target\":\"macos-universal\",\"url\":\"u.zip\",\"sha256\":\"" ++ "sha256:" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]}]}]}";
+    const ru = try parse(a, uni_json);
+    try testing.expectEqualStrings("macos-universal", selectTarget(ru.plugins[0].versions[0].targets, "macos-arm64").?.target);
+}
+
+test "registry v2 targets：非法格式与 verifyTransition 防篡改" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base_pre = "{\"version\":2,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"" ++ "sha256:" ++ "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ++ "\",\"min_zilt\":\"1.0.0\",\"targets\":[";
+    const base_post = "]}]}]}";
+    const bad_cases = [_][]const u8{
+        "{\"target\":\"bados-x64\",\"url\":\"u\",\"sha256\":\"" ++ "sha256:" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}",
+        "{\"target\":\"windows-\",\"url\":\"u\",\"sha256\":\"" ++ "sha256:" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}",
+        "{\"target\":\"windows-x64\",\"url\":\"\",\"sha256\":\"" ++ "sha256:" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}",
+        "{\"target\":\"windows-x64\",\"url\":\"u\",\"sha256\":\"bad\"}",
+        "{\"target\":\"windows-x64\",\"url\":\"u\"}",
+        "{\"target\":\"windows-x64\",\"url\":\"u\",\"sha256\":\"" ++ "sha256:" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"tree_sha256\":\"bad\"}",
+        // 重复 target
+        "{\"target\":\"windows-x64\",\"url\":\"u1\",\"sha256\":\"" ++ "sha256:" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},{\"target\":\"windows-x64\",\"url\":\"u2\",\"sha256\":\"" ++ "sha256:" ++ "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}",
+    };
+    for (bad_cases) |bc| {
+        const doc = try std.fmt.allocPrint(a, "{s}{s}{s}", .{ base_pre, bc, base_post });
+        try testing.expectError(error.InvalidTargets, parse(a, doc));
+    }
+
+    const doc_a = "{\"version\":2,\"sequence\":1,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"min_zilt\":\"1.0.0\",\"targets\":[{\"target\":\"windows-x64\",\"url\":\"w.zip\",\"sha256\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}]}]}]}";
+    const prev = try parse(a, doc_a);
+    // 不变通过
+    try verifyTransition(prev, prev);
+    // 改 sha256 → VersionTampered
+    const doc_bad_sha = "{\"version\":2,\"sequence\":1,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"min_zilt\":\"1.0.0\",\"targets\":[{\"target\":\"windows-x64\",\"url\":\"w.zip\",\"sha256\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}]}]}]}";
+    const p_bad_sha = try parse(a, doc_bad_sha);
+    try testing.expectError(error.VersionTampered, verifyTransition(prev, p_bad_sha));
+    // 删除 target → VersionTampered
+    const doc_del = "{\"version\":2,\"sequence\":1,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"min_zilt\":\"1.0.0\"}]}]}";
+    const p_del = try parse(a, doc_del);
+    try testing.expectError(error.VersionTampered, verifyTransition(prev, p_del));
+    // 追加新平台 target → 允许
+    const doc_add = "{\"version\":2,\"sequence\":1,\"plugins\":[{\"name\":\"p\",\"repo\":\"r\",\"versions\":[{\"version\":\"1.0.0\",\"checksum\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"min_zilt\":\"1.0.0\",\"targets\":[{\"target\":\"windows-x64\",\"url\":\"w.zip\",\"sha256\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},{\"target\":\"linux-x64\",\"url\":\"l.zip\",\"sha256\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}]}]}]}";
+    const p_add = try parse(a, doc_add);
+    try verifyTransition(prev, p_add);
 }

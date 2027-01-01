@@ -1309,6 +1309,43 @@ const runtime_js_head =
     \\  const evalWaiters = new Map();
     \\  let evalId = 1;
     \\  const builtin = (method, args) => window.zilt.invoke(method, args ?? {});
+    \\  // v1.x 插件平台统一调用路由：仅当后端未命中（UnknownCommand）且方法名严格为
+    \\  // <plugin>.<command> 时，才在原生插件表中查找同名插件并透明转发；其余一律原样 reject。
+    \\  // 首段正则不含下划线，因此 `__zilt.*` 内置调用永不进入 fallback（杜绝递归）。
+    \\  const matchPluginInvoke = (method, err) => {
+    \\    if (!err || err.message !== 'UnknownCommand') return null;
+    \\    if (typeof method !== 'string') return null;
+    \\    const m = /^([a-z][a-z0-9-]{0,31})\.([A-Za-z0-9_-]{1,64})$/.exec(method);
+    \\    return m ? { plugin: m[1], command: m[2] } : null;
+    \\  };
+    \\  const runNativeFallback = (target, args, resolve, reject, origErr) => {
+    \\    let listP;
+    \\    try {
+    \\      listP = builtin('__zilt.nativePlugins', { action: 'list' });
+    \\    } catch (_) {
+    \\      reject(origErr);
+    \\      return;
+    \\    }
+    \\    Promise.resolve(listP).then((raw) => {
+    \\      let list = raw;
+    \\      if (typeof raw === 'string') {
+    \\        try { list = JSON.parse(raw); } catch (_) { list = []; }
+    \\      }
+    \\      if (!Array.isArray(list)) { reject(origErr); return; }
+    \\      const item = list.find((it) => it && it.name === target.plugin);
+    \\      if (!item) { reject(origErr); return; }
+    \\      let cmds = item.commands;
+    \\      if (typeof cmds === 'string') {
+    \\        try { cmds = JSON.parse(cmds); } catch (_) { cmds = []; }
+    \\      }
+    \\      const hasCmd = Array.isArray(cmds) && cmds.some((c) => (typeof c === 'string' ? c : (c && c.name)) === target.command);
+    \\      if (!hasCmd || !window.zilt.nativePlugins || typeof window.zilt.nativePlugins.invoke !== 'function') {
+    \\        reject(origErr);
+    \\        return;
+    \\      }
+    \\      Promise.resolve(window.zilt.nativePlugins.invoke(target.plugin, target.command, args)).then(resolve, reject);
+    \\    }, () => reject(origErr));
+    \\  };
     \\  const winApi = (action, extra) => builtin('__zilt.window', Object.assign({ action }, extra ?? {}));
     \\  // v0.12.2：移动端异步消息对话框公共请求（结果经 mobileDialog 事件配对；
     \\  // 参数非法 / 无宿主在 catch 中显式返回 {ok:false,error}，不让 Promise 悬空）。
@@ -1439,7 +1476,12 @@ const runtime_js_head =
     \\  window.zilt = {
     \\    invoke: (method, args) => new Promise((resolve, reject) => {
     \\      const id = nextId++;
-    \\      resolvers.set(id, { resolve, reject });
+    \\      const onReject = (err) => {
+    \\        const target = matchPluginInvoke(method, err);
+    \\        if (!target) { reject(err); return; }
+    \\        runNativeFallback(target, args, resolve, reject, err);
+    \\      };
+    \\      resolvers.set(id, { resolve, reject: onReject });
     \\      if (isoSrc) {
     \\        // isolation：等签名（iframe 未挂载就绪时 isoSeal 自旋重试），{n,s} 随 invoke 发出
     \\        isoSeal(method, args ?? {}).then((sealed) => {

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generated_by": "scripts/gen-official-index.mjs",
-  "count": 10,
+  "count": 30,
   "plugins": [
     {
       "name": "archive",
@@ -17,6 +17,30 @@
           "appData/**"
         ],
         "http": []
+      },
+      "entry": {
+        "windows": "bin/archive.mjs",
+        "linux": "bin/archive.mjs",
+        "macos": "bin/archive.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
       }
     },
     {
@@ -33,6 +57,149 @@
           "appData/**"
         ],
         "http": []
+      },
+      "entry": {
+        "windows": "bin/backup.mjs",
+        "linux": "bin/backup.mjs",
+        "macos": "bin/backup.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
+      }
+    },
+    {
+      "name": "calculator",
+      "version": "1.0.0",
+      "description": "算术表达式求值官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "eval"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/calculator.exe",
+        "linux": "bin/calculator",
+        "macos": "bin/calculator"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "color",
+      "version": "1.0.0",
+      "description": "CSS 颜色解析 / 格式转换 / WCAG 对比度计算官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "parse",
+        "format",
+        "contrast"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/color.exe",
+        "linux": "bin/color",
+        "macos": "bin/color"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "compress",
+      "version": "1.0.0",
+      "description": "gzip 压缩 / 解压（内存与 appData 文件）官方插件（纯 Zig 二进制、文件经 zilt/fs、无 Node 运行时依赖）",
+      "category": "文件与归档",
+      "commands": [
+        "gzip",
+        "gunzip",
+        "gzipFile",
+        "gunzipFile",
+        "status"
+      ],
+      "permissions": {
+        "fs": [
+          "appData/**"
+        ],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/compress.exe",
+        "linux": "bin/compress",
+        "macos": "bin/compress"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
       }
     },
     {
@@ -47,6 +214,30 @@
       "permissions": {
         "fs": [],
         "http": []
+      },
+      "entry": {
+        "windows": "bin/cron.mjs",
+        "linux": "bin/cron.mjs",
+        "macos": "bin/cron.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
       }
     },
     {
@@ -63,6 +254,108 @@
       "permissions": {
         "fs": [],
         "http": []
+      },
+      "entry": {
+        "windows": "bin/crypto.mjs",
+        "linux": "bin/crypto.mjs",
+        "macos": "bin/crypto.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
+      }
+    },
+    {
+      "name": "data-convert",
+      "version": "1.0.0",
+      "description": "JSON 对象数组与 CSV/TSV 互转官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "jsonToCsv",
+        "csvToJson"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/data-convert.exe",
+        "linux": "bin/data-convert",
+        "macos": "bin/data-convert"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "datetime",
+      "version": "1.0.0",
+      "description": "UTC 日期时间解析 / 格式化 / 加减 / 差值官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "parse",
+        "format",
+        "add",
+        "diff"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/datetime.exe",
+        "linux": "bin/datetime",
+        "macos": "bin/datetime"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
       }
     },
     {
@@ -77,6 +370,111 @@
       "permissions": {
         "fs": [],
         "http": []
+      },
+      "entry": {
+        "windows": "bin/diff.mjs",
+        "linux": "bin/diff.mjs",
+        "macos": "bin/diff.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
+      }
+    },
+    {
+      "name": "dotenv",
+      "version": "1.0.0",
+      "description": ".env 解析与确定性序列化官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "parse",
+        "serialize"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/dotenv.exe",
+        "linux": "bin/dotenv",
+        "macos": "bin/dotenv"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "excel",
+      "version": "1.0.0",
+      "description": "最小 XLSX 读写官方插件（纯 Zig 二进制、文件经 zilt/fs、无 Node 运行时依赖）",
+      "category": "文件与归档",
+      "commands": [
+        "writeXlsx",
+        "writeXlsxFile",
+        "readXlsx",
+        "readXlsxFile",
+        "status"
+      ],
+      "permissions": {
+        "fs": [
+          "appData/**"
+        ],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/excel.exe",
+        "linux": "bin/excel",
+        "macos": "bin/excel"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
       }
     },
     {
@@ -94,6 +492,107 @@
         "http": [
           "https://api.github.com/**"
         ]
+      },
+      "entry": {
+        "windows": "bin/github.mjs",
+        "linux": "bin/github.mjs",
+        "macos": "bin/github.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
+      }
+    },
+    {
+      "name": "image-info",
+      "version": "1.0.0",
+      "description": "PNG / JPEG / GIF / WebP / BMP 尺寸探测官方插件（纯 Zig 二进制、文件经 zilt/fs、无 Node 运行时依赖）",
+      "category": "文件与归档",
+      "commands": [
+        "probe",
+        "status"
+      ],
+      "permissions": {
+        "fs": [
+          "appData/**"
+        ],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/image-info.exe",
+        "linux": "bin/image-info",
+        "macos": "bin/image-info"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "json-schema",
+      "version": "1.0.0",
+      "description": "JSON Schema 常用子集校验官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "validate"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/json-schema.exe",
+        "linux": "bin/json-schema",
+        "macos": "bin/json-schema"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
       }
     },
     {
@@ -109,6 +608,30 @@
         "http": [
           "https://api.openai.com/**"
         ]
+      },
+      "entry": {
+        "windows": "bin/llm.mjs",
+        "linux": "bin/llm.mjs",
+        "macos": "bin/llm.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
       }
     },
     {
@@ -124,6 +647,151 @@
       "permissions": {
         "fs": [],
         "http": []
+      },
+      "entry": {
+        "windows": "bin/markdown.mjs",
+        "linux": "bin/markdown.mjs",
+        "macos": "bin/markdown.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
+      }
+    },
+    {
+      "name": "mime",
+      "version": "1.0.0",
+      "description": "MIME 类型识别与 Content-Type 解析官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "detect",
+        "parseContentType"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/mime.exe",
+        "linux": "bin/mime",
+        "macos": "bin/mime"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "notes",
+      "version": "1.0.0",
+      "description": "appData Markdown 笔记存取与全文搜索官方插件（纯 Zig 二进制、文件经 zilt/fs、无 Node 运行时依赖）",
+      "category": "文件与归档",
+      "commands": [
+        "write",
+        "read",
+        "list",
+        "search",
+        "status"
+      ],
+      "permissions": {
+        "fs": [
+          "appData/**"
+        ],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/notes.exe",
+        "linux": "bin/notes",
+        "macos": "bin/notes"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "path-tools",
+      "version": "1.0.0",
+      "description": "跨平台路径规范化 / 拆分 / 文件名清洗 / 安全相对路径校验官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "normalize",
+        "split",
+        "sanitizeFilename",
+        "isSafeRelative"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/path-tools.exe",
+        "linux": "bin/path-tools",
+        "macos": "bin/path-tools"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
       }
     },
     {
@@ -139,6 +807,191 @@
         "http": [
           "https://**"
         ]
+      },
+      "entry": {
+        "windows": "bin/rss.mjs",
+        "linux": "bin/rss.mjs",
+        "macos": "bin/rss.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
+      }
+    },
+    {
+      "name": "s3",
+      "version": "1.0.0",
+      "description": "AWS Signature V4 与 S3 对象存取官方插件（纯 Zig 二进制、网络经 zilt/http、凭据仅读环境变量）",
+      "category": "外部服务",
+      "commands": [
+        "signRequest",
+        "listObjects",
+        "putObject",
+        "getObject",
+        "status"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": [
+          "https://**"
+        ]
+      },
+      "entry": {
+        "windows": "bin/s3.exe",
+        "linux": "bin/s3",
+        "macos": "bin/s3"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "semver",
+      "version": "1.0.0",
+      "description": "SemVer 2.0 解析 / 比较 / 范围满足 / 版本升级官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "parse",
+        "compare",
+        "satisfies",
+        "bump"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/semver.exe",
+        "linux": "bin/semver",
+        "macos": "bin/semver"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "template",
+      "version": "1.0.0",
+      "description": "轻量占位符模板渲染官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "render",
+        "placeholders"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/template.exe",
+        "linux": "bin/template",
+        "macos": "bin/template"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "text-utils",
+      "version": "1.0.0",
+      "description": "文本统计 / 命名风格转换 / slugify / UTF-8 安全截断官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "stats",
+        "case",
+        "slugify",
+        "truncate"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/text-utils.exe",
+        "linux": "bin/text-utils",
+        "macos": "bin/text-utils"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
       }
     },
     {
@@ -158,6 +1011,196 @@
         "http": [
           "https://**"
         ]
+      },
+      "entry": {
+        "windows": "bin/upload.mjs",
+        "linux": "bin/upload.mjs",
+        "macos": "bin/upload.mjs"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        },
+        "android": {
+          "level": "none",
+          "notes": "进程外插件仅支持桌面三端"
+        }
+      }
+    },
+    {
+      "name": "uuid",
+      "version": "1.0.0",
+      "description": "UUID v4 / v7 生成、解析与校验官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "generate",
+        "validate"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/uuid.exe",
+        "linux": "bin/uuid",
+        "macos": "bin/uuid"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "validate",
+      "version": "1.0.0",
+      "description": "邮箱 / URL / IPv4 / 主机名 / Luhn / JSON 格式校验官方插件（纯 Zig 二进制、零权限、无 Node 运行时依赖）",
+      "category": "文本与数据",
+      "commands": [
+        "email",
+        "url",
+        "ipv4",
+        "hostname",
+        "luhn",
+        "json"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/validate.exe",
+        "linux": "bin/validate",
+        "macos": "bin/validate"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "vault",
+      "version": "1.0.0",
+      "description": "跨平台口令加密 KV 保险库官方插件（纯 Zig 二进制、Argon2id + XChaCha20-Poly1305，全部文件访问经 zilt/fs，无 Node 运行时依赖）",
+      "category": "安全与凭据",
+      "commands": [
+        "create",
+        "open",
+        "set",
+        "get",
+        "delete",
+        "keys",
+        "lock",
+        "status"
+      ],
+      "permissions": {
+        "fs": [
+          "appData/**"
+        ],
+        "http": []
+      },
+      "entry": {
+        "windows": "bin/vault.exe",
+        "linux": "bin/vault",
+        "macos": "bin/vault"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
+      }
+    },
+    {
+      "name": "webhook",
+      "version": "1.0.0",
+      "description": "HTTPS Webhook JSON POST 官方插件（纯 Zig 二进制、网络经 zilt/http、无 Node 运行时依赖）",
+      "category": "外部服务",
+      "commands": [
+        "postJson",
+        "status"
+      ],
+      "permissions": {
+        "fs": [],
+        "http": [
+          "https://**"
+        ]
+      },
+      "entry": {
+        "windows": "bin/webhook.exe",
+        "linux": "bin/webhook",
+        "macos": "bin/webhook"
+      },
+      "platformSupport": {
+        "windows": {
+          "level": "full"
+        },
+        "macos": {
+          "level": "full"
+        },
+        "linux": {
+          "level": "full"
+        },
+        "ios": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        },
+        "android": {
+          "level": "none",
+          "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+        }
       }
     }
   ]

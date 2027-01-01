@@ -1,0 +1,38 @@
+{
+  "calls": [
+    {
+      "name": "split",
+      "arguments": {
+        "path": "dir/file.tar.gz"
+      },
+      "expect": {
+        "text": "{\"dir\":\"dir\",\"base\":\"file.tar.gz\",\"stem\":\"file.tar\",\"ext\":\".gz\"}"
+      }
+    },
+    {
+      "name": "normalize",
+      "arguments": {
+        "path": "/a//b/./c/../d"
+      },
+      "expect": {
+        "text": "{\"path\":\"/a/b/d\"}"
+      }
+    },
+    {
+      "name": "isSafeRelative",
+      "arguments": {
+        "path": "../escape"
+      },
+      "expect": {
+        "text": "{\"safe\":false,\"reason\":\"dot_segment\"}"
+      }
+    },
+    {
+      "name": "normalize",
+      "arguments": {
+        "path": ""
+      },
+      "expectError": "InvalidPath"
+    }
+  ]
+}

@@ -34,7 +34,7 @@ features:
     details: "Windows / macOS / Linux（默认 GTK4）桌面三端 + iOS / Android 移动端，共登记 77 项独立能力，支持多窗口、子 WebView 与窗口 mask。"
   - icon: 🧩
     title: "插件平台 v2 与开放生态"
-    details: "进程外插件监督、权限矩阵、反向 RPC 与 10 个官方插件，支持进程内命令与外部插件协同。"
+    details: "进程外插件监督、权限矩阵、反向 RPC 与 30 个官方插件（10 Node + 20 纯 Zig 原生），支持进程内命令与外部插件协同。"
   - icon: 🤖
     title: "为 Agent 时代设计"
     details: "内置 MCP stdio 直连与 Agent 生命周期工具面，配合命令内省与 `zilt shot` 截图能力，让 AI 工具也能驱动和调试桌面应用。"

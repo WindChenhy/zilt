@@ -1,0 +1,40 @@
+{
+  "calls": [
+    {
+      "name": "status",
+      "arguments": {},
+      "expect": {
+        "text": "{\"version\":1,\"service\":\"s3\",\"sigv4\":\"AWS4-HMAC-SHA256\",\"capabilities\":[\"signRequest\",\"listObjects\",\"putObject\",\"getObject\"]}"
+      }
+    },
+    {
+      "name": "signRequest",
+      "arguments": {
+        "url": "https://examplebucket.s3.amazonaws.com/test.txt",
+        "region": "us-east-1",
+        "accessKey": "AKIAIOSFODNN7EXAMPLE",
+        "secretKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "amzDate": "20130524T000000Z",
+        "headers": {
+          "Range": "bytes=0-9"
+        }
+      }
+    },
+    {
+      "name": "signRequest",
+      "arguments": {
+        "url": "http://insecure.example.com/x",
+        "region": "us-east-1",
+        "accessKey": "a",
+        "secretKey": "b",
+        "amzDate": "20130524T000000Z"
+      },
+      "expectError": "InvalidUrl"
+    },
+    {
+      "name": "listObjects",
+      "arguments": {},
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

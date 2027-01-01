@@ -1,0 +1,40 @@
+{
+  "calls": [
+    {
+      "name": "parse",
+      "arguments": {
+        "value": "2026-01-01T00:00:00Z"
+      },
+      "expect": {
+        "text": "{\"unix\":1767225600,\"iso\":\"2026-01-01T00:00:00Z\",\"year\":2026,\"month\":1,\"day\":1,\"hour\":0,\"minute\":0,\"second\":0,\"weekday\":\"Thursday\"}"
+      }
+    },
+    {
+      "name": "add",
+      "arguments": {
+        "unix": 1767225600,
+        "hours": 1,
+        "minutes": 1,
+        "seconds": 1
+      },
+      "expect": {
+        "text": "{\"unix\":1767229261,\"iso\":\"2026-01-01T01:01:01Z\"}"
+      }
+    },
+    {
+      "name": "parse",
+      "arguments": {
+        "value": "2025-02-29"
+      },
+      "expectError": "InvalidDateTime"
+    },
+    {
+      "name": "format",
+      "arguments": {
+        "unix": 0,
+        "format": "bogus"
+      },
+      "expectError": "InvalidArgs"
+    }
+  ]
+}

@@ -4,6 +4,16 @@
 
 文本统一 diff 与 JSON 结构差异官方插件（零权限、LCS 有界计算）
 
+## 平台支持
+
+| 平台 | 支持等级 | 说明 |
+|---|---|---|
+| Windows | `full` | - |
+| macOS | `full` | - |
+| Linux | `full` | - |
+| iOS | `none` | 进程外插件仅支持桌面三端 |
+| Android | `none` | 进程外插件仅支持桌面三端 |
+
 ## 权限清单（最小权限）
 
 - `permissions.fs`：无

@@ -1,0 +1,129 @@
+{
+  "name": "compress",
+  "version": "1.0.0",
+  "description": "gzip 压缩 / 解压（内存与 appData 文件）官方插件（纯 Zig 二进制、文件经 zilt/fs、无 Node 运行时依赖）",
+  "platforms": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "entry": {
+    "windows": "bin/compress.exe",
+    "linux": "bin/compress",
+    "macos": "bin/compress"
+  },
+  "provides": {
+    "commands": [
+      {
+        "name": "gzip",
+        "input": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "dataB64": {
+              "type": "string"
+            }
+          }
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "gunzip",
+        "input": {
+          "type": "object",
+          "properties": {
+            "dataB64": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "dataB64"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "gzipFile",
+        "input": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "outPath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "gunzipFile",
+        "input": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "outPath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        },
+        "output": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "status",
+        "input": {
+          "type": "object"
+        },
+        "output": {
+          "type": "object"
+        }
+      }
+    ],
+    "events": []
+  },
+  "sandbox": "optional",
+  "permissions": {
+    "fs": [
+      "appData/**"
+    ],
+    "http": []
+  },
+  "platformSupport": {
+    "windows": {
+      "level": "full"
+    },
+    "macos": {
+      "level": "full"
+    },
+    "linux": {
+      "level": "full"
+    },
+    "ios": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    },
+    "android": {
+      "level": "none",
+      "notes": "纯 Zig 原生插件；移动端需静态链接形态，当前提供桌面进程外插件"
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "calls": [
+    {
+      "name": "status",
+      "arguments": {},
+      "expect": {
+        "text": "{\"version\":1,\"format\":\"xlsx\",\"maxRows\":10000,\"maxColumns\":200,\"maxBytes\":8388608}"
+      }
+    },
+    {
+      "name": "writeXlsxFile",
+      "arguments": {
+        "rows": [
+          [
+            1
+          ]
+        ],
+        "path": "../escape.xlsx"
+      },
+      "expectError": "InvalidPath"
+    },
+    {
+      "name": "writeXlsx",
+      "arguments": {
+        "rows": "not-array"
+      },
+      "expectError": "InvalidXlsx"
+    },
+    {
+      "name": "readXlsx",
+      "arguments": {
+        "dataB64": "bm90IGEgemlw"
+      },
+      "expectError": "InvalidXlsx"
+    }
+  ]
+}
